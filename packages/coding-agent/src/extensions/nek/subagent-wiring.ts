@@ -205,6 +205,10 @@ function registerSubagentTools(wiring: SubagentWiring): void {
 			getRegistry: () => getRegistry(wiring),
 			getMode: () => nek.session.mode,
 			createSession: (request, ctx) => createSubagentSession(wiring, request, ctx),
+			recordSpawn: ({ id, sessionFile }) => {
+				if (sessionFile)
+					pi.appendEntry("nek.subagent_spawn", { subagentSessionId: id, subagentSessionFile: sessionFile });
+			},
 			findBranchSubagent,
 			restrictTools: (session, type, forceReadonly) =>
 				session.setActiveToolsByName(childToolNames(type, forceReadonly)),
