@@ -90,6 +90,8 @@ export interface SubagentToolOptions {
 	getRegistry(): SubagentRegistry;
 	getMode(): Mode;
 	createSession(request: ChildSessionRequest, ctx: ExtensionContext): Promise<AgentSession>;
+	/** Persist the new child's parent-branch link before its first progress event. */
+	recordSpawn?(record: SubagentRecord): void;
 	/** Find a subagent that is not retained, so resume can reopen its session file. */
 	findBranchSubagent(id: string, ctx: ExtensionContext): BranchSubagent | undefined;
 	/** Restrict a resumed child to the tools of its type (read-only in plan mode). */
@@ -277,7 +279,10 @@ async function startSubagent(
 		background,
 		signal: background ? undefined : signal,
 		createSession: () => options.createSession({ type, model, forceReadonly }, ctx),
-		...(remember === undefined ? {} : { beforeLaunch: remember }),
+		beforeLaunch: async (record) => {
+			options.recordSpawn?.(record);
+			await remember?.(record);
+		},
 	});
 }
 

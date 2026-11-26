@@ -61,6 +61,7 @@ const META_PATHS = [
 		...fields(`${root}.usage`, USAGE_FIELDS),
 	]),
 	...ENTRY_ROOTS.flatMap((root) => fields([root, "usage"].filter(Boolean).join("."), USAGE_FIELDS)),
+	...ENTRY_ROOTS.flatMap((root) => fields(root, ["data.subagentSessionId", "data.subagentSessionFile"])),
 	...fields("data.header", ["type", "version", "id", "timestamp", "cwd", "parentSession"]),
 	"version",
 	"cwd",

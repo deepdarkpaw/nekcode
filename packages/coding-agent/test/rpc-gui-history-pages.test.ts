@@ -1437,6 +1437,38 @@ it("HP5 SQLite append preserves cursors; HP6 hidden fork ownership matches durab
 	expect(forkPage.entries.at(-1)).toMatchObject({ id: "n7", parentId: "a0", position: 2, turnId: "turn:u0" });
 });
 
+it.each([jsonl, sqlite])(
+	"authorizes a foreground child only through its effective-branch launch link",
+	(writeParent) => {
+		const childDir = join(root, "subagents");
+		mkdirSync(childDir);
+		const child = join(childDir, "live.jsonl");
+		const user = rounds(1)[0];
+		const launch: SessionEntry = {
+			type: "custom",
+			customType: "nek.subagent_spawn",
+			id: "launch",
+			parentId: user.id,
+			timestamp: TIME,
+			data: { subagentSessionId: "child-id", subagentSessionFile: child },
+		};
+		const parent = writeParent("parent", [user, launch]);
+		const content = (parentSession: string) =>
+			`${JSON.stringify({ ...header("child-id"), parentSession })}\n${JSON.stringify(user)}\n`;
+		writeFileSync(child, content(parent));
+		expect(read({ type: "read_history_page", sessionPath: child }).sessionId).toBe("child-id");
+		const other = join(childDir, "other.jsonl");
+		writeFileSync(other, content(parent));
+		error({ type: "read_history_page", sessionPath: other }, "FOREIGN_CURSOR");
+		// Navigate the owner back before the launch. The record still exists on disk.
+		ctx = {
+			...ctx,
+			session: { sessionFile: parent, sessionManager: { getLeafId: () => user.id } },
+		} as unknown as GuiContext;
+		error({ type: "read_history_page", sessionPath: child }, "FOREIGN_CURSOR");
+	},
+);
+
 it("HP9 locked child history requires a persisted parent relation and never resumes it", () => {
 	const parent = sqlite("parent-lock", rounds(1));
 	const childDir = join(root, "subagents");

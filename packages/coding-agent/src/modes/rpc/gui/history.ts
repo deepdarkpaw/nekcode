@@ -90,6 +90,26 @@ function preview(entry: SessionEntry): string {
 		.trim()
 		.slice(0, 256);
 }
+/** A foreground call has no tool result yet. Its launch link is private branch metadata,
+ * not a synthetic tool result or a replacement for the timeline's original spawn anchor. */
+function childSessionFile(parent: View, childId: string): string | undefined {
+	const result = children(parent).get(childId)?.sessionFile;
+	if (result) return result;
+	for (const { entry } of parent.branch) {
+		if (entry.type !== "custom" || entry.customType !== "nek.subagent_spawn") continue;
+		const data = entry.data;
+		if (
+			data &&
+			typeof data === "object" &&
+			"subagentSessionId" in data &&
+			data.subagentSessionId === childId &&
+			"subagentSessionFile" in data &&
+			typeof data.subagentSessionFile === "string"
+		)
+			return data.subagentSessionFile;
+	}
+	return undefined;
+}
 function openView(ctx: GuiContext, command: RpcHistoryCommand, depth = 0): View {
 	if (depth > 8) fail("INVALID_STORAGE", "Child history ancestry exceeds eight levels");
 	const requested = command.sessionPath ?? ctx.session?.sessionFile;
@@ -104,8 +124,8 @@ function openView(ctx: GuiContext, command: RpcHistoryCommand, depth = 0): View 
 				depth + 1,
 			);
 			try {
-				const relation = children(parent).get(storage.header.id);
-				if (!relation?.sessionFile || realpathSync(resolvePath(relation.sessionFile)) !== storage.path)
+				const sessionFile = childSessionFile(parent, storage.header.id);
+				if (!sessionFile || realpathSync(resolvePath(sessionFile)) !== storage.path)
 					fail("FOREIGN_CURSOR", "Child is not authorized by the parent effective branch");
 			} finally {
 				parent.storage.close();
