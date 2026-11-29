@@ -5,6 +5,7 @@ import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts"
 import { getModel, normalizeContext, stream } from "../src/compat.ts";
 import { MODELS } from "../src/models.generated.ts";
 import type { Model } from "../src/types.ts";
+import { openCodeKimiFixture } from "./protocol-model-fixtures.ts";
 
 class PayloadCaptured extends Error {
 	constructor() {
@@ -507,10 +508,10 @@ describe("Cache Retention (PI_CACHE_RETENTION)", () => {
 		it.each([
 			MODELS.opencode["deepseek-v4.1-flash"],
 			MODELS.opencode["deepseek-v4-pro"],
-			MODELS.opencode["kimi-k2.5"],
-			MODELS.opencode["kimi-k2.6"],
+			MODELS.opencode["kimi-k2.7-code"],
+			openCodeKimiFixture,
 			MODELS.opencode["minimax-m2.7"],
-			{ ...MODELS.opencode["kimi-k2.6"], provider: "opencode-go" },
+			{ ...openCodeKimiFixture, provider: "opencode-go" },
 		] as const)("should omit long cache retention for $provider/$id", async (metadata) => {
 			const model = metadata as Model<"openai-completions">;
 			let capturedPayload: OpenAICompletionsCachePayload | undefined;

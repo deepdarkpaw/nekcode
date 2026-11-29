@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getModel } from "../src/compat.ts";
 import { findEnvKeys, getEnvApiKey } from "../src/env-api-keys.ts";
+import { generateCatalogFixture } from "./catalog-fixture.ts";
 
 const originalTogetherApiKey = process.env.TOGETHER_API_KEY;
 
@@ -45,7 +46,17 @@ describe("Together models", () => {
 	});
 
 	it("models Together reasoning controls from the Together API surface", () => {
-		const gptOss = getModel("together", "openai/gpt-oss-120b");
+		// Verify all three generator branches regardless of whether these endpoints are still listed.
+		const reasoner = { tool_call: true, reasoning: true };
+		const models = generateCatalogFixture("together", {
+			"openai/gpt-oss-120b": {
+				...reasoner,
+				reasoning_options: [{ type: "effort", values: ["low", "medium", "high"] }],
+			},
+			"deepseek-ai/DeepSeek-V4-Pro-0813": reasoner,
+			"MiniMaxAI/MiniMax-M3": reasoner,
+		});
+		const gptOss = models["openai/gpt-oss-120b"];
 		expect(gptOss.thinkingLevelMap).toEqual({
 			off: null,
 			minimal: null,
@@ -60,7 +71,7 @@ describe("Together models", () => {
 			thinkingFormat: "openai",
 		});
 
-		const deepSeekV4 = getModel("together", "deepseek-ai/DeepSeek-V4-Pro-0813");
+		const deepSeekV4 = models["deepseek-ai/DeepSeek-V4-Pro-0813"];
 		expect(deepSeekV4.thinkingLevelMap).toEqual({
 			minimal: null,
 			low: null,
@@ -73,10 +84,9 @@ describe("Together models", () => {
 			thinkingFormat: "together",
 		});
 
-		const minimax = getModel("together", "MiniMaxAI/MiniMax-M3");
+		const minimax = models["MiniMaxAI/MiniMax-M3"];
 		expect(minimax.thinkingLevelMap).toEqual({ minimal: null, low: null, medium: null });
-		expect(minimax.compat?.thinkingFormat).toBe("together");
-		expect(minimax.compat?.supportsReasoningEffort).toBe(false);
+		expect(minimax.compat).toMatchObject({ thinkingFormat: "together", supportsReasoningEffort: false });
 	});
 
 	it("resolves TOGETHER_API_KEY from the environment", () => {

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { convertMessages } from "../src/api/openai-completions.ts";
 import { getModel, normalizeContext, stream, streamSimple } from "../src/compat.ts";
 import type { AssistantMessage, Model, SimpleStreamOptions, Tool, ToolResultMessage } from "../src/types.ts";
+import { openCodeKimiFixture } from "./protocol-model-fixtures.ts";
 
 const mockState = vi.hoisted(() => ({
 	lastParams: undefined as unknown,
@@ -65,7 +66,7 @@ vi.mock("openai", () => {
 });
 
 const openCodeGoKimiModel: Model<"openai-completions"> = {
-	...getModel("opencode", "kimi-k2.6"),
+	...openCodeKimiFixture,
 	provider: "opencode-go",
 	baseUrl: "https://opencode.ai/zen/go/v1",
 };
@@ -1529,7 +1530,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("sends max_tokens for OpenCode completions models", async () => {
-		const cases = [openCodeGoKimiModel, getModel("opencode", "kimi-k2.6")!] as const;
+		const cases = [openCodeGoKimiModel, getModel("opencode", "kimi-k2.7-code")] as const;
 
 		for (const model of cases) {
 			let payload: unknown;
