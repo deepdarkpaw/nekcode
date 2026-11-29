@@ -699,6 +699,15 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider["ant-ling"]).toBe("Ring-2.6-1T");
 	});
 
+	test("uses listed Mistral, OpenCode and Cloudflare replacements for retired defaults", () => {
+		expect(defaultModelPerProvider).toMatchObject({
+			mistral: "mistral-medium-latest",
+			opencode: "kimi-k2.7-code",
+			"cloudflare-workers-ai": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+			"cloudflare-ai-gateway": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+		});
+	});
+
 	test("built-in chat providers have defaults in their generated catalogs", () => {
 		for (const provider of getBuiltinProviders()) {
 			const chatModels = getBuiltinModels(provider);
