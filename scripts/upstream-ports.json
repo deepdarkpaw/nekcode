@@ -2,7 +2,14 @@
   "upstream": "https://github.com/earendil-works/pi",
   "reviewedRevision": "827383a15262905f82e418483825a49dbb1adbf5",
   "nekBaseRevision": "f33c6a53c",
-  "policy": "Adapt individual fixes to nek's APIs; this is not a whole-package pi upgrade.",
+  "policy": "Adapt individual fixes to nek's APIs unless an explicit per-package baseline is listed.",
+  "packageBaselines": {
+    "@earendil-works/pi-mcp": {
+      "version": "1.7.0",
+      "revision": "fb0fe823539f6d04850f6e34748c01f01f212e1f",
+      "notes": "Private source workspace tracks Pi MCP independently of the other packages. Retains nek's Retry-After metadata, bounded HTTP error excerpts, browser-safe loopback ports and idempotent callback shutdown."
+    }
+  },
   "ports": [
     {
       "topic": "Read cancellation and large self-rendered results",

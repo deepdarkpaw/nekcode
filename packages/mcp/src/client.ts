@@ -14,6 +14,7 @@ import {
 	McpConnectionClosedError,
 	McpError,
 	McpTimeoutError,
+	normalizeOwnRequestId,
 	toError,
 } from "./protocol/jsonrpc.ts";
 import {
@@ -141,13 +142,13 @@ function validateReadResourceResult(value: unknown): ReadResourceResult {
 	return value as unknown as ReadResourceResult;
 }
 
-/** `content` is required by the spec, but servers that only return `structuredContent` omit it (the SDK defaults it too). */
+/**
+ * `content` is required by the spec, but servers that only return `structuredContent` omit it (the SDK defaults it too).
+ * `structuredContent` may be any JSON value, as MCP 2026-07-28 allows.
+ */
 function validateCallToolResult(value: unknown): CallToolResult {
 	if (!isObject(value) || (value.content !== undefined && !Array.isArray(value.content))) {
 		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid MCP tools/call result");
-	}
-	if (value.structuredContent !== undefined && !isObject(value.structuredContent)) {
-		throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid MCP tools/call structured content");
 	}
 	return (value.content === undefined ? { ...value, content: [] } : value) as unknown as CallToolResult;
 }
@@ -479,12 +480,13 @@ export class McpClient {
 	}
 
 	private handleResponse(message: JsonRpcResponse): void {
-		const entry = this.pending.get(message.id);
+		const id = normalizeOwnRequestId(message.id);
+		const entry = this.pending.get(id);
 		if (!entry) {
 			this.emitError(new Error(`Received response for unknown MCP request ${String(message.id)}`));
 			return;
 		}
-		this.removePending(message.id, entry);
+		this.removePending(id, entry);
 		if ("error" in message) entry.reject(new McpError(message.error.code, message.error.message, message.error.data));
 		else entry.resolve(message.result);
 	}
@@ -535,7 +537,7 @@ export class McpClient {
 
 	private handleProgress(params: unknown): void {
 		if (!isObject(params) || !isJsonRpcId(params.progressToken) || typeof params.progress !== "number") return;
-		const requestId = this.progressRequests.get(params.progressToken);
+		const requestId = this.progressRequests.get(normalizeOwnRequestId(params.progressToken));
 		const entry = requestId === undefined ? undefined : this.pending.get(requestId);
 		if (requestId === undefined || !entry) return;
 		this.armTimeout(requestId, entry);
