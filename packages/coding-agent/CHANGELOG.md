@@ -11,6 +11,7 @@
 
 ### Added
 
+- Added GPT-6.2 Sol and GPT-6.2 Astra to the OpenAI, Azure OpenAI Responses, and OpenAI Codex catalogs with an 800K context window.
 - Added the built-in `ast_grep` tool for structural code search (nekcode).
 - Added the built-in `nek` extension with `todo_write`, the todo widget, and `/todos` (nekcode).
 - Added plan mode with `switch_mode`, `create_plan`, `ask_question`, `/plan`, `/nek-build`, the `alt+m` shortcut, and `--plan` (nekcode).

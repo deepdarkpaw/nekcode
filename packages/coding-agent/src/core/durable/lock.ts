@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
+import { pidPostdatesLock } from "./process-start.ts";
 
 /** How the process that holds a session is driven; recorded so other processes can describe the holder. */
 export type SessionLockKind = "tui" | "rpc" | "print" | "json";
@@ -69,8 +70,8 @@ export interface SessionLock {
 
 /**
  * Acquire the lock file at `path`. Only one process may open a session: a second open fails with
- * {@link SessionLockedError} while the owner lives. A lock left by a dead process (its PID no longer exists) is
- * reclaimed. Two opens inside one process are rejected too, since two Harness instances must never share storage.
+ * {@link SessionLockedError} while the owner lives. A lock left by a dead process is reclaimed even if its local
+ * PID has since been reused. Two opens inside one process are rejected too, since two Harness instances must never share storage.
  */
 export function acquireSessionLock(path: string): SessionLock {
 	mkdirSync(dirname(path), { recursive: true });
@@ -81,13 +82,17 @@ export function acquireSessionLock(path: string): SessionLock {
 		hostname: hostname(),
 		...(processLockKind === undefined ? {} : { kind: processLockKind }),
 	};
-	for (let attempt = 0; attempt < 2; attempt++) {
-		if (tryCreate(path, owner)) return ownedLock(path, owner);
+	if (!tryCreate(path, owner)) {
 		const current = readOwner(path);
-		if (!isStale(path, current)) throw new SessionLockedError(path, current?.pid);
-		removeIfPresent(path);
+		if (!isStale(path, current, true)) throw new SessionLockedError(path, current?.pid);
+		// The OS probe may take time. Do not unlink a replacement installed while inspecting the old owner.
+		const latest = readOwner(path);
+		if (latest?.token === current?.token && (latest !== undefined || isStale(path, undefined))) {
+			removeIfPresent(path);
+		}
+		if (!tryCreate(path, owner)) throw new SessionLockedError(path, readOwner(path)?.pid);
 	}
-	throw new SessionLockedError(path, readOwner(path)?.pid);
+	return ownedLock(path, owner);
 }
 
 function tryCreate(path: string, owner: LockOwner): boolean {
@@ -151,8 +156,13 @@ function readOwner(path: string): LockOwner | undefined {
 }
 
 /** A lock is stale when its owner process is gone, or when it stayed unreadable past the creation grace period. */
-function isStale(path: string, owner: LockOwner | undefined): boolean {
-	if (owner !== undefined) return !isProcessAlive(owner.pid);
+function isStale(path: string, owner: LockOwner | undefined, fresh = false): boolean {
+	if (owner !== undefined) {
+		if (!isProcessAlive(owner.pid)) return true;
+		// Older locks omit hostname; like their PID check, interpret their timestamps on this host.
+		const local = owner.hostname === undefined || owner.hostname.toLowerCase() === hostname().toLowerCase();
+		return local && pidPostdatesLock(owner.pid, owner.createdAt, fresh);
+	}
 	try {
 		return Date.now() - statSync(path).mtimeMs > UNREADABLE_LOCK_GRACE_MS;
 	} catch (error) {

@@ -6,6 +6,8 @@
  * `locked` and simply omit `lockedBy`.
  */
 
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	acquireSessionLock,
 	readSessionLockOwner,
+	SessionLockedError,
 	sessionLockPath,
 	setSessionLockKind,
 } from "../src/core/durable/lock.ts";
@@ -128,6 +131,46 @@ describe("session lock holder", () => {
 
 		expect(readSessionSnapshotFor(sessionFile).session.locked).toBe(false);
 		expect(readSessionSnapshotFor(sessionFile).lockedBy).toBeUndefined();
+	});
+
+	it("reclaims a pre-existing lock whose PID now belongs to a newer live process", async () => {
+		const path = sessionLockPath(sessionFile);
+		const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+		await once(child, "spawn");
+		try {
+			const metadata = { pid: child.pid, token: "old-rpc", hostname: hostname(), kind: "rpc" };
+			writeFileSync(path, JSON.stringify({ ...metadata, createdAt: Date.now() - 60_000 }));
+
+			const snapshot = readSessionSnapshotFor(sessionFile);
+			expect(snapshot.session.locked).toBe(false);
+			expect(snapshot.lockedBy).toBeUndefined();
+			expect(existsSync(path)).toBe(true); // A read-only snapshot never removes the old lock.
+			const replacement = acquireSessionLock(path);
+			replacement.release();
+			expect(existsSync(path)).toBe(false);
+
+			// Conversely, the same PID really can own a lock created after it started.
+			writeFileSync(path, JSON.stringify({ ...metadata, createdAt: Date.now() }));
+			expect(readSessionSnapshotFor(sessionFile).lockedBy?.pid).toBe(child.pid);
+			expect(() => acquireSessionLock(path)).toThrow(SessionLockedError);
+		} finally {
+			const exited = once(child, "exit");
+			child.stdin.end();
+			await exited;
+		}
+	});
+
+	it("reclaims a pre-reboot lock even if its PID is now ours and it has no hostname", () => {
+		const path = sessionLockPath(sessionFile);
+		writeFileSync(path, JSON.stringify({ pid: process.pid, token: "old", createdAt: 1 }));
+		expect(readSessionSnapshotFor(sessionFile).session.locked).toBe(false);
+		acquireSessionLock(path).release();
+	});
+
+	it("does not apply a local process start time to another host's lock", () => {
+		const path = sessionLockPath(sessionFile);
+		writeFileSync(path, JSON.stringify({ pid: process.pid, hostname: "other-host", token: "remote", createdAt: 1 }));
+		expect(() => acquireSessionLock(path)).toThrow(SessionLockedError);
 	});
 
 	it("reports no holder for an unlocked session", () => {

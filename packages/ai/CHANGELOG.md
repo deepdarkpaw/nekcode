@@ -10,6 +10,7 @@
 
 ### Added
 
+- Added GPT-6.2 Sol and GPT-6.2 Astra for OpenAI API keys, Azure OpenAI Responses, and OpenAI Codex subscriptions. Both ship with reasoning-effort (no `off`/`minimal`), prompt caching, tool search, mid-conversation tools, long-context pricing above 272k tokens, official cost metadata, and an 800K context window.
 - Added `Models.generateImages()` with provider-resolved auth, `Provider.generateImages?`, and `createProvider({ images })` keyed by `model.api`. `createProvider()` `models` and `fetchModels` accept models of every type, and `api` is optional when `images` or `classifiers` is given.
 - Added an optional model `type` (`"chat"`, `"image"`, or `"classifier"`). Chat models may omit it, so existing chat models, providers, and stores keep working unchanged. Narrow mixed lists with the new `isModelType()` guard or read the effective type with `getModelType()`.
 - Added `getModelsOfType()`, `getModelOfType()`, `getAvailableOfType()`, `getAllModels()`, and `getAllAvailable()` on `Models`; optional `Provider.getAllModels()` and `Provider.filterAllModels()`; corresponding generated-catalog accessors; and the `AnyModel` and `ModelTypeMap` types. `hasApi()`, `calculateCost()`, and `modelsAreEqual()` accept `AnyModel`.
