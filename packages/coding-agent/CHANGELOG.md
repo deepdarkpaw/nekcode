@@ -34,6 +34,7 @@
 
 ### Fixed
 
+- Updated the MCP client to Pi 1.7.0, including support for structured tool results that are not objects and for servers that echo numeric request IDs as strings.
 - Fixed Plan review hanging when starting implementation in a fresh session from the TUI or GUI RPC.
 - Fixed X11 clipboard text being misidentified as an image when the clipboard owner accepts unadvertised image targets ([#9786](https://github.com/earendil-works/pi/issues/9786)).
 - Prevented managed git packages from automatically installing Pi peer dependencies and added warnings for extension packages that list host-provided modules in `dependencies` ([#9863](https://github.com/earendil-works/pi/issues/9863)).
