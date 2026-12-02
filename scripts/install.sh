@@ -85,7 +85,7 @@ install_node() {
 }
 
 ensure_node() {
-	if is_node_valid node && command -v npm >/dev/null 2>&1; then
+	if is_node_valid node && npm --version >/dev/null 2>&1; then
 		return 0
 	fi
 
@@ -93,15 +93,13 @@ ensure_node() {
 	local candidate_npm="$NODE_INSTALL_DIR/bin/npm"
 	if [ -f "$NODE_INSTALL_DIR/node.exe" ]; then
 		candidate_node="$NODE_INSTALL_DIR/node.exe"
-		candidate_npm="$NODE_INSTALL_DIR/npm.cmd"
+		candidate_npm="$NODE_INSTALL_DIR/npm"
 	fi
 
-	if [ -x "$candidate_node" ] && is_node_valid "$candidate_node" && [ -x "$candidate_npm" ]; then
-		if [ -d "$NODE_INSTALL_DIR/bin" ]; then
-			export PATH="$NODE_INSTALL_DIR/bin:$PATH"
-		else
-			export PATH="$NODE_INSTALL_DIR:$PATH"
-		fi
+	# An interrupted extraction can leave an npm launcher without its JS modules.
+	local node_bin="${candidate_node%/*}"
+	if is_node_valid "$candidate_node" && PATH="$node_bin:$PATH" "$candidate_npm" --version >/dev/null 2>&1; then
+		export PATH="$node_bin:$PATH"
 		return 0
 	fi
 
@@ -113,7 +111,7 @@ ensure_node() {
 		export PATH="$NODE_INSTALL_DIR:$PATH"
 	fi
 
-	if ! is_node_valid node || ! command -v npm >/dev/null 2>&1; then
+	if ! is_node_valid node || ! npm --version >/dev/null 2>&1; then
 		fail "Node.js $MIN_NODE or newer is required, and automated installation failed. Install it manually: https://nodejs.org/"
 	fi
 }
@@ -127,12 +125,16 @@ check_prerequisites() {
 read_state() {
 	local saved_bin="" saved_channel="" saved_branch="" saved_skip="0" saved_bun="0" saved_node=""
 	if [ -f "$STATE_FILE" ]; then
-		saved_bin="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.binDir||"")' "$STATE_FILE")"
-		saved_channel="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.channel||"")' "$STATE_FILE")"
-		saved_branch="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.branch||"")' "$STATE_FILE")"
-		saved_skip="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.skipTools ? "1" : "0")' "$STATE_FILE")"
-		saved_bun="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.installBun ? "1" : "0")' "$STATE_FILE")"
-		saved_node="$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(s.nodeDir||"")' "$STATE_FILE")"
+		local key
+		for key in saved_bin saved_channel saved_branch saved_skip saved_bun saved_node; do
+			IFS= read -r -d '' "$key" || fail "Cannot read installer preferences from $STATE_FILE"
+		done < <(node -e '
+const raw = require("node:fs").readFileSync(process.argv[1], "utf8");
+let s;
+try { s = JSON.parse(raw); } catch { console.error(`Warning: ${process.argv[1]} is incomplete; using environment options and defaults.`); }
+for (const value of [s?.binDir, s?.channel, s?.branch, s?.skipTools ? "1" : "0", s?.installBun ? "1" : "0", s?.nodeDir]) {
+ process.stdout.write((value || "") + "\0");
+}' "$STATE_FILE")
 	fi
 	BIN_DIR="${NEK_BIN_DIR:-${saved_bin:-$HOME/.local/bin}}"
 	CHANNEL="${NEK_CHANNEL:-${saved_channel:-stable}}"
@@ -141,19 +143,68 @@ read_state() {
 	INSTALL_BUN="${NEK_INSTALL_BUN:-$saved_bun}"
 	NODE_INSTALL_DIR="${NEK_NODE_DIR:-${saved_node:-$NODE_INSTALL_DIR}}"
 	INSTALL_DIR="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$INSTALL_DIR")"
+	if command -v cygpath >/dev/null 2>&1; then INSTALL_DIR="$(cygpath -u "$INSTALL_DIR")"; fi
 	BIN_DIR="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$BIN_DIR")"
 	NODE_INSTALL_DIR="$(node -e 'process.stdout.write(require("path").resolve(process.argv[1]))' "$NODE_INSTALL_DIR")"
 	STATE_FILE="$INSTALL_DIR/.nek-install-state.json"
 	case "$CHANNEL" in stable|dev) ;; *) fail "NEK_CHANNEL must be stable or dev." ;; esac
 }
 
+# Publish only a fully checked-out tree. A killed clone must not look like an installed copy on retry.
+clone_source() (
+	local remote="$1" target="$2" stage
+	step "Cloning $remote ($target) into $INSTALL_DIR"
+	mkdir -p "$(dirname "$INSTALL_DIR")"
+	stage="$(mktemp -d "${INSTALL_DIR}.clone.XXXXXXXX")"
+	trap 'rm -rf -- "$stage"' EXIT
+	if [ "$CHANNEL" = stable ]; then
+		# Cloning an annotated tag with --branch warns that the tag object "is not a commit".
+		git clone --no-checkout "$remote" "$stage/source"
+		git -C "$stage/source" checkout -q --detach "$target"
+	else
+		git clone --branch "$target" "$remote" "$stage/source"
+		git -C "$stage/source" branch --set-upstream-to="origin/$target" "$target"
+	fi
+	# POSIX rename replaces an empty directory atomically; Windows needs an empty-only rmdir first.
+	node -e '
+const fs = require("node:fs");
+const [src, dest] = process.argv.slice(1);
+if (fs.existsSync(dest)) {
+ const st = fs.lstatSync(dest);
+ if (!st.isDirectory()) throw new Error(`Not a directory: ${dest}`);
+ if (process.platform === "win32") fs.rmdirSync(dest);
+ else fs.chmodSync(src, st.mode & 0o7777);
+}
+fs.renameSync(src, dest);' "$stage/source" "$INSTALL_DIR"
+)
+
+# Older installers cloned --no-checkout into the final path. With no index, Git reports
+# every file as a staged deletion. Only resume an empty worktree with no private branch tip.
+is_pending_checkout() {
+	[ -d "$INSTALL_DIR/.git" ] && [ ! -L "$INSTALL_DIR/.git" ] && [ ! -e "$INSTALL_DIR/.git/index" ] &&
+		[ "$(ls -A "$INSTALL_DIR")" = .git ] && [ "$1" = "$(git -C "$INSTALL_DIR" ls-remote --get-url "$REPO_URL")" ] || return 1
+	! git -C "$INSTALL_DIR" rev-parse --verify --quiet HEAD >/dev/null ||
+		git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD '@{upstream}' 2>/dev/null
+}
+
 sync_source() {
-	local remote="$REPO_URL" target="$BRANCH" fresh=0 release_head="" current_branch=""
+	local remote="$REPO_URL" target="$BRANCH" fresh=0 pending=0 release_head="" current_branch="" changes
 	if [ -e "$INSTALL_DIR/.git" ]; then
-		step "Updating $INSTALL_DIR ($CHANNEL)"
-		[ -z "$(git -C "$INSTALL_DIR" status --porcelain --untracked-files=no)" ] ||
-			fail "$INSTALL_DIR has local changes. Commit or discard them before updating."
+		# Don't let git -C discover an enclosing repo if this .git is incomplete.
+		git rev-parse --resolve-git-dir "$INSTALL_DIR/.git" >/dev/null || fail "$INSTALL_DIR has invalid Git metadata. Set NEK_INSTALL_DIR to another path."
 		remote="$(git -C "$INSTALL_DIR" remote get-url origin)"
+		if is_pending_checkout "$remote"; then
+			step "Resuming initial checkout in $INSTALL_DIR ($CHANNEL)"
+			pending=1
+			# clone can be stopped after recording origin.url but before writing its fetch refspec.
+			if ! git -C "$INSTALL_DIR" config --get remote.origin.fetch >/dev/null; then
+				git -C "$INSTALL_DIR" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+			fi
+		else
+			step "Updating $INSTALL_DIR ($CHANNEL)"
+			changes="$(git -C "$INSTALL_DIR" status --porcelain --untracked-files=no)"
+			[ -z "$changes" ] || fail "$INSTALL_DIR has local changes. Commit or discard them before updating."
+		fi
 	elif [ -e "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR")" ]; then
 		fail "$INSTALL_DIR exists and is not a git checkout. Set NEK_INSTALL_DIR to another path."
 	else
@@ -182,42 +233,34 @@ process.stdin.on("end", () => {
 		[ -n "$target" ] || fail "No nek-v* stable release tags found. Use NEK_CHANNEL=dev to track $BRANCH."
 	fi
 	if [ "$fresh" = 1 ]; then
-		step "Cloning $remote ($target) into $INSTALL_DIR"
-		mkdir -p "$(dirname "$INSTALL_DIR")"
-		# A release tag is annotated; `clone --branch <tag>` warns that the tag object "is not a commit".
-		# The full clone already has the tag, so stable checks it out below instead.
-		if [ "$CHANNEL" = stable ]; then
-			git clone --no-checkout "$remote" "$INSTALL_DIR"
-		else
-			git clone --no-checkout --branch "$target" "$remote" "$INSTALL_DIR"
-		fi
+		clone_source "$remote" "$target"
 	else
 		if [ "$(git -C "$INSTALL_DIR" rev-parse --is-shallow-repository)" = true ]; then
 			git -C "$INSTALL_DIR" fetch --unshallow origin
 		fi
 		git -C "$INSTALL_DIR" fetch origin "$target"
-		current_branch="$(git -C "$INSTALL_DIR" symbolic-ref --quiet --short HEAD || true)"
-		if [ -z "$current_branch" ]; then
-			release_head="$(git -C "$INSTALL_DIR" tag --points-at HEAD --list 'nek-v*' | grep -E '^nek-v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || true)"
+		if [ "$pending" = 0 ]; then
+			current_branch="$(git -C "$INSTALL_DIR" symbolic-ref --quiet --short HEAD || true)"
+			if [ -z "$current_branch" ]; then
+				release_head="$(git -C "$INSTALL_DIR" tag --points-at HEAD --list 'nek-v*' | grep -E '^nek-v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || true)"
+			fi
+			if [ -z "$release_head" ] && ! git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD FETCH_HEAD; then
+				fail "Update refused: HEAD has local commits or diverges from $target. No local branch was moved."
+			fi
 		fi
-		if [ -z "$release_head" ] && ! git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD FETCH_HEAD; then
-			fail "Update refused: HEAD has local commits or diverges from $target. No local branch was moved."
+		if [ "$CHANNEL" = stable ]; then
+			git -C "$INSTALL_DIR" checkout -q --detach FETCH_HEAD
+		elif git -C "$INSTALL_DIR" show-ref --verify --quiet "refs/heads/$BRANCH"; then
+			git -C "$INSTALL_DIR" merge-base --is-ancestor "$BRANCH" FETCH_HEAD ||
+				fail "Update refused: local branch $BRANCH has local commits."
+			git -C "$INSTALL_DIR" checkout -q "$BRANCH"
+			git -C "$INSTALL_DIR" merge --ff-only FETCH_HEAD
+		else
+			git -C "$INSTALL_DIR" checkout -q -b "$BRANCH" FETCH_HEAD
 		fi
-	fi
-	local target_ref=FETCH_HEAD
-	[ "$fresh" = 0 ] || target_ref="$target"
-	if [ "$CHANNEL" = stable ]; then
-		git -C "$INSTALL_DIR" checkout -q --detach "$target_ref"
-	elif git -C "$INSTALL_DIR" show-ref --verify --quiet "refs/heads/$BRANCH"; then
-		git -C "$INSTALL_DIR" merge-base --is-ancestor "$BRANCH" "$target_ref" ||
-			fail "Update refused: local branch $BRANCH has local commits."
-		git -C "$INSTALL_DIR" checkout -q "$BRANCH"
-		git -C "$INSTALL_DIR" merge --ff-only "$target_ref"
-	else
-		git -C "$INSTALL_DIR" checkout -q -b "$BRANCH" "$target_ref"
-	fi
-	if [ "$CHANNEL" = dev ]; then
-		git -C "$INSTALL_DIR" branch --set-upstream-to="origin/$BRANCH" "$BRANCH"
+		if [ "$CHANNEL" = dev ]; then
+			git -C "$INSTALL_DIR" branch --set-upstream-to="origin/$BRANCH" "$BRANCH"
+		fi
 	fi
 	echo "at $(git -C "$INSTALL_DIR" log -1 --format='%h %s')"
 }
@@ -269,7 +312,12 @@ EOF
 		[ -e "$BIN_DIR/npx" ] || ln -sf "$NODE_INSTALL_DIR/bin/npx" "$BIN_DIR/npx" || true
 	fi
 
-	node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({binDir:process.argv[2],channel:process.argv[3],branch:process.argv[4],skipTools:process.argv[5]==="1",installBun:process.argv[6]==="1",nodeDir:process.argv[7]},null,2)+"\n")' "$STATE_FILE" "$BIN_DIR" "$CHANNEL" "$BRANCH" "$SKIP_TOOLS" "$INSTALL_BUN" "$NODE_INSTALL_DIR"
+	node -e '
+const fs = require("node:fs");
+const [file, binDir, channel, branch, skip, bun, nodeDir] = process.argv.slice(1);
+const tmp = `${file}.${require("node:crypto").randomUUID()}.tmp`;
+fs.writeFileSync(tmp, JSON.stringify({binDir, channel, branch, skipTools: skip === "1", installBun: bun === "1", nodeDir}, null, 2) + "\n", {flag: "wx"});
+try { fs.renameSync(tmp, file); } finally { fs.rmSync(tmp, {force: true}); }' "$STATE_FILE" "$BIN_DIR" "$CHANNEL" "$BRANCH" "$SKIP_TOOLS" "$INSTALL_BUN" "$NODE_INSTALL_DIR"
 }
 
 setup_tools() {

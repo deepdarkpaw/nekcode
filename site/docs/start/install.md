@@ -34,6 +34,8 @@ curl -fsSL https://raw.githubusercontent.com/deepdarkpaw/nekcode/nek/scripts/ins
 irm https://raw.githubusercontent.com/deepdarkpaw/nekcode/nek/scripts/install.ps1 | iex
 ```
 
+**安装中断后，直接重跑同一条安装命令即可**，不需要先卸载或删除 `~/.nek`。如果第一次指定了安装目录、通道等环境变量，重试时请保持相同设置。第一次下载的源码会在完整检出后才放入安装目录；依赖没装完会重新安装。若脚本提示目录里有本地改动或不是 Git 仓库，它不会清空目录；要保留原目录并另装一份，可以设置 `NEK_INSTALL_DIR`。
+
 安装脚本依次完成：
 
 1. 检查 Git 与 Node.js 环境：若缺少 Node.js 或低于 22.19，自动下载并准备好官方 Node.js 运行时；
