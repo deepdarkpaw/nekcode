@@ -47,15 +47,15 @@ export interface EditToolDetails {
 export interface EditOperations {
 	/** Read file contents as bytes. */
 	readFile: (absolutePath: string) => Promise<Buffer>;
-	/** Write content to a file. */
-	writeFile: (absolutePath: string, content: string, encoding: BufferEncoding) => Promise<void>;
+	/** Write content to a file, with cancellation when supported. */
+	writeFile: (absolutePath: string, content: string, encoding: BufferEncoding, signal?: AbortSignal) => Promise<void>;
 	/** Check if file is readable and writable. */
 	access: (absolutePath: string) => Promise<void>;
 }
 
 const defaultEditOperations: EditOperations = {
 	readFile: (path) => fsReadFile(path),
-	writeFile: (path, content, encoding) => atomicWriteFileAsync(path, content, { encoding }),
+	writeFile: (path, content, encoding, signal) => atomicWriteFileAsync(path, content, { encoding, signal }),
 	access: (path) => fsAccess(path, constants.R_OK | constants.W_OK),
 };
 
@@ -134,7 +134,7 @@ export function createEditToolDefinition(
 						{ matchIndex: 0, matchLength: 0, newText: newContent },
 					]);
 					if (signal?.aborted) throw new Error("Operation aborted");
-					await ops.writeFile(absolutePath, newContent, "utf8");
+					await ops.writeFile(absolutePath, newContent, "utf8", signal);
 					const statResult = await fsStat(absolutePath);
 					const content = Buffer.from(input.new_string, "utf8").toString("utf8");
 					readState.set(absolutePath, {
@@ -182,7 +182,7 @@ export function createEditToolDefinition(
 						? newContent
 						: applyReplacementsToOriginal(originalContent, replacements));
 				if (signal?.aborted) throw new Error("Operation aborted");
-				await ops.writeFile(absolutePath, finalContent, metadata.encoding);
+				await ops.writeFile(absolutePath, finalContent, metadata.encoding, signal);
 				const updatedStat = await fsStat(absolutePath);
 				readState.set(absolutePath, {
 					content: newContent,
