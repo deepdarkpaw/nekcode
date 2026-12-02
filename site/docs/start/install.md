@@ -6,11 +6,15 @@ nek 直接从源码运行，不需要构建。安装脚本会把源码下载到�
 
 | 依赖 | 版本 | 用途 |
 |---|---|---|
-| [Git](https://git-scm.com/) | 任意较新版本 | 下载和更新源码 |
+| [Git](https://git-scm.com/) | 任意较新版本 | 下载和更新源码；未安装时脚本会自动准备 |
 | [Node.js](https://nodejs.org/) | 22.19 或更高 | 运行 nek（自带 npm；未安装时安装脚本会自动下载） |
 | [Bun](https://bun.sh)（可选） | 1.3 或更高 | 只有实验性的 [OpenTUI 界面](/guide/opentui) 需要 |
 
-Windows 上还需要 Bash 来执行模型的 `bash` 工具调用，通常装好 [Git for Windows](https://git-scm.com/download/win) 就够了，见 [在 Windows 上运行](/platform/windows)。
+已经能运行 `git --version` 的机器会直接复用 Git。没有 Git 时：
+
+- **Linux / WSL**：使用 apt、dnf、yum、apk、pacman 或 zypper。普通用户需要 `sudo` 权限，仅安装系统包时提权，不需要用 `sudo` 运行整个脚本。
+- **macOS**：已有 Homebrew 时用 `brew install git`；否则打开 Apple 命令行工具安装窗口。确认后脚本会等待最多 15 分钟，超时可在工具装好后重跑原命令。
+- **Windows PowerShell**：优先用 WinGet 为当前用户安装 Git for Windows。没有 WinGet 时，脚本下载官方 x64 或 ARM64 安装包，校验 SHA-256 后再运行，无需先安装其他包管理器。附带的 Git Bash 也可用于 nek 的 `bash` 工具，见[在 Windows 上运行](/platform/windows)。
 
 ::: tip 自动安装 Node.js
 如果本机未安装 Node.js 或已安装的版本低于 22.19，安装脚本会自动下载官方预编译包安装至 `~/.nek/node`（Windows 为 `%USERPROFILE%\.nek\node`），并自动配置环境与启动器，无需手动预装 Node.js。
@@ -38,7 +42,7 @@ irm https://raw.githubusercontent.com/deepdarkpaw/nekcode/nek/scripts/install.ps
 
 安装脚本依次完成：
 
-1. 检查 Git 与 Node.js 环境：若缺少 Node.js 或低于 22.19，自动下载并准备好官方 Node.js 运行时；
+1. 检查 Git、Node.js 与 npm。没有 Git 时按平台安装；Node.js 缺失、低于 22.19 或 npm 无法运行时，准备官方 Node.js 运行时；
 2. 下载源码：Linux/macOS 放在 `~/.local/share/nekcode`，Windows 放在 `%LOCALAPPDATA%\nekcode`。默认取最新的正式版本（`nek-v*` 标签）；
 3. 用 `npm ci --ignore-scripts` 安装依赖，生成内置的模型列表；
 4. 创建 `nek` 命令：Linux/macOS 放在 `~/.local/bin`；Windows 放在 `%LOCALAPPDATA%\nekcode\bin`，并自动加入用户 PATH（包含自动安装的 Node.js）；

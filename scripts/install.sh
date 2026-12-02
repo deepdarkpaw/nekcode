@@ -116,9 +116,79 @@ ensure_node() {
 	fi
 }
 
+# Elevate only the system package-manager command, never the nek installer itself.
+run_as_root() {
+	if (( EUID == 0 )); then "$@" </dev/null
+	elif command -v sudo >/dev/null 2>&1; then sudo -- "$@" </dev/null
+	else fail "Installing Git needs root privileges. Ask an administrator to install git, then rerun this command."; fi
+}
+
+install_linux_git() {
+	if command -v apt-get >/dev/null 2>&1; then
+		run_as_root apt-get update && run_as_root apt-get install -y --no-install-recommends git
+	elif command -v dnf >/dev/null 2>&1; then run_as_root dnf install -y git
+	elif command -v yum >/dev/null 2>&1; then run_as_root yum install -y git
+	elif command -v apk >/dev/null 2>&1; then run_as_root apk add --no-cache git
+	elif command -v pacman >/dev/null 2>&1; then run_as_root pacman -S --needed --noconfirm git
+	elif command -v zypper >/dev/null 2>&1; then run_as_root zypper --non-interactive install git
+	else fail "No supported Linux package manager found. Install git with your distribution's package manager and rerun."; fi
+}
+
+install_macos_git() {
+	if command -v brew >/dev/null 2>&1; then
+		brew install git </dev/null
+		local prefix
+		prefix="$(brew --prefix git)"
+		export PATH="$prefix/bin:$PATH"
+	else
+		step "Approve the Apple Command Line Tools installer; nek will continue when Git is ready"
+		xcode-select --install || fail "Cannot start Command Line Tools. Finish installing them (or install Git with Homebrew), then rerun."
+		local deadline=$((SECONDS + 900))
+		until xcode-select -p >/dev/null 2>&1 && git --version >/dev/null 2>&1; do
+			(( SECONDS < deadline )) || fail "Command Line Tools are not ready. Finish the Apple installer and rerun."
+			sleep 5
+		done
+	fi
+}
+
+# Git Bash normally brings its own Git. Also handle MSYS shells started before Git joined PATH.
+enable_windows_git() {
+	local dir
+	for dir in "${LOCALAPPDATA:-}/Programs/Git/cmd" "${ProgramW6432:-}/Git/cmd" "${ProgramFiles:-}/Git/cmd"; do
+		if [ -x "$dir/git.exe" ] && "$dir/git.exe" --version >/dev/null 2>&1; then
+			export PATH="$(cygpath -u "$dir"):$PATH"; return 0
+		fi
+	done
+	return 1
+}
+
+ensure_git() {
+	local os
+	os="$(detect_platform)"
+	# On a fresh Mac /usr/bin/git is a stub that launches a GUI even for --version.
+	if [ "$os" != darwin ] || [ "$(command -v git || true)" != /usr/bin/git ] || xcode-select -p >/dev/null 2>&1; then
+		if git --version >/dev/null 2>&1; then return 0; fi
+	fi
+	step "Installing Git"
+	case "$os" in
+		linux) install_linux_git || fail "Git package installation failed. Fix the package-manager error above and rerun." ;;
+		darwin) install_macos_git ;;
+		win)
+			if enable_windows_git; then return 0; fi
+			if command -v pacman >/dev/null 2>&1; then pacman -S --needed --noconfirm git </dev/null
+			else
+				require_command winget.exe "Use the PowerShell nek installer on Windows without WinGet."
+				winget.exe install --id Git.Git --exact --source winget --scope user --silent --accept-source-agreements --accept-package-agreements </dev/null
+				enable_windows_git || git --version >/dev/null 2>&1 || fail "Git for Windows was not found after WinGet finished. Use the PowerShell nek installer."
+			fi ;;
+	esac
+	hash -r
+	git --version || fail "Git is still unavailable after installation. Fix PATH and rerun the same installer."
+}
+
 check_prerequisites() {
 	step "Checking prerequisites"
-	require_command git "Install git with your package manager."
+	ensure_git
 	ensure_node
 }
 
