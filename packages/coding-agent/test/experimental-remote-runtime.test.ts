@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Context, createFacetHost, defineFacet, defineService } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { getModel } from "@earendil-works/pi-ai/compat";
 import { Client, ServerError as ClientServerError } from "@earendil-works/pi-client";
 import { createUnixTransportFactory } from "@earendil-works/pi-client/unix";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -32,7 +33,8 @@ const clients = new Set<Client>();
 const directories = new Set<string>();
 const fauxWorkerEntryUrl = new URL("fixtures/faux-session-worker.ts", import.meta.url);
 const realSpawnInternalProcess = processRuntime.spawnInternalProcess;
-const sessionWorkerModel = { provider: "anthropic", model: "claude-sonnet-4-5" } as const;
+const workerModel = getModel("anthropic", "claude-haiku-4-5");
+const sessionWorkerModel = { provider: workerModel.provider, model: workerModel.id };
 const SecondPluginService = defineService<{ read(context: Context): Promise<string> }>("test.second-plugin");
 let agentDir: string;
 
@@ -368,7 +370,7 @@ describe("experimental durable server composition", () => {
 		expect(secondServices.attachment.value).toEqual({ status: "attached", sessionId: "demo-1" });
 		expect(firstModels.state.value?.configuration.model).toEqual({
 			provider: "anthropic",
-			modelId: "claude-sonnet-4-5",
+			modelId: sessionWorkerModel.model,
 		});
 		expect(secondModels.state.value).toEqual(firstModels.state.value);
 		const previousThinking = firstModels.state.value!.configuration.thinkingLevel;
@@ -471,7 +473,7 @@ describe("experimental durable server composition", () => {
 			expect(server.session.attachment.value).toEqual({ status: "attached", sessionId: "demo-1" });
 			expect(server.models.state.value?.configuration.model).toEqual({
 				provider: "anthropic",
-				modelId: "claude-sonnet-4-5",
+				modelId: sessionWorkerModel.model,
 			});
 		} finally {
 			await clientRuntime.dispose();
@@ -517,7 +519,7 @@ describe("experimental durable server composition", () => {
 			expect(services.attachment.value).toEqual({ status: "attached", sessionId: "demo-1" });
 			expect(models.state.value?.configuration.model).toEqual({
 				provider: "anthropic",
-				modelId: "claude-sonnet-4-5",
+				modelId: sessionWorkerModel.model,
 			});
 		} finally {
 			releaseDelay();
