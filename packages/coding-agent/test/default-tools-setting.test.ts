@@ -46,7 +46,7 @@ describe("defaultTools setting", () => {
 			await createAgentSession({
 				cwd: tempDir,
 				agentDir,
-				model: getModel("anthropic", "claude-sonnet-4-5")!,
+				model: getModel("anthropic", "claude-haiku-4-5")!,
 				settingsManager,
 				sessionManager: SessionManager.inMemory(tempDir),
 				resourceLoader,
@@ -144,7 +144,7 @@ describe("defaultTools setting", () => {
 		const { session } = await createAgentSessionFromServices({
 			services,
 			sessionManager: SessionManager.inMemory(tempDir),
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-haiku-4-5")!,
 		});
 
 		expect(
@@ -163,7 +163,7 @@ describe("defaultTools setting", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-haiku-4-5")!,
 			settingsManager,
 			sessionManager: SessionManager.inMemory(tempDir),
 		});
@@ -183,7 +183,7 @@ describe("defaultTools setting", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-haiku-4-5")!,
 			settingsManager,
 			tools: ["read"],
 			sessionManager: SessionManager.inMemory(tempDir),
@@ -239,7 +239,7 @@ describe("defaultTools setting", () => {
 				await createAgentSession({
 					cwd: tempDir,
 					agentDir,
-					model: getModel("anthropic", "claude-sonnet-4-5")!,
+					model: getModel("anthropic", "claude-haiku-4-5")!,
 					settingsManager,
 					sessionManager,
 					resourceLoader,

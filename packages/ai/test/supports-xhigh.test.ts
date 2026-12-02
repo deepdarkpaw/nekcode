@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getModel, getSupportedThinkingLevels } from "../src/compat.ts";
+import { budgetSonnetFixture } from "./protocol-model-fixtures.ts";
 
 describe("getSupportedThinkingLevels", () => {
 	it("includes max but not xhigh for Anthropic Opus 4.6 on anthropic-messages API", () => {
@@ -62,10 +63,9 @@ describe("getSupportedThinkingLevels", () => {
 	});
 
 	it("does not include xhigh or max for Claude Sonnet 4.5", () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5");
-		expect(model).toBeDefined();
-		expect(getSupportedThinkingLevels(model!)).not.toContain("xhigh");
-		expect(getSupportedThinkingLevels(model!)).not.toContain("max");
+		const levels = getSupportedThinkingLevels(budgetSonnetFixture);
+		expect(levels).not.toContain("xhigh");
+		expect(levels).not.toContain("max");
 	});
 
 	it.each([

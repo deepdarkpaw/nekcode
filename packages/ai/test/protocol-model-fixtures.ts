@@ -18,6 +18,30 @@ export const mistralProtocolFixture: Model<"mistral-conversations"> = {
 	reasoning: false,
 };
 
+/** Historical protocol inputs: retiring a catalog entry must not retire its wire-format regressions. */
+export const budgetSonnetFixture: Model<"anthropic-messages"> = {
+	...limits,
+	provider: "anthropic",
+	api: "anthropic-messages",
+	baseUrl: "https://anthropic.example.invalid",
+	id: "claude-sonnet-4-5",
+	name: "Budget-based Sonnet fixture",
+	input: ["text", "image"],
+	reasoning: true,
+};
+
+export const groqDefaultEffortFixture: Model<"openai-completions"> = {
+	...limits,
+	provider: "groq",
+	api: "openai-completions",
+	baseUrl: "https://groq.example.invalid/openai/v1",
+	id: "qwen/qwen3.6-27b",
+	name: "Groq default-effort fixture",
+	input: ["text", "image"],
+	reasoning: true,
+	thinkingLevelMap: { off: "none", minimal: null, low: null, medium: null, high: "default", xhigh: null, max: null },
+};
+
 /** Keep testing the historical K2.6 wire format even after OpenCode delists it. */
 export const openCodeKimiFixture: Model<"openai-completions"> = {
 	...limits,

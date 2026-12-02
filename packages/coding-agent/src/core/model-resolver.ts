@@ -46,7 +46,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	fireworks: "accounts/fireworks/routers/kimi-latest",
 	together: "moonshotai/Kimi-K3",
 	baseten: "zai-org/GLM-5.2",
-	opencode: "kimi-k2.7-code",
+	opencode: "deepseek-v4.1-flash",
 	"opencode-go": "kimi-k3",
 	"kimi-coding": "kimi-for-coding",
 	meta: "muse-spark-1.3",

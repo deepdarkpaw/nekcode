@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { convertMessages } from "../src/api/openai-completions.ts";
 import { getModel, normalizeContext, stream, streamSimple } from "../src/compat.ts";
 import type { AssistantMessage, Model, SimpleStreamOptions, Tool, ToolResultMessage } from "../src/types.ts";
-import { openCodeKimiFixture } from "./protocol-model-fixtures.ts";
+import { groqDefaultEffortFixture, openCodeKimiFixture } from "./protocol-model-fixtures.ts";
 
 const mockState = vi.hoisted(() => ({
 	lastParams: undefined as unknown,
@@ -304,7 +304,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("maps Groq Qwen reasoning levels to default reasoning_effort", async () => {
-		const model = getModel("groq", "qwen/qwen3.6-27b")!;
+		const model = groqDefaultEffortFixture;
 		let payload: unknown;
 
 		await streamSimple(
@@ -1530,7 +1530,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("sends max_tokens for OpenCode completions models", async () => {
-		const cases = [openCodeGoKimiModel, getModel("opencode", "kimi-k2.7-code")] as const;
+		const cases = [openCodeGoKimiModel, getModel("opencode", "deepseek-v4.1-flash")] as const;
 
 		for (const model of cases) {
 			let payload: unknown;

@@ -702,7 +702,7 @@ describe("default model selection", () => {
 	test("uses listed Mistral, OpenCode and Cloudflare replacements for retired defaults", () => {
 		expect(defaultModelPerProvider).toMatchObject({
 			mistral: "mistral-medium-latest",
-			opencode: "kimi-k2.7-code",
+			opencode: "deepseek-v4.1-flash",
 			"cloudflare-workers-ai": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
 			"cloudflare-ai-gateway": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
 		});
@@ -804,7 +804,7 @@ describe("default model selection", () => {
 
 	describe("persisted default model scoping", () => {
 		const tempDirs: string[] = [];
-		const sonnet = getModel("anthropic", "claude-sonnet-4-5")!;
+		const sonnet = getModel("anthropic", "claude-sonnet-4-6")!;
 		const opus = getModel("anthropic", "claude-opus-4-8")!;
 
 		afterEach(() => {
