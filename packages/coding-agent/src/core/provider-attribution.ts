@@ -6,7 +6,6 @@ const OPENROUTER_HOST = "openrouter.ai";
 const NVIDIA_NIM_HOST = "integrate.api.nvidia.com";
 const CLOUDFLARE_API_HOST = "api.cloudflare.com";
 const CLOUDFLARE_AI_GATEWAY_HOST = "gateway.ai.cloudflare.com";
-const OPENCODE_HOST = "opencode.ai";
 
 function matchesHost(baseUrl: string, expectedHost: string): boolean {
 	try {
@@ -64,34 +63,12 @@ function getDefaultAttributionHeaders(
 	return undefined;
 }
 
-function getSessionHeaders(model: Model<Api>, sessionId: string | undefined): Record<string, string> | undefined {
-	if (!sessionId) return undefined;
-	if (
-		model.provider !== "opencode" &&
-		model.provider !== "opencode-go" &&
-		!matchesHost(model.baseUrl, OPENCODE_HOST)
-	) {
-		return undefined;
-	}
-	return { "x-opencode-session": sessionId, "x-opencode-client": "nekcode" };
-}
-
 export function mergeProviderAttributionHeaders(
 	model: Model<Api>,
 	settingsManager: SettingsManager,
-	sessionId: string | undefined,
-	...headerSources: Array<ProviderHeaders | undefined>
+	headers: ProviderHeaders | undefined,
 ): ProviderHeaders | undefined {
-	const merged: ProviderHeaders = {
-		...getSessionHeaders(model, sessionId),
-		...getDefaultAttributionHeaders(model, settingsManager),
-	};
-
-	for (const headers of headerSources) {
-		if (headers) {
-			Object.assign(merged, headers);
-		}
-	}
+	const merged = { ...getDefaultAttributionHeaders(model, settingsManager), ...headers };
 
 	return Object.keys(merged).length > 0 ? merged : undefined;
 }

@@ -239,16 +239,16 @@ describe("createAgentSession provider attribution headers", () => {
 		expect(headers?.["X-BILLING-INVOKE-ORIGIN"]).toBeUndefined();
 	});
 
-	it("adds OpenCode session headers", async () => {
-		const headers = await captureHeaders(createModel("opencode", "https://opencode.ai/zen/v1"), {
-			sessionId: "opencode-session",
-		});
-
-		expect(headers?.["x-opencode-session"]).toBe("opencode-session");
-		expect(headers?.["x-opencode-client"]).toBe("nekcode");
+	it.each([
+		["opencode", "https://proxy.example.invalid/v1"],
+		["custom", "https://opencode.ai/inference/openai/v1"],
+	])("does not inject gateway-specific headers for %s", async (provider, baseUrl) => {
+		const headers = await captureHeaders(createModel(provider, baseUrl), { sessionId: "private-session" });
+		expect(headers?.["x-opencode-session"]).toBeUndefined();
+		expect(headers?.["x-opencode-client"]).toBeUndefined();
 	});
 
-	it("lets configured OpenCode headers override the defaults", async () => {
+	it("preserves headers explicitly configured on a custom gateway", async () => {
 		const headers = await captureHeaders(createModel("opencode", "https://opencode.ai/zen/v1"), {
 			sessionId: "opencode-session",
 			providerHeaders: {

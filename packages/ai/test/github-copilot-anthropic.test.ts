@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
+import { generateCatalogFixture } from "./catalog-fixture.ts";
 
 const mockState = vi.hoisted(() => ({
 	constructorOpts: undefined as Record<string, unknown> | undefined,
@@ -62,7 +63,10 @@ describe("Copilot Claude via Anthropic Messages", () => {
 		expect(getSupportedThinkingLevels(opus48)).toContain("xhigh");
 		expect(getSupportedThinkingLevels(opus48)).toContain("max");
 
-		const opus5 = getModel("github-copilot", "claude-opus-5");
+		// Preserve coverage for the historical per-ID override without requiring Copilot to keep listing it.
+		const opus5 = generateCatalogFixture("github-copilot", {
+			"claude-opus-5": { tool_call: true, reasoning: true, limit: { context: 1_000_000, output: 64_000 } },
+		})["claude-opus-5"];
 		expect(opus5.api).toBe("anthropic-messages");
 		expect(opus5.contextWindow).toBe(1000000);
 		expect(opus5.thinkingLevelMap).toMatchObject({ minimal: "low", xhigh: "xhigh", max: "max" });

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getModel, streamSimple } from "../src/compat.ts";
 import { findEnvKeys, getEnvApiKey } from "../src/env-api-keys.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
+import { generateCatalogFixture } from "./catalog-fixture.ts";
 
 const originalBasetenApiKey = process.env.BASETEN_API_KEY;
 
@@ -15,8 +16,14 @@ afterEach(() => {
 
 describe("Baseten models", () => {
 	it("keeps both GLM 5.2 endpoints text-only", () => {
+		const listedWithImages = { tool_call: true, reasoning: true, modalities: { input: ["text", "image"] } };
+		const models = generateCatalogFixture("baseten", {
+			"zai-org/GLM-5.2": listedWithImages,
+			"zai-org/GLM-5.2-Fast": listedWithImages,
+		});
+		expect(models["zai-org/GLM-5.2"].input).toEqual(["text"]);
+		expect(models["zai-org/GLM-5.2-Fast"].input).toEqual(["text"]);
 		expect(getModel("baseten", "zai-org/GLM-5.2").input).toEqual(["text"]);
-		expect(getModel("baseten", "zai-org/GLM-5.2-Fast").input).toEqual(["text"]);
 	});
 
 	it("serializes an explicit off/on reasoning toggle for Baseten", async () => {

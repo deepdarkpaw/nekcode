@@ -8,6 +8,11 @@ import {
 	laneConfig,
 } from "@earendil-works/pi-agent-core";
 import { NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
+import { getModel } from "@earendil-works/pi-ai/compat";
+
+/** One model identity for the real worker and the faux subprocess argument check. */
+const workerModel = getModel("anthropic", "claude-haiku-4-5");
+export const sessionWorkerModel = { provider: workerModel.provider, model: workerModel.id };
 
 export async function createExperimentalSessions(
 	sessionsRoot: string,

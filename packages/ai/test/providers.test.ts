@@ -3,6 +3,7 @@ import { lazyApi } from "../src/api/lazy.ts";
 import { envApiKeyAuth } from "../src/auth/helpers.ts";
 import type { AuthContext, AuthEvent } from "../src/auth/types.ts";
 import { getModel as getCompatModel, getModels as getCompatModels } from "../src/compat.ts";
+import { findEnvKeys, getEnvApiKey } from "../src/env-api-keys.ts";
 import { createModels, createProvider, getSupportedThinkingLevels } from "../src/models.ts";
 import { InMemoryModelsStore } from "../src/models-store.ts";
 import {
@@ -53,6 +54,14 @@ const DEFAULT_IMAGE_RESIZE = {
 };
 
 describe("builtin providers", () => {
+	it.each(["opencode", "opencode-go"])("does not register %s or discover its former built-in credential", (id) => {
+		const env = { OPENCODE_API_KEY: "unused-test-key" };
+		expect(getBuiltinProviders()).not.toContain(id);
+		expect(builtinProviders().map((p) => p.id)).not.toContain(id);
+		expect(findEnvKeys(id, env)).toBeUndefined();
+		expect(getEnvApiKey(id, env)).toBeUndefined();
+	});
+
 	it("builtinModels registers every builtin provider with models", async () => {
 		const models = builtinModels();
 		const providers = models.getProviders();
@@ -151,11 +160,6 @@ describe("builtin providers", () => {
 				"high",
 			]);
 		}
-		expect(getSupportedThinkingLevels(getBuiltinModel("opencode", "gemini-3.8-flash"))).toEqual([
-			"low",
-			"medium",
-			"high",
-		]);
 		expect(getSupportedThinkingLevels(getBuiltinModel("google", "gemma-4-31b-it"))).toEqual(["minimal", "high"]);
 	});
 
@@ -177,15 +181,8 @@ describe("builtin providers", () => {
 			["openai", "gpt-6-astra"],
 			["openai-codex", "gpt-5.5"],
 			["anthropic", "claude-opus-5"],
-			["opencode", "gpt-5.4"],
-			["opencode", "gpt-5.6-terra"],
-			["opencode-go", "gpt-5.6-luna"],
-			["opencode", "claude-opus-4-8"],
-			["opencode", "claude-opus-5"],
-			["opencode", "kimi-k3"],
-			["opencode-go", "kimi-k3"],
-			["github-copilot", "gpt-5.6-terra"],
-			["github-copilot", "claude-opus-5"],
+			["github-copilot", "gpt-5.6-sol"],
+			["github-copilot", "claude-opus-5.5"],
 			["github-copilot", "claude-opus-4.8"],
 			["github-copilot", "kimi-k3"],
 			["deepseek", "deepseek-v4-pro"],
@@ -195,10 +192,8 @@ describe("builtin providers", () => {
 			["fireworks", "accounts/fireworks/routers/kimi-latest"],
 			["openai", "gpt-4.1"],
 			["openai", "gpt-5.2"],
-			["anthropic", "claude-sonnet-4-5"],
+			["anthropic", "claude-sonnet-4-6"],
 			["google", "gemini-2.5-pro"],
-			["opencode", "gpt-5.2"],
-			["opencode", "claude-sonnet-4-5"],
 			["github-copilot", "claude-sonnet-4.6"],
 			["deepseek", "deepseek-flash"],
 			["openrouter", "anthropic/claude-opus-5"],
@@ -220,29 +215,18 @@ describe("builtin providers", () => {
 
 	it("routes proxied tool changes through verified transports only", () => {
 		const models = builtinModels();
-		for (const [provider, modelId] of [
-			["opencode", "gpt-5.6-terra"],
-			["github-copilot", "gpt-5.6-terra"],
-		] as const) {
-			// Proxies pass `additional_tools` through to OpenAI but are not verified for tool search.
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).toMatchObject({
-				supportsAdditionalTools: true,
-			});
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).not.toHaveProperty(
-				"supportsToolSearch",
-			);
-		}
+		const copilotResponses = getBuiltinModel("github-copilot", "gpt-5.6-sol");
+		expect(copilotResponses.compat).toMatchObject({ supportsAdditionalTools: true });
+		expect(copilotResponses.compat).not.toHaveProperty("supportsToolSearch");
 		// Proxied Anthropic endpoints reject `tool_addition`/`tool_removal` blocks.
-		for (const provider of ["opencode", "github-copilot"] as const) {
-			expect(models.getModel(provider, "claude-opus-5")?.compat, provider).not.toHaveProperty(
-				"supportsMidConvoToolChanges",
-			);
-		}
+		expect(getBuiltinModel("github-copilot", "claude-opus-5.5").compat).not.toHaveProperty(
+			"supportsMidConvoToolChanges",
+		);
 		expect(models.getModel("anthropic", "claude-opus-5")?.compat).toMatchObject({
 			supportsMidConvoToolChanges: true,
 		});
-		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode but not Copilot.
-		for (const provider of ["moonshotai", "moonshotai-cn", "opencode", "opencode-go"] as const) {
+		// Kimi-style tool-bearing system messages survive Moonshot but not Copilot.
+		for (const provider of ["moonshotai", "moonshotai-cn"] as const) {
 			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
 				supportsMidConvoToolAdditions: true,
 			});

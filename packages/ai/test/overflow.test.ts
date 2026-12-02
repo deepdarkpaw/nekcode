@@ -90,7 +90,7 @@ describe("isContextOverflow", () => {
 		// Regression for #9482.
 		for (const errorMessage of ["400 status code (no body)", "413 status code (no body)"]) {
 			expect(isContextOverflow(createErrorMessage(errorMessage, "cerebras"), 131072)).toBe(true);
-			expect(isContextOverflow(createErrorMessage(errorMessage, "opencode-go"), 1000000)).toBe(false);
+			expect(isContextOverflow(createErrorMessage(errorMessage, "openrouter"), 1000000)).toBe(false);
 		}
 	});
 

@@ -4,17 +4,21 @@
 
 ### Breaking Changes
 
+- Removed the built-in OpenCode Zen and Go providers. To keep using a compatible endpoint, explicitly configure it in `models.json` or choose another provider. Existing user files are not modified.
 - Renamed the CLI to `nek` with configuration in `~/.nek` and project configuration in `.nek/`; the agent directory override is `NEK_CODING_AGENT_DIR` (nekcode).
 - Removed the `install`, `remove`, `update`, `list`, and `config` commands, extension discovery from settings and resource directories, and the startup version and package update checks. Extensions passed with `-e` still load (nekcode).
 - Replaced the `edit` tool input with the Claude Code schema: `file_path`, `old_string`, `new_string`, and `replace_all`. The `path`/`edits[]` input, fuzzy matching, and multi-edit calls were removed. `edit` requires a prior `read` of the file, and `write` requires one before overwriting an existing file.
 - Changed `read` output to prefix each line with a six-column line number and `|`, and to return files over 10,000 characters as symbol-aligned chunks.
+- Removed automatic skill discovery from `~/.agents/skills` and `.agents/skills` in the working directory and its ancestors. Only `~/.nek/agent/skills` (or `<agentDir>/skills`) and trusted `<cwd>/.nek/skills` are scanned by default. Move skills into one of those locations or opt in with a `skills` settings entry or `--skill`.
 
 ### Added
 
 - Added GPT-6.2 Sol and GPT-6.2 Astra to the OpenAI, Azure OpenAI Responses, and OpenAI Codex catalogs with an 800K context window.
+- Added GUI RPC commands `list_resources` and `set_resource_enabled` for skills and prompt templates, and `get_model_scope` for the effective `enabledModels` filter. `nek gui-info --json` advertises them as `resources: 1` and `modelScope: 1`.
 - Added the built-in `ast_grep` tool for structural code search (nekcode).
 - Added the built-in `nek` extension with `todo_write`, the todo widget, and `/todos` (nekcode).
 - Added plan mode with `switch_mode`, `create_plan`, `ask_question`, `/plan`, `/nek-build`, the `alt+m` shortcut, and `--plan` (nekcode).
+- Added `/nek-build [plan_id] --revision <n>` to require the exact reviewed revision, with or without `--fresh`.
 - Added subagents with the `task` and `await` tools, custom agent types in `~/.pi/agent/agents/` and `.pi/agents/`, and `/tasks` (nekcode).
 - Added Cursor-style `read` with negative `offset`, ast-grep symbol outlines, and 50-line fallback chunks (nekcode).
 - Added Claude Code-style `edit` with read-before-edit and stale-file checks, `replace_all`, atomic writes, and encoding and line-ending preservation (nekcode).
@@ -33,6 +37,8 @@
 ### Fixed
 
 - Updated the MCP client to Pi 1.7.0, including support for structured tool results that are not objects and for servers that echo numeric request IDs as strings.
+- Replaced delisted default model IDs for Mistral (`mistral-medium-latest`), Cloudflare Workers AI and its AI Gateway route (DeepSeek V4.1 Flash 1017).
+- Fixed Plan review hanging when starting implementation in a fresh session from the TUI or GUI RPC.
 - Fixed X11 clipboard text being misidentified as an image when the clipboard owner accepts unadvertised image targets ([#9786](https://github.com/earendil-works/pi/issues/9786)).
 - Prevented managed git packages from automatically installing Pi peer dependencies and added warnings for extension packages that list host-provided modules in `dependencies` ([#9863](https://github.com/earendil-works/pi/issues/9863)).
 - Fixed pinned git extensions loaded with `-e` continuing to use the first downloaded commit after the ref changes ([#9982](https://github.com/earendil-works/pi/issues/9982)).

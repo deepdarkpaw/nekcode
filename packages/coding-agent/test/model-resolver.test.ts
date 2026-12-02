@@ -699,6 +699,14 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider["ant-ling"]).toBe("Ring-2.6-1T");
 	});
 
+	test("uses listed Mistral and Cloudflare replacements for retired defaults", () => {
+		expect(defaultModelPerProvider).toMatchObject({
+			mistral: "mistral-medium-latest",
+			"cloudflare-workers-ai": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+			"cloudflare-ai-gateway": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+		});
+	});
+
 	test("built-in chat providers have defaults in their generated catalogs", () => {
 		for (const provider of getBuiltinProviders()) {
 			const chatModels = getBuiltinModels(provider);
@@ -795,7 +803,7 @@ describe("default model selection", () => {
 
 	describe("persisted default model scoping", () => {
 		const tempDirs: string[] = [];
-		const sonnet = getModel("anthropic", "claude-sonnet-4-5")!;
+		const sonnet = getModel("anthropic", "claude-sonnet-4-6")!;
 		const opus = getModel("anthropic", "claude-opus-4-8")!;
 
 		afterEach(() => {

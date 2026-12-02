@@ -19,6 +19,8 @@ Run `/logout` and select a provider to remove its stored credential. This does n
 
 Radius authentication uses its gateway catalog and caches refreshed model metadata for later offline startup. A custom Radius gateway configured in `models.json` uses its own catalog rather than inheriting the public `radius.pi.dev` catalog.
 
+As of nek 0.5.3, OpenCode Zen and Go are not built-in providers. To keep using a compatible gateway, explicitly configure its endpoint, protocol, key, and models in [`models.json`](models.md), then select the configured model. This change does not delete saved credentials or session history.
+
 ## Use an API key from the environment
 
 Environment variables are useful in CI and anywhere nekcode should not store the key. Set the variable before starting nekcode:
@@ -47,7 +49,6 @@ This table covers providers with a single primary API-key variable. Providers th
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` |
 | ZAI Coding Plan (Global) | `ZAI_API_KEY` |
 | ZAI Coding Plan (China) | `ZAI_CODING_CN_API_KEY` |
-| OpenCode Zen and Go | `OPENCODE_API_KEY` |
 | Radius | `RADIUS_API_KEY` |
 | Hugging Face | `HF_TOKEN` |
 | Fireworks | `FIREWORKS_API_KEY` |

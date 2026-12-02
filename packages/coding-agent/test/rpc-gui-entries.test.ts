@@ -118,7 +118,7 @@ describe("get_entries over RPC", () => {
 	async function startWithEntries(persist = false): Promise<string[]> {
 		tempDir = join(tmpdir(), `nek-rpc-entries-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });
-		const model = getModel("anthropic", "claude-sonnet-4-5");
+		const model = getModel("anthropic", "claude-haiku-4-5");
 		if (!model) throw new Error("Test model not found");
 		const agent = new Agent({
 			getApiKey: () => "test-api-key",
