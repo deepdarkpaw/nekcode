@@ -583,13 +583,13 @@ describe("ModelRegistry", () => {
 		test("model-level baseUrl overrides provider-level baseUrl for custom models", async () => {
 			writeRawModelsJson({
 				"opencode-go": {
-					baseUrl: "https://opencode.ai/zen/go/v1",
+					baseUrl: "https://gateway.example.invalid/custom/v1",
 					apiKey: "TEST_KEY",
 					models: [
 						{
 							id: "minimax-m2.5",
 							api: "anthropic-messages",
-							baseUrl: "https://opencode.ai/zen/go",
+							baseUrl: "https://gateway.example.invalid/custom",
 							reasoning: true,
 							input: ["text"],
 							cost: { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0 },
@@ -610,11 +610,13 @@ describe("ModelRegistry", () => {
 			});
 
 			const registry = await createModelRegistry(authStorage, modelsJsonPath);
+			// The former built-in ID is still a legal custom provider name; it inherits no extra models.
+			expect(registry.find("opencode-go", "kimi-k3")).toBeUndefined();
 			const m25 = registry.find("opencode-go", "minimax-m2.5");
 			const glm5 = registry.find("opencode-go", "glm-5");
 
-			expect(m25?.baseUrl).toBe("https://opencode.ai/zen/go");
-			expect(glm5?.baseUrl).toBe("https://opencode.ai/zen/go/v1");
+			expect(m25?.baseUrl).toBe("https://gateway.example.invalid/custom");
+			expect(glm5?.baseUrl).toBe("https://gateway.example.invalid/custom/v1");
 		});
 
 		test("modelOverrides still apply when provider also defines models", async () => {

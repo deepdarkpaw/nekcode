@@ -330,12 +330,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			onResponse: options.onResponse ?? handleProviderResponse,
 			onProviderStreamEvent: options.onProviderStreamEvent ?? handleProviderStreamEvent,
 			transformHeaders: async (requestHeaders) => {
-				const headers = mergeProviderAttributionHeaders(
-					requestModel,
-					settingsManager,
-					options.sessionId,
-					requestHeaders,
-				);
+				const headers = mergeProviderAttributionHeaders(requestModel, settingsManager, requestHeaders);
 				return headerRunner?.hasHandlers("before_provider_headers")
 					? headerRunner.emitBeforeProviderHeaders(headers ?? {})
 					: (headers ?? {});

@@ -42,14 +42,14 @@ export const groqDefaultEffortFixture: Model<"openai-completions"> = {
 	thinkingLevelMap: { off: "none", minimal: null, low: null, medium: null, high: "default", xhigh: null, max: null },
 };
 
-/** Keep testing the historical K2.6 wire format even after OpenCode delists it. */
-export const openCodeKimiFixture: Model<"openai-completions"> = {
+/** A custom compatible endpoint can explicitly select its thinking and token-limit wire formats. */
+export const customThinkingProxyFixture: Model<"openai-completions"> = {
 	...limits,
-	provider: "opencode",
+	provider: "test-proxy",
 	api: "openai-completions",
-	baseUrl: "https://opencode.ai/inference/openai/v1",
-	id: "kimi-k2.6",
-	name: "Kimi K2.6 fixture",
+	baseUrl: "https://proxy.example.invalid/v1",
+	id: "reasoner",
+	name: "Custom thinking proxy",
 	input: ["text", "image"],
 	reasoning: true,
 	compat: {

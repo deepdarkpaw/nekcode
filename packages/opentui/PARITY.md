@@ -175,7 +175,7 @@ Source abbreviations (coding-agent paths are relative to `packages/coding-agent/
 | [ ] | nek: subagent view (`select`, `custom`) | `extensions/nek/ui/subagent-view.ts:369` | native | open: H:mgr-nek `/agents` lists agent types; the `/subagents` view with live subagent records not exercised |
 | [x] | nek: mode status (`setStatus`) | `extensions/nek/plan-wiring.ts:201` | native | H:mgr-nek (`/plan`: `Drafting plan  alt+m switch mode  /agent exit`, `PLAN` in the editor border) |
 | [ ] | MCP: `/mcp` panel (`custom`), auth prompts (`select`, `input`) | `extensions/mcp/ui.ts:241`, `extensions/mcp/index.ts:879` | native | open: H:mgr-nek `/mcp` panel opens and closes with escape (no servers configured); server list and auth prompts need a configured server |
-| [x] | Easter egg components (Armin, Daxnuts, Earendil announcement) render via bridge | `c/armin.ts`, `c/daxnuts.ts` | commands | `T:/arminsayshi and /dementedelves render their components` |
+| [x] | Easter egg components (Armin, Earendil announcement) render via bridge | `c/armin.ts`, `c/earendil-announcement.ts` | commands | `T:/arminsayshi and /dementedelves render their components` |
 
 ## 6. Slash commands (phase 1-6, parallel)
 

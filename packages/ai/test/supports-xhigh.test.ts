@@ -142,7 +142,7 @@ describe("getSupportedThinkingLevels", () => {
 	});
 
 	it("honors an explicit off level on a DeepSeek model", () => {
-		const base = getModel("opencode-go", "deepseek-v4.1-flash");
+		const base = getModel("deepseek", "deepseek-flash");
 		const model = { ...base, thinkingLevelMap: { ...base.thinkingLevelMap, off: "off" } };
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).toEqual(["off", "low", "high", "max"]);
@@ -152,18 +152,6 @@ describe("getSupportedThinkingLevels", () => {
 		const model = getModel("openrouter", "deepseek/deepseek-v4.1-flash");
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).toEqual(["off", "low", "high", "max"]);
-	});
-
-	it("preserves low/high/max metadata for DeepSeek V4.1 Flash on opencode-go", () => {
-		const model = getModel("opencode-go", "deepseek-v4.1-flash");
-		expect(model).toBeDefined();
-		expect(getSupportedThinkingLevels(model!)).toEqual(["low", "high", "max"]);
-	});
-
-	it("includes only max for OpenCode Go Kimi K3", () => {
-		const model = getModel("opencode-go", "kimi-k3");
-		expect(model).toBeDefined();
-		expect(getSupportedThinkingLevels(model!)).toEqual(["max"]);
 	});
 
 	it("excludes thinking off for Moonshot Kimi K2.7 Code models", () => {
@@ -185,12 +173,6 @@ describe("getSupportedThinkingLevels", () => {
 		const model = getModel("kimi-coding", "k3");
 		expect(model).toBeDefined();
 		expect(getSupportedThinkingLevels(model!)).toEqual(["off", "low", "high", "max"]);
-	});
-
-	it("includes only high for OpenCode Grok Build", () => {
-		const model = getModel("opencode", "grok-build-0.1");
-		expect(model).toBeDefined();
-		expect(getSupportedThinkingLevels(model!)).toEqual(["high"]);
 	});
 
 	it("includes only high/xhigh plus off for DeepSeek V4 Flash on OpenRouter", () => {

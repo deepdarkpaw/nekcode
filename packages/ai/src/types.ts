@@ -66,8 +66,6 @@ export type KnownProvider =
 	| "fireworks"
 	| "together"
 	| "baseten"
-	| "opencode"
-	| "opencode-go"
 	| "kimi-coding"
 	| "meta"
 	| "cloudflare-workers-ai"

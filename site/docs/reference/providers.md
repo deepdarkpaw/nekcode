@@ -21,6 +21,8 @@
 
 Radius 认证使用其网关的模型目录，并缓存刷新后的模型元数据供离线启动使用。在 `models.json` 中配置的自定义 Radius 网关使用它自己的目录。
 
+从 0.5.3 起，`opencode` 和 `opencode-go` 不再是内置服务商，单独设置 `OPENCODE_API_KEY` 不会启用它们。原先用这两个入口的用户，可以用 `/model` 选择其他服务商；要继续使用兼容网关，请在 `models.json` 中[配置接口地址、协议、密钥和模型](/guide/models#compatible-endpoint)。升级不会删除已保存的凭据、会话或自定义配置。
+
 ## 用环境变量提供 API key {#env}
 
 在 CI 或不希望 nek 保存 key 的环境中，启动前设置变量：
@@ -54,7 +56,6 @@ nek
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` |
 | ZAI Coding Plan（国际） | `ZAI_API_KEY` |
 | ZAI Coding Plan（中国） | `ZAI_CODING_CN_API_KEY` |
-| OpenCode Zen 和 Go | `OPENCODE_API_KEY` |
 | Radius | `RADIUS_API_KEY` |
 | Hugging Face | `HF_TOKEN` |
 | Fireworks | `FIREWORKS_API_KEY` |

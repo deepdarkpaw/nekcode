@@ -754,8 +754,8 @@ export class AgentSession {
 				this._extensionRunner.hasHandlers("before_provider_request")
 					? await this._extensionRunner.emitBeforeProviderRequest(payload)
 					: payload,
-			transformHeaders: async (headers, model, sessionId) => {
-				const attributed = mergeProviderAttributionHeaders(model, this.settingsManager, sessionId, headers);
+			transformHeaders: async (headers, model) => {
+				const attributed = mergeProviderAttributionHeaders(model, this.settingsManager, headers);
 				return this._extensionRunner.hasHandlers("before_provider_headers")
 					? await this._extensionRunner.emitBeforeProviderHeaders(attributed ?? {})
 					: (attributed ?? {});

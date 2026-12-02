@@ -5,7 +5,6 @@ import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts"
 import { getModel, normalizeContext, stream } from "../src/compat.ts";
 import { MODELS } from "../src/models.generated.ts";
 import type { Model } from "../src/types.ts";
-import { openCodeKimiFixture } from "./protocol-model-fixtures.ts";
 
 class PayloadCaptured extends Error {
 	constructor() {
@@ -503,42 +502,6 @@ describe("Cache Retention (PI_CACHE_RETENTION)", () => {
 			expect(capturedPayload).not.toBeNull();
 			expect(capturedPayload.prompt_cache_key).toBeUndefined();
 			expect(capturedPayload.prompt_cache_retention).toBeUndefined();
-		});
-
-		it.each([
-			MODELS.opencode["deepseek-v4.1-flash"],
-			MODELS.opencode["deepseek-v4-pro"],
-			MODELS.opencode["kimi-k3"],
-			openCodeKimiFixture,
-			MODELS.opencode["minimax-m2.7"],
-			{ ...openCodeKimiFixture, provider: "opencode-go" },
-		] as const)("should omit long cache retention for $provider/$id", async (metadata) => {
-			const model = metadata as Model<"openai-completions">;
-			let capturedPayload: OpenAICompletionsCachePayload | undefined;
-
-			try {
-				const s = streamOpenAICompletions(model, context, {
-					apiKey: "fake-key",
-					cacheRetention: "long",
-					sessionId: "session-opencode-long-cache-unsupported",
-					onPayload: stopAfterPayload<OpenAICompletionsCachePayload>((payload) => {
-						capturedPayload = payload;
-					}),
-				});
-
-				for await (const event of s) {
-					if (event.type === "error") break;
-				}
-			} catch {
-				// Expected to fail
-			}
-
-			const supportsLongCacheRetention = model.compat?.supportsLongCacheRetention !== false;
-			expect(capturedPayload).toBeDefined();
-			expect(capturedPayload?.prompt_cache_key).toBe(
-				supportsLongCacheRetention ? "session-opencode-long-cache-unsupported" : undefined,
-			);
-			expect(capturedPayload?.prompt_cache_retention).toBe(supportsLongCacheRetention ? "24h" : undefined);
 		});
 
 		it.each([MODELS.cerebras["gpt-oss-120b"], MODELS.cerebras["qwen-3.8-27b"]] as const)(

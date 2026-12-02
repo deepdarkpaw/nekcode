@@ -699,10 +699,9 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider["ant-ling"]).toBe("Ring-2.6-1T");
 	});
 
-	test("uses listed Mistral, OpenCode and Cloudflare replacements for retired defaults", () => {
+	test("uses listed Mistral and Cloudflare replacements for retired defaults", () => {
 		expect(defaultModelPerProvider).toMatchObject({
 			mistral: "mistral-medium-latest",
-			opencode: "deepseek-v4.1-flash",
 			"cloudflare-workers-ai": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
 			"cloudflare-ai-gateway": "workers-ai/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
 		});
