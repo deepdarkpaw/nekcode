@@ -31,6 +31,7 @@ function stubPlatform(platform: string) {
 beforeEach(() => {
 	vi.stubEnv("ProgramFiles", undefined);
 	vi.stubEnv("ProgramFiles(x86)", undefined);
+	vi.stubEnv("LOCALAPPDATA", undefined);
 	accessSyncMock.mockReset();
 	spawnSyncMock.mockReset();
 });
@@ -54,6 +55,12 @@ describe("Windows Store shell aliases", () => {
 		const config = executable === "pwsh.exe" ? getPowerShellConfig() : getShellConfig();
 
 		expect(config.shell).toBe(alias);
+	});
+
+	it("finds per-user Git for Windows before a bash alias on PATH", () => {
+		vi.stubEnv("LOCALAPPDATA", "D:\\Local");
+		expect(getShellConfig().shell).toBe("D:\\Local\\Programs\\Git\\bin\\bash.exe");
+		expect(spawnSyncMock).not.toHaveBeenCalled();
 	});
 
 	it("accepts an explicitly configured shell alias", () => {

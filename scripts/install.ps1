@@ -134,9 +134,78 @@ function Ensure-Node {
 	}
 }
 
+function Test-GitCommand([string]$Command) {
+	try {
+		$exe = Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+		if (-not $exe) { return $false }
+		$version = & $exe.Source --version 2>$null
+		return ($LASTEXITCODE -eq 0 -and $version -like 'git version *')
+	} catch { return $false }
+}
+
+# A child installer cannot update this process's PATH. Include custom Git for Windows install paths.
+function Get-GitInstallRoots {
+	foreach ($base in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+		if ($base) { Join-Path $base 'Git' }
+	}
+	Join-Path $env:LOCALAPPDATA 'Programs\Git'
+	foreach ($key in @('HKCU:\SOFTWARE\GitForWindows', 'HKLM:\SOFTWARE\GitForWindows')) {
+		Get-ItemPropertyValue -LiteralPath $key -Name InstallPath -ErrorAction SilentlyContinue
+	}
+}
+
+$script:GitCmdDir = $null
+function Enable-Git {
+	if (Test-GitCommand 'git') { return $true }
+	foreach ($root in (Get-GitInstallRoots)) {
+		$cmdDir = Join-Path $root 'cmd'
+		$exe = Join-Path $cmdDir 'git.exe'
+		if ([IO.File]::Exists($exe) -and (Test-GitCommand $exe)) {
+			$script:GitCmdDir = $cmdDir
+			$env:Path = "$cmdDir;$env:Path"
+			return $true
+		}
+	}
+	return $false
+}
+
+# For Windows without App Installer/WinGet. The digests are from the official release assets.
+function Install-GitForWindows {
+	$arch = Get-Option 'PROCESSOR_ARCHITEW6432' $env:PROCESSOR_ARCHITECTURE
+	switch ($arch) {
+		'AMD64' { $suffix = '64-bit'; $sha256 = '4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f' }
+		'ARM64' { $suffix = 'arm64'; $sha256 = '5ff5bb442ad5cfead030b4a3e490dc7e7d74b83f3a6b1ed85c8e66529c36cbff' }
+		default { Stop-Install "No automatic Git for Windows download for $arch. Install Git manually and rerun." }
+	}
+	$url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-$suffix.exe"
+	$file = Join-Path ([IO.Path]::GetTempPath()) "nek-git-$([Guid]::NewGuid().ToString('N')).exe"
+	$ProgressPreference = 'SilentlyContinue'
+	try {
+		Write-Host "Downloading $url"
+		[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+		Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+		if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha256) { Stop-Install 'Git installer SHA256 mismatch; the download was not executed.' }
+		$dest = Join-Path $env:LOCALAPPDATA 'Programs\Git'
+		$proc = Start-Process -FilePath $file -ArgumentList @('/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/SP-', '/NORESTART', "/DIR=`"$dest`"") -Wait -PassThru
+		if ($proc.ExitCode -ne 0) { Stop-Install "Git for Windows installer exited with code $($proc.ExitCode)." }
+	} finally { [IO.File]::Delete($file) }
+}
+
+function Ensure-Git {
+	if (Enable-Git) { return }
+	if (Get-Command 'winget' -CommandType Application -ErrorAction SilentlyContinue) {
+		Write-Step 'Installing Git for Windows with WinGet'
+		Invoke-Native 'winget' @('install', '--id', 'Git.Git', '--exact', '--source', 'winget', '--scope', 'user', '--silent', '--accept-source-agreements', '--accept-package-agreements')
+	} else {
+		Write-Step 'Installing Git for Windows for the current user'
+		Install-GitForWindows
+	}
+	if (-not (Enable-Git)) { Stop-Install 'Git is still unavailable after installation. Check Git for Windows and rerun the same installer.' }
+}
+
 function Test-Prerequisites {
 	Write-Step 'Checking prerequisites'
-	if (-not (Get-Command 'git' -ErrorAction SilentlyContinue)) { Stop-Install 'git is required. Install git with your package manager.' }
+	Ensure-Git
 	Ensure-Node
 }
 
@@ -323,6 +392,9 @@ function Add-ToUserPath {
 		$entries = @($raw -split ';' | Where-Object { $_ })
 		$pathsToAdd = @()
 		if ($entries -notcontains $BinDir) { $pathsToAdd += $BinDir }
+		if ($script:GitCmdDir -and ($entries -notcontains $script:GitCmdDir) -and (([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';') -notcontains $script:GitCmdDir)) {
+			$pathsToAdd += $script:GitCmdDir
+		}
 		if ((Test-Path (Join-Path $NodeInstallDir 'node.exe')) -and ($entries -notcontains $NodeInstallDir)) {
 			$pathsToAdd += $NodeInstallDir
 		}

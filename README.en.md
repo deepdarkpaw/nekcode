@@ -14,7 +14,7 @@ nekcode (command: `nek`) is a terminal coding agent built on [pi](https://github
 
 ## One-line install
 
-You only need [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) 22.19 or newer.
+Run the command below. The installer reuses Git and Node.js when available and installs them if needed. Linux may require `sudo`; macOS may ask you to approve Apple's Command Line Tools installer.
 
 **Linux / macOS**
 

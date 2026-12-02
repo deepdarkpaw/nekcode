@@ -21,7 +21,7 @@ nek 可以作为原生 Windows 进程运行，也可以在 WSL（Windows Subsyst
 nek 按以下顺序查找 Bash：
 
 1. `~/.nek/agent/settings.json` 中的 `shellPath`；
-2. `Program Files` 或 `Program Files (x86)` 下的 Git Bash；
+2. `Program Files`、`Program Files (x86)` 或当前用户 `%LOCALAPPDATA%\Programs\Git` 下的 Git Bash；
 3. PATH 中的 `bash.exe`（包括 Cygwin、MSYS2）。
 
 启动 nek 后输入下面的命令验证：

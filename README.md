@@ -14,7 +14,7 @@ nekcode（命令名 `nek`）是一个运行在终端里的编程助手，基于 
 
 ## 一键安装
 
-安装前只需要准备 [Git](https://git-scm.com/) 和 [Node.js](https://nodejs.org/) 22.19 或更高版本。
+直接运行下面的命令即可。已有的 Git 和 Node.js 会复用；缺少时脚本会自动安装。Linux 可能需要 `sudo`，macOS 可能需要确认 Apple 的安装提示。
 
 **Linux / macOS**
 
