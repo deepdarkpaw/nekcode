@@ -5,13 +5,14 @@ import { AgentHarness, BACKGROUND_CONTEXT } from "@earendil-works/pi-agent-core"
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { consumeInternalProcessRole } from "../../src/experimental/process.ts";
 import { runSessionWorkerWithHarness } from "../../src/experimental/session-worker.ts";
+import { sessionWorkerModel } from "../experimental-session-support.ts";
 import { KeyedProbe } from "./keyed-service.ts";
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const role = consumeInternalProcessRole();
 	if (role !== "session-worker") throw new Error("Faux Session worker requires a session-worker invocation");
 	void runSessionWorkerWithHarness(process.argv.slice(2), async (session, options) => {
-		if (options.provider !== "anthropic" || options.model !== "claude-sonnet-4-5") {
+		if (options.provider !== sessionWorkerModel.provider || options.model !== sessionWorkerModel.model) {
 			throw new Error(`Unexpected faux worker model: ${options.provider}/${options.model}`);
 		}
 		const faux = fauxProvider();
