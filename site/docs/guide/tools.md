@@ -65,7 +65,9 @@ nek --exclude-tools ask_question
 
 创建文件或整体覆盖已有文件，会自动创建父目录。
 
-**覆盖已有文件前必须先读过它**。以下都算“读过”：在当前分支上成功的 `read`、`edit`、`write`，以及识别得出的 shell 读取（`cat`、`head`、`tail`、`sed -n`，以及 PowerShell 的 `Get-Content`/`gc`/`cat`/`type` 读单个文件）。这个“已读”记录从会话分支重建，所以重启、`/resume`、`/fork` 之后仍然有效；用 `/tree` 切到没读过该文件的分支后需要重新读。
+**覆盖已有文件前必须先读过它**。以下都算“读过”：在当前分支上成功的 `read`、`edit`、`write`，以及识别得出的 shell 读取（`cat`、`head`、`tail`、`sed -n`，以及 PowerShell 的 `Get-Content`/`gc`/`cat`/`type` 读单个文件）。
+
+上下文压缩成功后会清空“已读”记录。重启、`/resume`、`/fork` 或用 `/tree` 切换分支时，只会恢复当前分支最后一次压缩之后的记录。即使压缩保留了原来的读取结果，覆盖已有文件前也要重新获取有效的读取记录。
 
 ## 搜索工具
 

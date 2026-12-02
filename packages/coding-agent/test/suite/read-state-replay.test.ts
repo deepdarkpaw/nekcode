@@ -75,6 +75,85 @@ describe("read state replay in sessions", () => {
 		expect(writeResult?.isError).toBe(false);
 	});
 
+	it("rejects a stale overwrite in the continuation after a turn_end compaction", async () => {
+		const harness = await createHarness({
+			settings: { compaction: { enabled: false } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("turn_end", (event) => {
+						if (event.toolResults.some((result) => result.toolName === "read" && !result.isError)) {
+							return { entries: [{ type: "compaction", summary: "handoff", firstKeptEntryId: null }] };
+						}
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const path = join(harness.tempDir, "target.txt");
+		writeFileSync(path, "original\n");
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("read", { path }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("write", { path, content: "not authorized\n" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("read and overwrite the file");
+
+		expect(harness.session.messages.some((message) => message.role === "compactionSummary")).toBe(true);
+		const [write] = toolResults(harness, "write");
+		expect(write?.isError).toBe(true);
+		expect(JSON.stringify(write?.content)).toContain("File has not been read yet");
+	});
+
+	it("restores only post-compaction reads when reopening a session", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "read-replay-compact-"));
+		directories.push(cwd);
+		const oldPath = join(cwd, "old.txt");
+		const freshPath = join(cwd, "fresh.txt");
+		writeFileSync(oldPath, "original\n");
+		writeFileSync(freshPath, "original\n");
+		const first = await createHarness({
+			sessionManager: SessionManager.create(cwd, join(cwd, "sessions")),
+			settings: { compaction: { enabled: false, keepRecentTokens: 1 } },
+			responses: [
+				fauxAssistantMessage(fauxToolCall("read", { path: oldPath }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("read complete"),
+				fauxAssistantMessage("compaction summary"),
+				fauxAssistantMessage(fauxToolCall("read", { path: freshPath }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("read complete"),
+			],
+		});
+		harnesses.push(first);
+		await first.session.prompt("read the first file");
+		expect(toolResults(first, "read").at(-1)?.isError).toBe(false);
+		await first.session.compact();
+		await first.session.prompt("read the second file");
+		expect(toolResults(first, "read").at(-1)?.isError).toBe(false);
+		const sessionFile = first.session.sessionFile!;
+		await first.session.dispose();
+
+		const reopened = await createHarness({
+			sessionManager: SessionManager.open(sessionFile),
+			responses: [
+				fauxAssistantMessage(fauxToolCall("write", { path: oldPath, content: "not authorized\n" }), {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("write rejected"),
+				fauxAssistantMessage(fauxToolCall("write", { path: freshPath, content: "updated\n" }), {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("write complete"),
+			],
+		});
+		harnesses.push(reopened);
+		await reopened.session.prompt("try overwriting the first file");
+		await reopened.session.prompt("overwrite the second file");
+
+		const writes = toolResults(reopened, "write");
+		expect(writes.map((result) => result.isError)).toEqual([true, false]);
+		expect(JSON.stringify(writes[0]?.content)).toContain("File has not been read yet");
+	});
+
 	it("reopens a child with its own reads but not its parent's reads", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "read-replay-child-"));
 		directories.push(cwd);
