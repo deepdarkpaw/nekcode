@@ -576,8 +576,10 @@ export class AgentSession {
 
 	/** Read state shared by this session's read, write, and edit tools. */
 	private readonly _readState: ReadStateStore = createReadStateStore();
+	/** Latest compaction on the branch that the read state was rebuilt from or reset for. */
+	private _readStateCompactionId?: string;
 	/** Replays the current branch before startup handlers or durable recovery can execute tools. */
-	private _readStateReady: Promise<void>;
+	private _readStateReady = Promise.resolve();
 
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
@@ -601,9 +603,8 @@ export class AgentSession {
 		this._excludedToolNames = config.excludedToolNames ? new Set(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
-		this._readStateReady = restoreReadState(this._readState, this.sessionManager.getBranch(), this._cwd);
 		// Keep asynchronous construction errors on the readiness promise until the caller awaits it.
-		this._readStateReady.catch(() => {});
+		this._restoreReadStateFromBranch().catch(() => {});
 
 		this._cachedMessages = this.sessionManager.buildSessionContext().messages;
 		for (const entry of this.sessionManager.getEntries()) this._knownSessionEntryIds.add(entry.id);
@@ -659,6 +660,8 @@ export class AgentSession {
 			},
 			context: async (messages, signal) => {
 				this._durableSignal = signal;
+				// A boundary hook can commit a compaction before its events are delivered.
+				await this._syncFinalizedContext();
 				const transformed = await this._extensionRunner.emitContext(messages);
 				return this._withProjectInstructions(this._projectForcedPrompt(transformed));
 			},
@@ -846,6 +849,7 @@ export class AgentSession {
 			try {
 				// Finish cancellation before host event handlers can request a continuation or new input is admitted.
 				await engine.discardInterruptedWork();
+				await this._readStateReady;
 				await this._syncFinalizedContext();
 			} catch (error) {
 				await engine.close();
@@ -866,6 +870,7 @@ export class AgentSession {
 	/** Rebuild from the current branch, after any earlier restoration has finished. */
 	private _restoreReadStateFromBranch(): Promise<void> {
 		const branch = this.sessionManager.getBranch();
+		this._readStateCompactionId = getLatestCompactionEntry(branch)?.id;
 		this._readStateReady = this._readStateReady.then(() => restoreReadState(this._readState, branch, this._cwd));
 		return this._readStateReady;
 	}
@@ -1671,6 +1676,13 @@ export class AgentSession {
 
 	private _refreshFinalizedContext(): void {
 		const projection = this.sessionManager.buildSessionProjection();
+		// The projection starts with the latest compaction, even when some earlier messages are retained.
+		const first = projection.entries[0]?.sourceEntry;
+		const compactionId = first?.type === "compaction" ? first.id : undefined;
+		if (compactionId !== this._readStateCompactionId) {
+			this._readState.clear();
+			this._readStateCompactionId = compactionId;
+		}
 		for (const entry of projection.entries) {
 			for (const message of entry.messages) this._entryIdsByMessage.set(message, entry.sourceEntry.id);
 		}
@@ -3516,8 +3528,8 @@ export class AgentSession {
 		);
 		this._knownSessionEntryIds.add(entryId);
 		await this.sessionManager.flush();
-		if (afterPersist) await afterPersist();
 		this._refreshFinalizedContext();
+		if (afterPersist) await afterPersist();
 		const estimatedTokensAfter = _estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 		const savedCompactionEntry = this.sessionManager.getEntry(entryId);
 		if (savedCompactionEntry?.type === "compaction") {

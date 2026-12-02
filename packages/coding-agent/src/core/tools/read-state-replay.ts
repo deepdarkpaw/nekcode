@@ -50,7 +50,8 @@ async function evidenceFor(call: ToolCall, result: ToolResultMessage, cwd: strin
 }
 
 /**
- * Rebuild only from successful call/result pairs on the current branch, including history before compaction.
+ * Rebuild only from successful call/result pairs after the current branch's last compaction.
+ * Reads in the retained context are still pre-compaction evidence and do not authorize writes.
  * Validation here affects restoration only: a live read continues to authorize write even if the file changes.
  * Content is not needed by write's prior-read check, so replay retains small evidence records rather than file bytes.
  */
@@ -62,7 +63,9 @@ export async function restoreReadState(
 	store.clear();
 	const calls = new Map<string, ToolCall>();
 	const latest = new Map<string, ReadEvidence>();
-	for (const entry of branch) {
+	const start = branch.findLastIndex((entry) => entry.type === "compaction") + 1;
+	for (let index = start; index < branch.length; index++) {
+		const entry = branch[index]!;
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "assistant") {

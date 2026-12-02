@@ -168,7 +168,7 @@ describe("read state replay", () => {
 		expect(store.get(path)).toBeUndefined();
 	});
 
-	it("keeps replay bounded and includes pre-compaction history", async () => {
+	it("keeps replay bounded", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "read-replay-"));
 		directories.push(directory);
 		const manager = SessionManager.inMemory(directory);
@@ -180,12 +180,44 @@ describe("read state replay", () => {
 			);
 			manager.appendMessage(readResult(`call-${index}`, Math.ceil(statSync(path).mtimeMs) + 1000 + index));
 		}
-		manager.appendCompaction("summary", manager.getLeafId(), 100);
 		const store = createReadStateStore(2);
 		await restoreReadState(store, manager.getBranch(), directory);
 		expect(store.get(paths[0]!)).toBeUndefined();
 		expect(store.get(paths[1]!)).toBeDefined();
 		expect(store.get(paths[2]!)).toBeDefined();
+	});
+
+	it("only pairs reads after the last compaction, even when older reads were retained", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "read-replay-"));
+		directories.push(directory);
+		const manager = SessionManager.inMemory(directory);
+		const appendReadCall = (id: string) => {
+			const path = join(directory, `${id}.txt`);
+			writeFileSync(path, "content\n");
+			const entryId = manager.appendMessage(
+				fauxAssistantMessage(call(id, "read", { path }), { stopReason: "toolUse" }),
+			);
+			return { path, entryId, result: readResult(id, Math.ceil(statSync(path).mtimeMs) + 1000) };
+		};
+
+		const summarized = appendReadCall("summarized");
+		manager.appendMessage(summarized.result);
+		manager.appendCompaction("first summary", null, 100);
+		const retained = appendReadCall("retained");
+		manager.appendMessage(retained.result);
+		const split = appendReadCall("split");
+		manager.appendCompaction("second summary", retained.entryId, 100);
+		manager.appendMessage(split.result);
+		const fresh = appendReadCall("fresh");
+		manager.appendMessage(fresh.result);
+		const store = createReadStateStore();
+
+		await restoreReadState(store, manager.getBranch(), directory);
+
+		expect(store.get(summarized.path)).toBeUndefined();
+		expect(store.get(retained.path)).toBeUndefined();
+		expect(store.get(split.path)).toBeUndefined();
+		expect(store.get(fresh.path)?.timestamp).toBe(fresh.result.timestamp);
 	});
 
 	it("clears abandoned-branch evidence before rebuilding", async () => {

@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
@@ -269,6 +271,34 @@ describe("AgentSession compaction characterization", () => {
 
 		expect(getUserTexts(harness)).toContain("queued after compaction");
 		expect(harness.session.getLastAssistantText()).toBe("queued response");
+	});
+
+	it.each(["manual", "threshold"] as const)("requires a new read after %s compaction", async (reason) => {
+		const harness = await createHarness({ responses: [fauxAssistantMessage("summary")] });
+		harnesses.push(harness);
+		seedCompactableSession(harness);
+		const path = join(harness.tempDir, "target.txt");
+		writeFileSync(path, "before\n");
+		const readTool = harness.session.agent.state.tools.find((tool) => tool.name === "read")!;
+		const writeTool = harness.session.agent.state.tools.find((tool) => tool.name === "write")!;
+		await harness.session.waitForReadState();
+		await readTool.execute("read-before", { path });
+		await writeTool.execute("write-before", { path, content: "before\n" });
+
+		if (reason === "manual") await harness.session.compact();
+		else await (harness.session as unknown as SessionWithCompactionInternals)._runAutoCompaction(reason, false);
+
+		expect(harness.eventsOfType("compaction_end").at(-1)).toMatchObject({
+			reason,
+			result: expect.objectContaining({ summary: expect.stringContaining("summary") }),
+		});
+		await expect(writeTool.execute("write-stale", { path, content: "not authorized\n" })).rejects.toThrow(
+			"File has not been read yet",
+		);
+		expect(readFileSync(path, "utf8")).toBe("before\n");
+		await readTool.execute("read-after", { path });
+		await writeTool.execute("write-after", { path, content: "after\n" });
+		expect(readFileSync(path, "utf8")).toBe("after\n");
 	});
 
 	it("throws when compacting without a model", async () => {
