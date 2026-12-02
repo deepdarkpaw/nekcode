@@ -25,7 +25,11 @@ $RepoUrl = Get-Option 'NEK_REPO_URL' 'https://github.com/deepdarkpaw/nekcode.git
 $InstallDir = [IO.Path]::GetFullPath((Get-Option 'NEK_INSTALL_DIR' (Join-Path $env:LOCALAPPDATA 'nekcode')))
 $StateFile = Join-Path $InstallDir '.nek-install-state.json'
 $state = $null
-if (Test-Path $StateFile) { $state = Get-Content $StateFile -Raw | ConvertFrom-Json }
+if ([IO.File]::Exists($StateFile)) {
+	$raw = [IO.File]::ReadAllText($StateFile)
+	try { $state = $raw | ConvertFrom-Json } catch { $state = $null }
+	if ($null -eq $state) { Write-Warning "$StateFile is incomplete; using environment options and defaults." }
+}
 $savedBin = Join-Path $InstallDir 'bin'
 $savedChannel = 'stable'
 $savedBranch = 'nek'
@@ -102,14 +106,22 @@ function Install-Node {
 	Remove-Item -Recurse -Force $tempExtract -ErrorAction SilentlyContinue
 }
 
+# An interrupted extraction can leave an npm launcher without its JS modules.
+function Test-NpmValid([string]$Command) {
+	try {
+		& $Command --version 2>$null | Out-Null
+		return ($LASTEXITCODE -eq 0)
+	} catch { return $false }
+}
+
 function Ensure-Node {
-	if ((Test-NodeValid 'node') -and (Get-Command 'npm.cmd' -ErrorAction SilentlyContinue)) {
+	if ((Test-NodeValid 'node') -and (Test-NpmValid 'npm.cmd')) {
 		return
 	}
 
 	$installedNode = Join-Path $NodeInstallDir 'node.exe'
 	$installedNpm = Join-Path $NodeInstallDir 'npm.cmd'
-	if ((Test-Path $installedNode) -and (Test-Path $installedNpm) -and (Test-NodeValid $installedNode)) {
+	if ((Test-NodeValid $installedNode) -and (Test-NpmValid $installedNpm)) {
 		$env:Path = "$NodeInstallDir;$env:Path"
 		return
 	}
@@ -117,7 +129,7 @@ function Ensure-Node {
 	Install-Node
 	$env:Path = "$NodeInstallDir;$env:Path"
 
-	if (-not (Test-NodeValid 'node') -or -not (Get-Command 'npm.cmd' -ErrorAction SilentlyContinue)) {
+	if (-not (Test-NodeValid 'node') -or -not (Test-NpmValid 'npm.cmd')) {
 		Stop-Install "Node.js $MinNode or newer is required, and automated installation failed. Install it manually: https://nodejs.org/"
 	}
 }
@@ -128,16 +140,67 @@ function Test-Prerequisites {
 	Ensure-Node
 }
 
+# Publish only a fully checked-out tree. A killed clone must not look like an installed copy on retry.
+function New-SourceCheckout([string]$Remote, [string]$Target) {
+	Write-Step "Cloning $Remote ($Target) into $InstallDir"
+	$stage = "$($InstallDir.TrimEnd('\', '/')).clone-$([Guid]::NewGuid().ToString('N'))"
+	New-Item -ItemType Directory -Path $stage | Out-Null
+	try {
+		if ($Channel -eq 'stable') {
+			# Cloning an annotated tag with --branch warns that the tag object "is not a commit".
+			Invoke-Native 'git' @('clone', '--no-checkout', $Remote, $stage)
+			Invoke-Native 'git' @('-C', $stage, 'checkout', '-q', '--detach', $Target)
+		} else {
+			Invoke-Native 'git' @('clone', '--branch', $Target, $Remote, $stage)
+			Invoke-Native 'git' @('-C', $stage, 'branch', "--set-upstream-to=origin/$Target", $Target)
+		}
+		# Nonrecursive Delete refuses nonempty directories; never replace a user's junction.
+		if ([IO.Directory]::Exists($InstallDir)) {
+			if ((Get-Item -LiteralPath $InstallDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Install "Cannot replace linked directory $InstallDir." }
+			[IO.Directory]::Delete($InstallDir)
+		}
+		[IO.Directory]::Move($stage, $InstallDir)
+	} finally {
+		if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+	}
+}
+
+# Older installers cloned --no-checkout into the final path. With no index, Git reports
+# every file as a staged deletion. Only resume an empty worktree with no private branch tip.
+function Test-PendingCheckout([string]$Remote) {
+	$gitDir = Join-Path $InstallDir '.git'
+	if (-not [IO.Directory]::Exists($gitDir) -or (Test-Path -LiteralPath (Join-Path $gitDir 'index'))) { return $false }
+	if ((Get-Item -LiteralPath $gitDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+	if (Get-ChildItem -LiteralPath $InstallDir -Force | Where-Object Name -ne '.git' | Select-Object -First 1) { return $false }
+	if ($Remote -cne (Get-Git @('-C', $InstallDir, 'ls-remote', '--get-url', $RepoUrl))) { return $false }
+	& git -C $InstallDir rev-parse --verify --quiet HEAD | Out-Null
+	if ($LASTEXITCODE -ne 0) { return $true }
+	& git -C $InstallDir merge-base --is-ancestor HEAD '@{upstream}'
+	return ($LASTEXITCODE -eq 0)
+}
+
 function Sync-Source {
 	$remote = $RepoUrl
 	$fresh = $false
+	$pending = $false
 	$target = $Branch
-	if (Test-Path (Join-Path $InstallDir '.git')) {
-		Write-Step "Updating $InstallDir ($Channel)"
-		$changes = Get-Git @('-C', $InstallDir, 'status', '--porcelain', '--untracked-files=no')
-		if ($changes) { Stop-Install "$InstallDir has local changes. Commit or discard them before updating." }
+	$gitDir = Join-Path $InstallDir '.git'
+	if (Test-Path -LiteralPath $gitDir) {
+		# Don't let git -C discover an enclosing repo if this .git is incomplete.
+		Invoke-Native 'git' @('rev-parse', '--resolve-git-dir', $gitDir) | Out-Null
 		$remote = Get-Git @('-C', $InstallDir, 'remote', 'get-url', 'origin')
-	} elseif ((Test-Path $InstallDir) -and (Get-ChildItem -Force $InstallDir | Select-Object -First 1)) {
+		$pending = Test-PendingCheckout $remote
+		if ($pending) {
+			Write-Step "Resuming initial checkout in $InstallDir ($Channel)"
+			# clone can be stopped after recording origin.url but before writing its fetch refspec.
+			& git -C $InstallDir config --get remote.origin.fetch | Out-Null
+			if ($LASTEXITCODE -eq 1) { Invoke-Native 'git' @('-C', $InstallDir, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*') }
+		} else {
+			Write-Step "Updating $InstallDir ($Channel)"
+			$changes = Get-Git @('-C', $InstallDir, 'status', '--porcelain', '--untracked-files=no')
+			if ($changes) { Stop-Install "$InstallDir has local changes. Commit or discard them before updating." }
+		}
+	} elseif ((Test-Path -LiteralPath $InstallDir) -and (Get-ChildItem -Force -LiteralPath $InstallDir | Select-Object -First 1)) {
 		Stop-Install "$InstallDir exists and is not a git checkout. Set NEK_INSTALL_DIR to another path."
 	} else { $fresh = $true }
 	if ($Channel -eq 'stable') {
@@ -166,48 +229,41 @@ process.stdin.on('end', () => {
 		if (-not $target) { Stop-Install "No nek-v* stable release tags found. Use NEK_CHANNEL=dev to track $Branch." }
 	}
 	if ($fresh) {
-		Write-Step "Cloning $remote ($target) into $InstallDir"
-		# A release tag is annotated; 'clone --branch <tag>' warns that the tag object "is not a commit".
-		# The full clone already has the tag, so stable checks it out below instead.
-		if ($Channel -eq 'stable') {
-			Invoke-Native 'git' @('clone', '--no-checkout', $remote, $InstallDir)
-		} else {
-			Invoke-Native 'git' @('clone', '--no-checkout', '--branch', $target, $remote, $InstallDir)
-		}
-		$targetRef = $target
+		New-SourceCheckout $remote $target
 	} else {
 		if ((Get-Git @('-C', $InstallDir, 'rev-parse', '--is-shallow-repository')) -eq 'true') {
 			Invoke-Native 'git' @('-C', $InstallDir, 'fetch', '--unshallow', 'origin')
 		}
 		Invoke-Native 'git' @('-C', $InstallDir, 'fetch', 'origin', $target)
-		$currentBranch = & git -C $InstallDir symbolic-ref --quiet --short HEAD
-		$releaseHead = ''
-		if (-not $currentBranch) { $releaseHead = (Get-Git @('-C', $InstallDir, 'tag', '--points-at', 'HEAD', '--list', 'nek-v*')) -split "`n" | Where-Object { $_ -match '^nek-v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' } }
-		& git -C $InstallDir merge-base --is-ancestor HEAD FETCH_HEAD
-		if (-not $releaseHead -and $LASTEXITCODE -ne 0) {
-			Stop-Install "Update refused: HEAD has local commits or diverges from $target. No local branch was moved."
+		if (-not $pending) {
+			$currentBranch = & git -C $InstallDir symbolic-ref --quiet --short HEAD
+			$releaseHead = ''
+			if (-not $currentBranch) { $releaseHead = (Get-Git @('-C', $InstallDir, 'tag', '--points-at', 'HEAD', '--list', 'nek-v*')) -split "`n" | Where-Object { $_ -match '^nek-v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' } }
+			& git -C $InstallDir merge-base --is-ancestor HEAD FETCH_HEAD
+			if (-not $releaseHead -and $LASTEXITCODE -ne 0) {
+				Stop-Install "Update refused: HEAD has local commits or diverges from $target. No local branch was moved."
+			}
 		}
-		$targetRef = 'FETCH_HEAD'
+		if ($Channel -eq 'stable') {
+			Invoke-Native 'git' @('-C', $InstallDir, 'checkout', '-q', '--detach', 'FETCH_HEAD')
+		} else {
+			& git -C $InstallDir show-ref --verify --quiet "refs/heads/$Branch"
+			if ($LASTEXITCODE -eq 0) {
+				& git -C $InstallDir merge-base --is-ancestor $Branch FETCH_HEAD
+				if ($LASTEXITCODE -ne 0) { Stop-Install "Update refused: local branch $Branch has local commits." }
+				Invoke-Native 'git' @('-C', $InstallDir, 'checkout', '-q', $Branch)
+				Invoke-Native 'git' @('-C', $InstallDir, 'merge', '--ff-only', 'FETCH_HEAD')
+			} else { Invoke-Native 'git' @('-C', $InstallDir, 'checkout', '-q', '-b', $Branch, 'FETCH_HEAD') }
+			Invoke-Native 'git' @('-C', $InstallDir, 'branch', "--set-upstream-to=origin/$Branch", $Branch)
+		}
 	}
-	if ($Channel -eq 'stable') {
-		Invoke-Native 'git' @('-C', $InstallDir, 'checkout', '-q', '--detach', $targetRef)
-	} else {
-		& git -C $InstallDir show-ref --verify --quiet "refs/heads/$Branch"
-		if ($LASTEXITCODE -eq 0) {
-			& git -C $InstallDir merge-base --is-ancestor $Branch $targetRef
-			if ($LASTEXITCODE -ne 0) { Stop-Install "Update refused: local branch $Branch has local commits." }
-			Invoke-Native 'git' @('-C', $InstallDir, 'checkout', '-q', $Branch)
-			Invoke-Native 'git' @('-C', $InstallDir, 'merge', '--ff-only', $targetRef)
-		} else { Invoke-Native 'git' @('-C', $InstallDir, 'checkout', '-q', '-b', $Branch, $targetRef) }
-	}
-	if ($Channel -eq 'dev') { Invoke-Native 'git' @('-C', $InstallDir, 'branch', "--set-upstream-to=origin/$Branch", $Branch) }
 	Write-Host "at $(Get-Git @('-C', $InstallDir, 'log', '-1', '--format=%h %s'))"
 }
 
 function Install-Dependencies {
 	$stamp = Join-Path $InstallDir 'node_modules\.nek-lock'
 	$lock = Get-Git @('-C', $InstallDir, 'rev-parse', 'HEAD:package-lock.json')
-	if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $lock)) {
+	if ([IO.File]::Exists($stamp) -and ([IO.File]::ReadAllText($stamp).Trim() -eq $lock)) {
 		Write-Step 'Dependencies are up to date'; return
 	}
 	Write-Step 'Installing dependencies (npm ci)'
@@ -253,7 +309,12 @@ function Write-Launchers {
 	[IO.File]::WriteAllText((Join-Path $BinDir 'nek.cmd'), $cmd, $oem)
 	[IO.File]::WriteAllText((Join-Path $BinDir 'nek'), $bash, (New-Object Text.UTF8Encoding $false))
 	$json = @{ binDir = $BinDir; channel = $Channel; branch = $Branch; skipTools = ($SkipTools -eq '1'); installBun = ($InstallBun -eq '1'); nodeDir = $NodeInstallDir } | ConvertTo-Json
-	[IO.File]::WriteAllText($StateFile, $json + "`n", (New-Object Text.UTF8Encoding $false))
+	$tmp = "$StateFile.$([Guid]::NewGuid().ToString('N')).tmp"
+	try {
+		[IO.File]::WriteAllText($tmp, $json + "`n", (New-Object Text.UTF8Encoding $false))
+		if ([IO.File]::Exists($StateFile)) { [IO.File]::Replace($tmp, $StateFile, [NullString]::Value) }
+		else { [IO.File]::Move($tmp, $StateFile) }
+	} finally { [IO.File]::Delete($tmp) }
 }
 function Add-ToUserPath {
 	$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
