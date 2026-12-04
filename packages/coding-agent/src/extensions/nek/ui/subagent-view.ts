@@ -40,6 +40,9 @@ const DETAIL_PAD = 3;
 
 const STATUS_ICONS: Record<SubagentStatus, string> = { running: "⠋", completed: "✓", errored: "✗", aborted: "✗" };
 
+/** Icon of a background run's transcript card: static, the running list above the editor animates it. */
+const BACKGROUND_RUNNING_ICON = "◌";
+
 /** State a card keeps between renders so its timer can be cancelled on dispose. */
 interface CardState {
 	interval?: ReturnType<typeof setInterval>;
@@ -120,8 +123,26 @@ function firstLine(text: string | undefined): string | undefined {
 	return line === undefined ? undefined : oneLine(line);
 }
 
-/** Head lines of a card (without indentation) for the current record state. */
-function cardLines(record: SubagentRecord, theme: Theme, now = Date.now()): string[] {
+/**
+ * Whether a transcript card of `record` shows nothing that depends on time. A background run's card says only that it
+ * runs: its spinner, elapsed time, tokens, and activity are in the running list above the editor. A card that changed
+ * every frame would make the regular renderer redraw the whole screen once it scrolled above the viewport.
+ */
+function isStaticRunningCard(record: SubagentRecord): boolean {
+	return record.status === "running" && record.background;
+}
+
+/**
+ * Head lines of a card (without indentation) for the current record state. `transcript` cards of background runs are
+ * static (see `isStaticRunningCard`).
+ */
+function cardLines(record: SubagentRecord, theme: Theme, now = Date.now(), transcript = false): string[] {
+	if (transcript && isStaticRunningCard(record)) {
+		const meta = [modelId(record), oneLine(record.type), "running in background"];
+		return [
+			`${theme.fg(iconColor(record.status), BACKGROUND_RUNNING_ICON)} ${oneLine(record.description)}  ${theme.fg("muted", meta.join(" · "))}`,
+		];
+	}
 	const head = [subagentLine(record, theme, now)];
 	if (record.status === "running") {
 		const activity = subagentActivityLine(record, theme, now);
@@ -142,19 +163,68 @@ function cardLines(record: SubagentRecord, theme: Theme, now = Date.now()): stri
 }
 
 /** First line and detail line, indented, truncated to the render width. */
-function renderCardLines(record: SubagentRecord, theme: Theme, width: number, now = Date.now()): string[] {
-	return cardLines(record, theme, now).map((line, index) =>
+function renderCardLines(
+	record: SubagentRecord,
+	theme: Theme,
+	width: number,
+	now = Date.now(),
+	transcript = false,
+): string[] {
+	return cardLines(record, theme, now, transcript).map((line, index) =>
 		truncateToWidth(`${" ".repeat(index === 0 ? CARD_PAD : DETAIL_PAD)}${line}`, width, ""),
 	);
 }
 
-/** Card component: renders the record live, keeps the elapsed timer, and cleans it up on dispose. */
+/** Spinner frame period: the animated card text can change this often, and no more. */
+const SPINNER_FRAME_MS = 80;
+
+/** Everything a card's lines depend on, compared field by field: records change in place. */
+function cardRenderKey(
+	record: SubagentRecord,
+	width: number,
+	expanded: boolean,
+	warnings: readonly string[],
+	now: number,
+): unknown[] {
+	const animated = record.status === "running" && !isStaticRunningCard(record);
+	return [
+		width,
+		expanded,
+		warnings,
+		record.status,
+		record.background,
+		record.startedAt,
+		record.endedAt,
+		record.description,
+		record.type,
+		record.model,
+		record.usage?.input,
+		record.usage?.output,
+		record.activity,
+		record.lastActivityAt,
+		record.finalText,
+		record.error,
+		animated ? Math.floor(Math.max(0, now - record.startedAt) / SPINNER_FRAME_MS) : -1,
+	];
+}
+
+function sameKey(left: readonly unknown[], right: readonly unknown[]): boolean {
+	return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/**
+ * Card component: renders the record live, keeps the elapsed timer, and cleans it up on dispose. The lines are kept
+ * until something they show changes, so a finished card costs nothing per frame and returns the same array.
+ */
 class SubagentCardComponent extends Container {
 	private readonly state: CardState;
 	private record: SubagentRecord;
 	private expanded: boolean;
 	private warnings: readonly string[];
 	private readonly theme: Theme;
+	private cache: { key: unknown[]; lines: string[] } | undefined;
+	/** The expanded result, parsed once per text instead of on every frame. */
+	private body: { text: string; markdown: Markdown } | undefined;
 
 	constructor(state: CardState, record: SubagentRecord, expanded: boolean, theme: Theme, warnings: readonly string[]) {
 		super();
@@ -173,14 +243,28 @@ class SubagentCardComponent extends Container {
 	}
 
 	override render(width: number): string[] {
-		const lines = renderCardLines(this.record, this.theme, width);
+		const now = Date.now();
+		const key = cardRenderKey(this.record, width, this.expanded, this.warnings, now);
+		if (this.cache !== undefined && sameKey(this.cache.key, key)) return this.cache.lines;
+		const lines = renderCardLines(this.record, this.theme, width, now, true);
 		for (const warning of this.warnings) {
 			lines.push(...new Text(this.theme.fg("warning", `Warning: ${oneLine(warning)}`), 1, 0).render(width));
 		}
-		if (this.expanded && this.record.finalText) {
-			lines.push(...new Markdown(this.record.finalText, 1, 0, getMarkdownTheme()).render(width));
+		const finalText = this.record.finalText;
+		if (this.expanded && finalText) {
+			if (this.body?.text !== finalText)
+				this.body = { text: finalText, markdown: new Markdown(finalText, 1, 0, getMarkdownTheme()) };
+			lines.push(...this.body.markdown.render(width));
 		}
+		this.cache = { key, lines };
 		return lines;
+	}
+
+	/** Theme changes and refreshes re-render: drop the kept lines and the parsed result. */
+	override invalidate(): void {
+		super.invalidate();
+		this.cache = undefined;
+		this.body = undefined;
 	}
 
 	dispose(): void {
@@ -197,6 +281,9 @@ function syncCardTimer(state: CardState, running: boolean, invalidate: () => voi
 		state.interval = undefined;
 	}
 }
+
+/** Shared empty warning list, so a card without warnings keeps the same render key. */
+const NO_WARNINGS: readonly string[] = [];
 
 type SubagentRenderers = Pick<ToolDefinition<TSchema, SubagentToolData>, "renderCall" | "renderResult">;
 type AwaitRenderers = Pick<ToolDefinition<TSchema, AwaitToolData>, "renderCall" | "renderResult">;
@@ -220,7 +307,7 @@ export const subagentRenderers: SubagentRenderers = {
 		const state = context.state as CardState;
 		syncCardTimer(state, record.status === "running" && options.isPartial, () => context.invalidate());
 		const existing = context.lastComponent instanceof SubagentCardComponent ? context.lastComponent : undefined;
-		const warnings = result.details?.warnings ?? [];
+		const warnings = result.details?.warnings ?? NO_WARNINGS;
 		if (existing) {
 			existing.update(record, options.expanded, warnings);
 			return existing;
