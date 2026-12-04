@@ -226,7 +226,7 @@ async function startOrReattach(
 }
 
 /** Children run read-only when their type says so, and always while the parent is in plan mode. */
-function forceReadonlyFor(options: SubagentToolOptions, type: AgentType): boolean {
+export function forceReadonlyFor(options: Pick<SubagentToolOptions, "getMode">, type: AgentType): boolean {
 	return type.readonly || options.getMode() === "plan";
 }
 

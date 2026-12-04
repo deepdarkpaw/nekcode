@@ -13,16 +13,13 @@ import {
 	sessionLockPath,
 } from "../../../core/durable/lock.ts";
 import { sidecarPaths } from "../../../core/durable/session-sidecar.ts";
-import { projectSnapshot, readSessionSnapshot } from "../../../core/durable/session-snapshot.ts";
 import {
 	buildSessionContext,
-	type FileEntry,
-	loadEntriesFromFile,
 	type SessionEntry,
 	type SessionInfo,
 	SessionInfoBuilder,
 } from "../../../core/session-entries.ts";
-import { importedDatabasePath, isDatabaseFile } from "../../../core/session-listing.ts";
+import { importedDatabasePath, readSessionFileEntries } from "../../../core/session-listing.ts";
 import { SessionManager } from "../../../core/session-manager.ts";
 import { resolvePath } from "../../../utils/paths.ts";
 import type { GuiContext } from "./context.ts";
@@ -117,12 +114,6 @@ export async function renameSession(sessionPath: string, name: string): Promise<
 	await manager.flush();
 }
 
-/** Entries of a session file, without opening it as a session: the header plus every pi entry. */
-function readEntries(path: string): FileEntry[] {
-	if (isDatabaseFile(path)) return projectSnapshot(readSessionSnapshot(path)).fileEntries;
-	return loadEntriesFromFile(path, { repair: false });
-}
-
 /**
  * A read-only snapshot: entries, leaf, and the messages on the leaf branch. Never takes the session lock.
  *
@@ -132,7 +123,7 @@ function readEntries(path: string): FileEntry[] {
 export function readSessionSnapshotFor(sessionPath: string): RpcSessionSnapshot {
 	const path = resolvePath(sessionPath);
 	if (!existsSync(path)) throw new Error(`Session not found: ${path}`);
-	const fileEntries = readEntries(path);
+	const fileEntries = readSessionFileEntries(path);
 	const builder = new SessionInfoBuilder();
 	for (const entry of fileEntries) builder.add(entry);
 	const info = builder.build(path, statSync(path).mtime);

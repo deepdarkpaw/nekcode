@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
-import type { AgentSession } from "../../src/core/agent-session.ts";
+import { type AgentSession, AgentSession as AgentSessionClass } from "../../src/core/agent-session.ts";
 import type { ToolCallMemo, ToolCallMemoValue } from "../../src/core/extensions/types.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
@@ -425,6 +425,57 @@ describe("nek subagents", () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(subagentNotices(harness)).toHaveLength(0);
 		expect(router.parentRequests).toHaveLength(3);
+	});
+
+	it("a child whose result was read keeps only its record: the GUI reads its file and resume reopens it", async () => {
+		const disposed = vi.spyOn(AgentSessionClass.prototype, "dispose");
+		const { harness, router, create, start } = await createPersistentModelHarness();
+		router.parent.push(reply(subagentCall({ prompt: "Remember PELICAN." })), reply(fauxAssistantMessage("ok")));
+		router.child.push(reply(fauxAssistantMessage("Noted.")));
+		await harness.session.prompt("first");
+		const registry = start.mock.contexts[0] as SubagentRegistry;
+		registries.push(registry);
+		const first = subagentDetails(toolResults(harness, "subagent")[0]);
+		await vi.waitFor(() => expect(disposed.mock.contexts).toContain(childSessions[0]));
+		expect(registry.get(first.id)).toMatchObject({ status: "completed", observed: true, finalText: "Noted." });
+
+		const transcript = async () =>
+			JSON.stringify(
+				await harness.session.extensionRunner.callRpcHandler("nek.get_subagent_transcript", { id: first.id }),
+			);
+		expect(await transcript()).toContain("Remember PELICAN.");
+		expect(await transcript()).toContain("Noted.");
+
+		router.parent.push(
+			reply(subagentCall({ resume: first.id, prompt: "Which word?" })),
+			reply(fauxAssistantMessage("ok")),
+		);
+		router.child.push(reply(fauxAssistantMessage("PELICAN")));
+		await harness.session.prompt("second");
+		expect(create).toHaveBeenCalledTimes(2);
+		expect(create.mock.calls[1]?.[0]).toMatchObject({ resumeFile: first.sessionFile });
+		expect(JSON.stringify(router.childRequests.at(-1))).toContain("Remember PELICAN.");
+		expect(subagentDetails(toolResults(harness, "subagent")[1])).toMatchObject({
+			id: first.id,
+			finalText: "PELICAN",
+		});
+		await vi.waitFor(() => expect(disposed.mock.contexts).toContain(childSessions[1]));
+		expect(await transcript()).toContain("PELICAN");
+
+		// A stopped background child is read by the stop: it closes too, and its transcript stays readable.
+		router.parent.push(
+			reply(subagentCall({ resume: first.id, prompt: "Count to a million.", run_in_background: true })),
+			async () => {
+				await vi.waitFor(() => expect(router.childRequests).toHaveLength(3));
+				return toolCall("stop_subagent", { subagent_id: first.id });
+			},
+			reply(fauxAssistantMessage("stopped")),
+		);
+		router.child.push(abortableReply());
+		await harness.session.prompt("third");
+		expect(registry.get(first.id)?.status).toBe("aborted");
+		await vi.waitFor(() => expect(disposed.mock.contexts).toContain(childSessions[2]));
+		expect(await transcript()).toContain("Count to a million.");
 	});
 
 	it("stop_subagent reports an unknown subagent as an error", async () => {
@@ -875,12 +926,13 @@ describe("nek subagents", () => {
 		);
 		expect(router.childThinking.at(-1)).toBe("high");
 		expect(JSON.stringify(router.childRequests.at(-1))).toContain("Remember PELICAN.");
-		expect(create).toHaveBeenCalledTimes(reopen ? 3 : 1);
-		if (reopen)
-			expect(create.mock.calls.at(-1)?.[0]).toMatchObject({
-				model: { provider: "faux", id: "preset" },
-				resumeFile: first.sessionFile,
-			});
+		// A retained child read by its foreground call was closed down to its record: resume reopens it as well, with
+		// the model it ran with; a child no longer retained follows its type's preset.
+		expect(create).toHaveBeenCalledTimes(reopen ? 3 : 2);
+		expect(create.mock.calls.at(-1)?.[0]).toMatchObject({
+			model: reopen ? { provider: "faux", id: "preset" } : undefined,
+			resumeFile: first.sessionFile,
+		});
 	});
 
 	it.each([
