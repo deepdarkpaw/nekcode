@@ -115,6 +115,7 @@ import {
 	type ToolExposure,
 	type ToolInfo,
 	type TreePreparation,
+	type TurnEndEvent,
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
@@ -131,6 +132,7 @@ import {
 	getLatestCompactionEntry,
 	type SessionEntry,
 	SessionManager,
+	type SessionProjection,
 } from "./session-manager.ts";
 import type { CacheWarmingMode, SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
@@ -464,6 +466,13 @@ export class AgentSession {
 	private _knownSessionEntryPosition = 0;
 	private _knownSessionId = "";
 	private _finalizedContextVersion = -1;
+	/** The one valid context usage: of which manager, at which tree revision, for which context window. */
+	private _contextUsageCache?: {
+		manager: SessionManager;
+		revision: number;
+		contextWindow: number;
+		usage: ContextUsage;
+	};
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
 	private _eventListeners: AgentSessionEventListener[] = [];
 	private _isAgentRunActive = false;
@@ -713,18 +722,15 @@ export class AgentSession {
 				// commit; their pinned result applies once. agent_before_settle runs after agent_end, at settlement (see
 				// _settleRun).
 				await this.sessionManager.refresh();
-				const boundary = await this._extensionRunner.emitBoundary(
-					{
-						type: "turn_end",
-						turnIndex: this._turnIndex,
-						message,
-						toolResults: [],
-						messageEntryId: derivedEntryId(entryId),
-						toolResultEntryIds: [],
-						outcome: "completed",
-					},
-					(entries) => this._boundaryContext(entries),
-				);
+				const boundary = await this._emitTurnEndBoundary({
+					type: "turn_end",
+					turnIndex: this._turnIndex,
+					message,
+					toolResults: [],
+					messageEntryId: derivedEntryId(entryId),
+					toolResultEntryIds: [],
+					outcome: "completed",
+				});
 				// Pi continues only when the context with the committed entries ends in a non-assistant message.
 				const continues = boundary.continue && this._boundaryContext(boundary.entries).canContinue;
 				if (boundary.continue && !continues) this._reportInvalidBoundaryContinuation("turn_end");
@@ -738,18 +744,15 @@ export class AgentSession {
 				await this._compactBeforeNextTurn();
 			},
 			afterTools: async ({ assistant, results, message, toolResults }) => {
-				const boundary = await this._extensionRunner.emitBoundary(
-					{
-						type: "turn_end",
-						turnIndex: this._turnIndex,
-						message,
-						toolResults: [...toolResults],
-						messageEntryId: derivedEntryId(assistant),
-						toolResultEntryIds: results.map(derivedEntryId),
-						outcome: "completed",
-					},
-					(entries) => this._boundaryContext(entries),
-				);
+				const boundary = await this._emitTurnEndBoundary({
+					type: "turn_end",
+					turnIndex: this._turnIndex,
+					message,
+					toolResults: [...toolResults],
+					messageEntryId: derivedEntryId(assistant),
+					toolResultEntryIds: results.map(derivedEntryId),
+					outcome: "completed",
+				});
 				// The run continues with another request unless every call asked to terminate. Its turn_start handlers run
 				// now, before durable prepares it.
 				const terminated = toolResults.map(
@@ -1034,6 +1037,14 @@ export class AgentSession {
 		});
 	}
 
+	/** Dispatch a completed turn's `turn_end`; without handlers nothing is previewed and nothing changes. */
+	private async _emitTurnEndBoundary(
+		event: Omit<TurnEndEvent, "entries" | "continue" | "context">,
+	): Promise<{ entries: SessionBoundaryDraft[]; continue: boolean }> {
+		if (!this._extensionRunner.hasHandlers("turn_end")) return { entries: [], continue: false };
+		return await this._extensionRunner.emitBoundary(event, (entries) => this._boundaryContext(entries));
+	}
+
 	private _boundaryContext(
 		entries: SessionBoundaryDraft[] = [],
 		boundary: "turn_end" | "agent_before_settle" = "turn_end",
@@ -1057,9 +1068,14 @@ export class AgentSession {
 		let contextEntries: BoundaryContextPreview["contextEntries"] = [];
 		let contextMessages: AgentMessage[] = this.messages;
 		if (header !== undefined && header !== null) {
-			const preview = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
-			this._applyBoundaryDrafts(preview, entries);
-			const projection = preview.buildSessionProjection();
+			// Without drafts the preview is the current branch itself: no temporary manager is needed.
+			let projection: SessionProjection;
+			if (entries.length === 0) projection = this.sessionManager.buildSessionProjection();
+			else {
+				const preview = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
+				this._applyBoundaryDrafts(preview, entries);
+				projection = preview.buildSessionProjection();
+			}
 			contextEntries = projection.entries;
 			contextMessages = projection.messages;
 		}
@@ -3359,7 +3375,8 @@ export class AgentSession {
 		const sameModel =
 			this.model && assistantMessage.provider === this.model.provider && assistantMessage.model === this.model.id;
 		// A stale pre-compaction usage or error must not retrigger compaction right after one.
-		const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch());
+		const branch = this.sessionManager.getBranch();
+		const compactionEntry = getLatestCompactionEntry(branch);
 		const assistantIsFromBeforeCompaction =
 			compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
 		if (assistantIsFromBeforeCompaction) return false;
@@ -3374,7 +3391,6 @@ export class AgentSession {
 					entry.sourceEntry.id === assistantEntryId &&
 					entry.messages.some((message) => message.role === "assistant"),
 			);
-		const branch = this.sessionManager.getBranch();
 		const assistantIndex = assistantEntryId ? branch.findIndex((entry) => entry.id === assistantEntryId) : -1;
 		const entriesAfterAssistant = assistantIndex >= 0 ? branch.slice(assistantIndex + 1) : [];
 		const hasPostAssistantContextEdit = entriesAfterAssistant.some((entry) => entry.type === "context_edit");
@@ -4664,6 +4680,18 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
+		// Derived from the branch alone: reuse it until the session tree or the context window changes.
+		const manager = this.sessionManager;
+		const revision = manager.getRevision();
+		const cached = this._contextUsageCache;
+		if (cached?.manager === manager && cached.revision === revision && cached.contextWindow === contextWindow)
+			return { ...cached.usage };
+		const usage = this._computeContextUsage(contextWindow);
+		this._contextUsageCache = { manager, revision, contextWindow, usage };
+		return { ...usage };
+	}
+
+	private _computeContextUsage(contextWindow: number): ContextUsage {
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.

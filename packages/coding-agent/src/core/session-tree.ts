@@ -11,13 +11,12 @@ import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
 import {
 	assertValidSessionId,
 	type BranchSummaryEntry,
-	buildContextEntries,
-	buildSessionProjection,
 	type CompactionEntry,
 	type ContextEditEntry,
 	CURRENT_SESSION_VERSION,
 	type CustomEntry,
 	type CustomMessageEntry,
+	contextEntriesFromPath,
 	createSessionId,
 	type FileEntry,
 	generateId,
@@ -26,6 +25,7 @@ import {
 	type ModelChangeEntry,
 	migrateToCurrentVersion,
 	type NewSessionOptions,
+	projectSessionPath,
 	type SessionContext,
 	type SessionEntry,
 	type SessionHeader,
@@ -69,6 +69,8 @@ export abstract class SessionTree {
 	protected labelsById: Map<string, string> = new Map();
 	protected labelTimestampsById: Map<string, string> = new Map();
 	protected leafId: string | null = null;
+	/** Changes whenever entries, a stored entry, or the leaf change; see `getRevision()`. */
+	#revision = 0;
 
 	protected constructor(cwd: string, sessionDir: string, persist: boolean) {
 		this.cwd = resolvePath(cwd);
@@ -106,6 +108,7 @@ export abstract class SessionTree {
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		this.flushed = false;
+		this.#revision++;
 
 		if (this.persist) {
 			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
@@ -144,6 +147,7 @@ export abstract class SessionTree {
 			this.leafId = entry.id;
 			this._indexLabel(entry);
 		}
+		this.#revision++;
 	}
 
 	private _indexLabel(entry: FileEntry): void {
@@ -160,6 +164,7 @@ export abstract class SessionTree {
 	/** Reconcile only the new committed prefix. Unrelated branches never choose a new leaf. */
 	protected _applyEntryDelta(delta: SessionEntryDelta): SessionSyncChanges {
 		const beforeLeaf = this.leafId;
+		if (delta.header || delta.entries.length > 0) this.#revision++;
 		if (this.projectionPosition === 0 && delta.entries.length > 0 && !delta.header)
 			throw new Error("Durable session entries have no header");
 		if (delta.header) {
@@ -249,6 +254,7 @@ export abstract class SessionTree {
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
+		this.#revision++;
 		try {
 			this._persist(entry);
 		} catch (error) {
@@ -258,6 +264,7 @@ export abstract class SessionTree {
 				this.fileEntries.pop();
 				this.byId.delete(entry.id);
 				this.leafId = previousLeafId;
+				this.#revision++;
 			}
 			throw error;
 		}
@@ -478,6 +485,14 @@ export abstract class SessionTree {
 		return this.leafId;
 	}
 
+	/**
+	 * A number that changes whenever the entries, a stored entry, or the leaf change, so derived values (context usage)
+	 * can be reused while it stays the same. Only comparable within one manager.
+	 */
+	getRevision(): number {
+		return this.#revision;
+	}
+
 	getLeafEntry(): SessionEntry | undefined {
 		return this.leafId ? this.byId.get(this.leafId) : undefined;
 	}
@@ -556,7 +571,7 @@ export abstract class SessionTree {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return buildContextEntries(this.getEntries(), this.leafId, this.byId);
+		return contextEntriesFromPath(this.getBranch());
 	}
 
 	/**
@@ -564,7 +579,7 @@ export abstract class SessionTree {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildSessionProjection(): SessionProjection {
-		return buildSessionProjection(this.getEntries(), this.leafId, this.byId);
+		return projectSessionPath(this.getBranch());
 	}
 
 	buildSessionContext(): SessionContext {
@@ -654,6 +669,7 @@ export abstract class SessionTree {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		this.leafId = branchFromId;
+		this.#revision++;
 	}
 
 	/**
@@ -663,6 +679,7 @@ export abstract class SessionTree {
 	 */
 	resetLeaf(): void {
 		this.leafId = null;
+		this.#revision++;
 	}
 
 	/**
@@ -682,6 +699,7 @@ export abstract class SessionTree {
 		}
 		const fromId = this.leafId ?? "root";
 		this.leafId = branchFromId;
+		this.#revision++;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
 			id: generateId(this.byId),
