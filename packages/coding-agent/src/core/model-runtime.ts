@@ -78,6 +78,9 @@ import {
 import { withRemoteCatalog } from "./remote-catalog-provider.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 
+/** Pending extension registrations collected before a new session can observe the catalog. */
+type InstallProviders = (target: Pick<ModelRuntime, "registerProvider" | "registerNativeProvider">) => void;
+
 interface ModelRuntimeSnapshot {
 	all: readonly Model<Api>[];
 	available: readonly Model<Api>[];
@@ -187,12 +190,30 @@ export class ModelRuntime implements Models {
 		this.modelsPath = modelsPath;
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
-		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		this.models = createModels({ credentials, modelsStore });
-		this.rebuildProviders();
 	}
 
-	static async create(options: CreateModelRuntimeOptions = {}): Promise<ModelRuntime> {
+	static create(options: CreateModelRuntimeOptions = {}): Promise<ModelRuntime> {
+		return ModelRuntime.initialize(options);
+	}
+
+	/** @internal Install queued extensions before the single awaited startup catalog/availability refresh. */
+	static async forSession(
+		options: CreateModelRuntimeOptions,
+		install: InstallProviders,
+		existing?: ModelRuntime,
+	): Promise<ModelRuntime> {
+		if (!existing) return ModelRuntime.initialize(options, install);
+		existing.config = await ModelConfig.load(existing.modelsPath);
+		existing.installInitialProviders(install);
+		await existing.refreshCatalogs({ allowNetwork: false, signal: options.signal });
+		return existing;
+	}
+
+	private static async initialize(
+		options: CreateModelRuntimeOptions,
+		install?: InstallProviders,
+	): Promise<ModelRuntime> {
 		const credentials = new RuntimeCredentials(options.credentials ?? DefaultAuthStorage.create(options.authPath));
 		const modelsPath =
 			options.modelsPath === null ? undefined : (options.modelsPath ?? join(getAgentDir(), "models.json"));
@@ -218,8 +239,7 @@ export class ModelRuntime implements Models {
 			providers,
 			process.env.NEK_OFFLINE === undefined,
 		);
-		runtime.configureRadiusProviders();
-		runtime.rebuildProviders();
+		runtime.installInitialProviders(install);
 		const refreshFromNetwork = runtime.modelNetworkEnabled && options.allowModelNetwork === true;
 		const controller =
 			refreshFromNetwork && options.modelRefreshTimeoutMs !== undefined ? new AbortController() : undefined;
@@ -231,12 +251,21 @@ export class ModelRuntime implements Models {
 			: options.signal;
 		try {
 			if (options.refreshOnCreate !== false) {
-				await runtime.refresh({ allowNetwork: refreshFromNetwork, signal });
+				await runtime.refreshCatalogs({ allowNetwork: refreshFromNetwork, signal });
 			}
 		} finally {
 			if (timeout) clearTimeout(timeout);
 		}
 		return runtime;
+	}
+
+	private installInitialProviders(install?: InstallProviders): void {
+		this.configureRadiusProviders();
+		install?.({
+			registerProvider: (id, config) => this.storeProvider(id, config),
+			registerNativeProvider: (provider) => this.storeNativeProvider(provider),
+		});
+		this.rebuildProviders();
 	}
 
 	private configureRadiusProviders(): void {
@@ -815,6 +844,11 @@ export class ModelRuntime implements Models {
 		} else {
 			this.rebuildProviders();
 		}
+		return this.refreshCatalogs(options);
+	}
+
+	/** Refresh the already composed providers without re-reading models.json. */
+	private async refreshCatalogs(options: ModelsRefreshOptions): Promise<ModelsRefreshResult> {
 		const refreshOptions = {
 			...options,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
@@ -849,10 +883,14 @@ export class ModelRuntime implements Models {
 		return { aborted: result.aborted || (options.signal?.aborted ?? false), errors };
 	}
 
-	registerNativeProvider(provider: Provider): void {
+	private storeNativeProvider(provider: Provider): void {
 		if (!provider.id.trim()) throw new Error("Provider id must not be empty.");
 		this.extensionProviders.delete(provider.id);
 		this.nativeExtensionProviders.set(provider.id, provider);
+	}
+
+	registerNativeProvider(provider: Provider): void {
+		this.storeNativeProvider(provider);
 		this.recomposeProvider(provider.id);
 		this.updateModelSnapshot();
 		this.markProvisionallyConfigured(
@@ -886,7 +924,7 @@ export class ModelRuntime implements Models {
 		};
 	}
 
-	registerProvider(providerId: string, config: ProviderConfigInput): void {
+	private storeProvider(providerId: string, config: ProviderConfigInput): ProviderConfigInput {
 		// Validate the incoming registration on its own, like the legacy registry:
 		// a broken re-registration must throw without touching the stored config.
 		validateExtensionProvider(providerId, this.builtins.get(providerId), this.config.getProvider(providerId), config);
@@ -899,6 +937,11 @@ export class ModelRuntime implements Models {
 			if (value !== undefined) (effective as Record<string, unknown>)[key] = value;
 		}
 		this.extensionProviders.set(providerId, effective);
+		return effective;
+	}
+
+	registerProvider(providerId: string, config: ProviderConfigInput): void {
+		const effective = this.storeProvider(providerId, config);
 		this.recomposeProvider(providerId);
 		this.updateModelSnapshot();
 		this.markProvisionallyConfigured(
