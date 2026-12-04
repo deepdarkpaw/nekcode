@@ -35,7 +35,8 @@ function runProbe(action: string): ProbeResult {
 		console.log(JSON.stringify({ loadedSpecifiers: [...new Set(loaded)] }));
 	`;
 
-	const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+	// Workspace packages without a build (pi-schema) resolve to their source.
+	const result = spawnSync(process.execPath, ["--conditions=source", "--input-type=module", "--eval", script], {
 		cwd: packageRoot,
 		encoding: "utf8",
 	});

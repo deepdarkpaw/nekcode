@@ -10,5 +10,8 @@ export default defineConfig({
 		silent: "passed-only",
 	},
 	resolve: {
+		// Workspace packages without a build (pi-schema) resolve to their source.
+		conditions: ["source"],
 	},
+	ssr: { resolve: { conditions: ["source"] } },
 });

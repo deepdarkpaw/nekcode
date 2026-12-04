@@ -25,10 +25,10 @@ vi.mock("jiti/static", () => {
 vi.mock("../../../src/core/extensions/virtual-modules.ts", () => {
 	state.virtualModulesLoads++;
 	return {
-		VIRTUAL_MODULES: {
+		createVirtualModules: async () => ({
 			typebox: {},
 			"@earendil-works/pi-coding-agent": {},
-		},
+		}),
 	};
 });
 
