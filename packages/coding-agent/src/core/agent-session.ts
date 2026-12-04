@@ -82,6 +82,14 @@ import { agentMessageEntry, type ConvertToLlm } from "./durable/entries.ts";
 import type { DurableHostHooks } from "./durable/hooks.ts";
 import { toStrictJson } from "./durable/json.ts";
 import { HookedModels, isCustomStreamFunction } from "./durable/models.ts";
+import {
+	cacheContextIsCurrent,
+	emitProviderResponse,
+	emitProviderStreamEvent,
+	providerRequestSettings,
+	transformProviderHeaders,
+	transformProviderPayload,
+} from "./durable/provider-hooks.ts";
 import type { PromptSection } from "./durable/registry.ts";
 import { derivedEntryId, plannedContextEdit } from "./durable/session-format.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
@@ -115,7 +123,6 @@ import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./m
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
-import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
@@ -756,61 +763,24 @@ export class AgentSession {
 			},
 		};
 		const models = new HookedModels(this._modelRuntime, {
-			transformPayload: async (payload) =>
-				this._extensionRunner.hasHandlers("before_provider_request")
-					? await this._extensionRunner.emitBeforeProviderRequest(payload)
-					: payload,
-			transformHeaders: async (headers, model) => {
-				const attributed = mergeProviderAttributionHeaders(model, this.settingsManager, headers);
-				return this._extensionRunner.hasHandlers("before_provider_headers")
-					? await this._extensionRunner.emitBeforeProviderHeaders(attributed ?? {})
-					: (attributed ?? {});
-			},
-			afterResponse: async (response) => {
-				if (!this._extensionRunner.hasHandlers("after_provider_response")) return;
-				await this._extensionRunner.emit({
-					type: "after_provider_response",
-					status: response.status,
-					headers: response.headers,
-				});
-			},
-			streamEvent: async (data, model) => {
-				if (!this._extensionRunner.hasHandlers("provider_stream_event")) return;
-				await this._extensionRunner.emit({
-					type: "provider_stream_event",
-					provider: model.provider,
-					api: model.api,
-					model: model.id,
-					data,
-				});
-			},
-			requestOptions: (_model): ModelsSimpleStreamOptions => {
-				const retry = this.settingsManager.getProviderRetrySettings();
-				const idleTimeout = this.settingsManager.getHttpIdleTimeoutMs();
-				return {
-					sessionId: this.sessionId,
-					// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
-					transport: this.agent.transport,
-					timeoutMs: retry.timeoutMs ?? (idleTimeout === 0 ? 2147483647 : idleTimeout),
-					websocketConnectTimeoutMs: this.settingsManager.getWebSocketConnectTimeoutMs(),
-					maxRetries: retry.maxRetries,
-					maxRetryDelayMs: retry.maxRetryDelayMs,
-					...this.settingsManager.getThinkingBudgets(),
-				};
-			},
+			transformPayload: (payload) => transformProviderPayload(this._extensionRunner, payload),
+			transformHeaders: (headers, model) =>
+				transformProviderHeaders(this._extensionRunner, this.settingsManager, model, headers),
+			afterResponse: (response) => emitProviderResponse(this._extensionRunner, response),
+			streamEvent: (data, model) => emitProviderStreamEvent(this._extensionRunner, data, model),
+			requestOptions: (_model): ModelsSimpleStreamOptions => ({
+				sessionId: this.sessionId,
+				// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
+				transport: this.agent.transport,
+				...providerRequestSettings(this.settingsManager),
+				...this.settingsManager.getThinkingBudgets(),
+			}),
 			beforeStream: (model, context, options) => {
 				if (this._cacheWarmer?.start === undefined) return;
-				const messages = this.agent.state.messages;
-				this._cacheWarmer.start({ model, context, options }, () => {
-					const currentModel = this.agent.state.model;
-					const currentMessages = this.agent.state.messages;
-					return (
-						currentModel.provider === model.provider &&
-						currentModel.id === model.id &&
-						messages.length <= currentMessages.length &&
-						messages.every((message, index) => currentMessages[index] === message)
-					);
-				});
+				this._cacheWarmer.start(
+					{ model, context, options },
+					cacheContextIsCurrent(() => this.agent.state, model),
+				);
 			},
 		});
 		models.setFallbackModel(this.model);
