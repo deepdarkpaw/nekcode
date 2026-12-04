@@ -378,6 +378,80 @@ describe("SubagentRegistry", () => {
 		expect(registry.list()).toHaveLength(2);
 	});
 
+	/** Start background children that finish on their own, and wait until they did (without observing them). */
+	async function finishedChildren(registry: SubagentRegistry, count: number): Promise<SubagentRecord[]> {
+		const records: SubagentRecord[] = [];
+		for (let index = 0; index < count; index++) {
+			records.push(
+				await registry.start(startInput(await child([fauxAssistantMessage(`done ${index}`)]), `c${index}`)),
+			);
+		}
+		await vi.waitFor(() => expect(records.every((record) => record.status === "completed")).toBe(true));
+		return records;
+	}
+
+	it("parallel resumes of finished children cannot exceed maxConcurrent", async () => {
+		const registry = new SubagentRegistry(config({ maxConcurrent: 1 }), () => {});
+		const [first, second] = await finishedChildren(registry, 2);
+		registry.drainUnobserved();
+		const gate = createGate();
+		const resume = (id: string) =>
+			registry.resume({ id, prompt: "again", interrupt: false, background: true, beforeLaunch: () => gate.promise });
+		const results = Promise.allSettled([resume(first!.id), resume(second!.id)]);
+		gate.open();
+		const [a, b] = await results;
+		expect([a!.status, b!.status].sort()).toEqual(["fulfilled", "rejected"]);
+		const rejected = [a, b].find((result): result is PromiseRejectedResult => result?.status === "rejected");
+		expect(String(rejected?.reason)).toMatch(/Subagent limit reached/);
+		expect(registry.runningCount()).toBeLessThanOrEqual(1);
+	});
+
+	it("refuses a second resume of the same child while the first prepares", async () => {
+		const registry = new SubagentRegistry(config({}), () => {});
+		const [record] = await finishedChildren(registry, 1);
+		registry.drainUnobserved();
+		const gate = createGate();
+		const first = registry.resume({
+			id: record!.id,
+			prompt: "again",
+			interrupt: false,
+			background: true,
+			beforeLaunch: () => gate.promise,
+		});
+		await expect(
+			registry.resume({ id: record!.id, prompt: "twice", interrupt: false, background: true }),
+		).rejects.toThrow(/already being resumed/);
+		gate.open();
+		await first;
+	});
+
+	it("evicts observed records over maxRetained as soon as they are read", async () => {
+		const registry = new SubagentRegistry(config({ maxRetained: 1 }), () => {});
+		const gate = createGate();
+		const records = [
+			await registry.start(startInput(await child([gatedReply(gate, "one")]), "one")),
+			await registry.start(startInput(await child([gatedReply(gate, "two")]), "two")),
+		];
+		gate.open();
+		await vi.waitFor(() => expect(records.every((record) => record.status === "completed")).toBe(true));
+		expect(registry.list()).toHaveLength(2);
+		expect((await registry.await(undefined, 0)).done).toHaveLength(2);
+		expect(registry.list()).toHaveLength(1);
+	});
+
+	it("holds new children back while unread results fill the retention budget", async () => {
+		const registry = new SubagentRegistry(config({ maxRetained: 2 }), () => {});
+		await finishedChildren(registry, 2);
+		await expect(registry.start(startInput(await child([fauxAssistantMessage("more")]), "more"))).rejects.toThrow(
+			/Subagent results waiting \(2 finished/,
+		);
+		registry.drainUnobserved();
+		const record = await registry.start(startInput(await child([fauxAssistantMessage("more")]), "more"));
+		expect(record.status).toBe("running");
+		await registry.wait(record.id);
+		expect(registry.list().length).toBeLessThanOrEqual(2);
+	});
+
 	it("keeps the start of a final answer that is one line over the size limit", async () => {
 		const registry = new SubagentRegistry(config({ finalTextMaxBytes: 1024 }), () => {});
 		const answer = JSON.stringify({ rows: Array.from({ length: 400 }, (_, index) => index) });

@@ -96,7 +96,8 @@ export function clampAwaitTimeout(requested: number | undefined, config: Subagen
 /**
  * In-memory registry of subagent runs (plan.md section 7.6), the only class of the extension. It owns the child
  * sessions, their run promises, and the "settled" broadcast that `await` listens to. Running subagents are bounded by
- * `maxConcurrent`; retained records by `maxRetained` (finished, observed records are evicted oldest first).
+ * `maxConcurrent`; retained records by `maxRetained`: finished, observed records are evicted oldest first as soon as
+ * there are too many, and finished records nobody has seen yet hold new starts back once they alone fill it.
  */
 export class SubagentRegistry {
 	private readonly config: SubagentConfig;
@@ -105,8 +106,12 @@ export class SubagentRegistry {
 	private readonly entries = new Map<string, SubagentEntry>();
 	private readonly settled = new EventTarget();
 	private readonly waitInterrupted = new EventTarget();
-	/** Starts that passed the limit check but have no session yet; parallel subagent calls must not overshoot. */
+	/** Starts that passed the limit check but have no running record yet; parallel calls must not overshoot. */
 	private pendingStarts = 0;
+	/** Children a resume is preparing; a second resume of the same child must not run it twice. */
+	private readonly resuming = new Set<string>();
+	/** Child sessions being disposed after eviction; shutdown waits for them. */
+	private readonly closing = new Set<Promise<void>>();
 
 	/**
 	 * `notify` receives a background record that finished unobserved; `onChange` receives every progress and status
@@ -135,12 +140,33 @@ export class SubagentRegistry {
 		);
 	}
 
-	/** Create a child session while holding a pending slot, so parallel starts cannot overshoot the limit. */
-	private async createWithSlot(createSession: () => Promise<AgentSession>): Promise<AgentSession> {
+	/**
+	 * Throw when finished records nobody has seen yet fill the retention budget: they cannot be evicted without losing
+	 * their results, so new children wait until the parent collects them.
+	 */
+	private assertRetention(): void {
+		const unseen = this.list().filter((record) => record.status !== "running" && !record.observed).length;
+		if (unseen < Math.max(1, this.config.maxRetained)) return;
+		throw new Error(
+			`Subagent results waiting (${unseen} finished, not yet read). Collect them with await before starting more.`,
+		);
+	}
+
+	/**
+	 * Create and adopt a child session while holding a running slot. The slot is released right after `adopt` made
+	 * the record running, with no await in between, so parallel calls cannot overshoot `maxConcurrent`.
+	 */
+	private async adoptWithSlot(
+		createSession: () => Promise<AgentSession>,
+		description: string,
+		type: string,
+		background: boolean,
+	): Promise<SubagentEntry> {
 		this.assertCapacity();
+		this.assertRetention();
 		this.pendingStarts++;
 		try {
-			return await createSession();
+			return this.adopt(await createSession(), description, type, background);
 		} finally {
 			this.pendingStarts--;
 		}
@@ -148,12 +174,11 @@ export class SubagentRegistry {
 
 	/** Create a child session and run its first prompt without waiting; returns the running record. */
 	async start(input: StartSubagentInput): Promise<SubagentRecord> {
-		const session = await this.createWithSlot(input.createSession);
-		const entry = this.adopt(session, input.description, input.type, input.background);
+		const entry = await this.adoptWithSlot(input.createSession, input.description, input.type, input.background);
 		try {
 			await input.beforeLaunch?.(entry.record);
 		} catch (error) {
-			this.dispose(entry.record.id);
+			await this.dispose(entry.record.id);
 			throw error;
 		}
 		this.launch(entry, input.prompt, input.signal);
@@ -165,9 +190,8 @@ export class SubagentRegistry {
 	 * run by itself, and `prompt` is sent only when the child never received it. Returns the running record.
 	 */
 	async reattach(input: ReattachSubagentInput): Promise<SubagentRecord> {
-		const session = await this.createWithSlot(input.createSession);
-		const entry = this.adopt(session, input.description, input.type, input.background);
-		const prompt = lastUserText(session) === input.prompt ? undefined : input.prompt;
+		const entry = await this.adoptWithSlot(input.createSession, input.description, input.type, input.background);
+		const prompt = lastUserText(entry.session) === input.prompt ? undefined : input.prompt;
 		this.launchAfterResumed(entry, prompt, input.signal);
 		return entry.record;
 	}
@@ -177,29 +201,43 @@ export class SubagentRegistry {
 	 * reopened child may resume a run a crash interrupted: the prompt follows that run, or replaces it with `interrupt`.
 	 */
 	async resume(input: ResumeSubagentInput): Promise<SubagentRecord> {
-		const entry = this.entries.get(input.id) ?? (await this.reopen(input));
-		if (entry.record.status === "running") {
-			if (!input.interrupt) {
-				throw new Error(`Subagent ${input.id} is still running. Pass interrupt: true to replace its current run.`);
+		if (this.resuming.has(input.id)) throw new Error(`Subagent ${input.id} is already being resumed.`);
+		this.resuming.add(input.id);
+		try {
+			const entry = this.entries.get(input.id) ?? (await this.reopen(input));
+			if (entry.record.status === "running") {
+				if (!input.interrupt) {
+					throw new Error(
+						`Subagent ${input.id} is still running. Pass interrupt: true to replace its current run.`,
+					);
+				}
+				entry.record.observed = true;
+				await requestAbort(entry);
+				await entry.done;
 			}
-			entry.record.observed = true;
-			await requestAbort(entry);
-			await entry.done;
+			// Hold the slot across the awaits below until the run begins.
+			this.assertCapacity();
+			this.pendingStarts++;
+			try {
+				if (input.interrupt && entry.session.isStreaming) await entry.session.abort();
+				entry.record.background = input.background;
+				entry.record.model ??= sessionModelRef(entry.session);
+				await input.beforeLaunch?.(entry.record);
+			} finally {
+				this.pendingStarts--;
+			}
+			this.launchAfterResumed(entry, input.prompt, input.signal, input.prepare);
+			return entry.record;
+		} finally {
+			this.resuming.delete(input.id);
 		}
-		this.assertCapacity();
-		if (input.interrupt && entry.session.isStreaming) await entry.session.abort();
-		entry.record.background = input.background;
-		entry.record.model ??= sessionModelRef(entry.session);
-		await input.beforeLaunch?.(entry.record);
-		this.launchAfterResumed(entry, input.prompt, input.signal, input.prepare);
-		return entry.record;
 	}
 
 	/** Adopt a child that is no longer retained; its session resumes a run a crash interrupted by itself. */
 	private async reopen(input: ResumeSubagentInput): Promise<SubagentEntry> {
 		if (!input.reopen) throw new Error(`Unknown subagent ${input.id}.`);
-		const session = await this.createWithSlot(input.reopen.createSession);
-		const entry = this.adopt(session, input.reopen.description, input.reopen.type, input.background);
+		const { createSession, description, type } = input.reopen;
+		const entry = await this.adoptWithSlot(createSession, description, type, input.background);
 		entry.record.status = "completed";
 		entry.record.observed = true;
 		return entry;
@@ -228,6 +266,7 @@ export class SubagentRegistry {
 		}
 		if (detached) return entry.record;
 		entry.record.observed = true;
+		this.evictIfNeeded();
 		return entry.record;
 	}
 
@@ -243,12 +282,16 @@ export class SubagentRegistry {
 		const explicit = ids !== undefined && ids.length > 0;
 		const targets = this.targets(ids);
 		const finished = takeFinished(targets, explicit);
-		if (finished.length > 0) return { done: finished, timedOut: false };
+		if (finished.length > 0) {
+			this.evictIfNeeded();
+			return { done: finished, timedOut: false };
+		}
 		const timeout = clampAwaitTimeout(timeoutMs, this.config);
 		if (timeout === 0 || !targets.some((record) => record.status === "running")) {
 			return { done: [], timedOut: false };
 		}
 		const result = await this.waitForSettle(() => takeFinished(targets, explicit), timeout, signal);
+		this.evictIfNeeded();
 		return {
 			done: result.done,
 			timedOut: result.done.length === 0 && !result.interrupted && !signal?.aborted,
@@ -265,6 +308,7 @@ export class SubagentRegistry {
 			(record) => record.background && record.status !== "running" && !record.observed,
 		);
 		for (const record of drained) record.observed = true;
+		this.evictIfNeeded();
 		return drained;
 	}
 
@@ -313,12 +357,13 @@ export class SubagentRegistry {
 		await Promise.all(ids.map((id) => this.abort(id)));
 	}
 
-	/** Abort and dispose every child session; called on session shutdown. */
+	/** Abort and dispose every child session, and wait for evicted ones still closing; called on session shutdown. */
 	async disposeAll(): Promise<void> {
 		for (const id of [...this.entries.keys()]) {
 			await this.abort(id);
-			this.dispose(id);
+			await this.dispose(id);
 		}
+		await Promise.allSettled([...this.closing]);
 	}
 
 	private adopt(session: AgentSession, description: string, type: string, background: boolean): SubagentEntry {
@@ -400,6 +445,7 @@ export class SubagentRegistry {
 			this.onChange(entry.record);
 			this.settled.dispatchEvent(new Event("settled"));
 			if (entry.record.background && !entry.record.observed) this.notify(entry.record);
+			this.evictIfNeeded();
 		}
 	}
 
@@ -468,14 +514,21 @@ export class SubagentRegistry {
 		this.onChange(record);
 	}
 
-	/** Evict the earliest-finished observed records until the registry fits `maxRetained`. */
+	/**
+	 * Evict the earliest-finished observed records until the registry fits `maxRetained`. Their sessions close in the
+	 * background; shutdown waits for them. A record a resume is preparing stays.
+	 */
 	private evictIfNeeded(): void {
-		while (this.entries.size > this.config.maxRetained) {
-			const victims = this.list().filter((record) => record.status !== "running" && record.observed);
-			victims.sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
-			const victim = victims[0];
-			if (!victim) return;
-			this.dispose(victim.id);
+		if (this.entries.size <= this.config.maxRetained) return;
+		const victims = this.list().filter(
+			(record) => record.status !== "running" && record.observed && !this.resuming.has(record.id),
+		);
+		victims.sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
+		for (const victim of victims) {
+			if (this.entries.size <= this.config.maxRetained) return;
+			const closing = this.dispose(victim.id);
+			this.closing.add(closing);
+			void closing.finally(() => this.closing.delete(closing)).catch(() => {});
 		}
 	}
 
@@ -489,12 +542,13 @@ export class SubagentRegistry {
 		this.onChange(entry.record);
 	}
 
-	private dispose(id: string): void {
+	/** Forget a child and close its session; the promise settles once the session is closed. */
+	private async dispose(id: string): Promise<void> {
 		const entry = this.entries.get(id);
 		if (!entry) return;
 		entry.unsubscribe();
-		entry.session.dispose();
 		this.entries.delete(id);
+		await entry.session.dispose();
 	}
 }
 
