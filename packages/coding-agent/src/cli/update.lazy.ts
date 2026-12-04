@@ -1,3 +1,2 @@
-import * as update from "./update.ts";
-
-export const loadUpdateCommand = () => Promise.resolve(update);
+/** Load updater logic only for the update subcommand. */
+export const loadUpdateCommand = () => import("./update.ts");

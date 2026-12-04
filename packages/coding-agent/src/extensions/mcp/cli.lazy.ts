@@ -1,4 +1,2 @@
-/** CLI entry adapter. Commands connect to servers only when invoked. */
-import * as cli from "./cli.ts";
-
-export const loadMcpCommand = () => Promise.resolve(cli);
+/** Load the MCP command and runtime only when the command runs. */
+export const loadMcpCommand = () => import("./cli.ts");
