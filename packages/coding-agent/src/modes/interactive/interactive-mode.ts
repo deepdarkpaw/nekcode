@@ -6,18 +6,15 @@
 import * as path from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import type {
-	AutocompleteItem,
 	AutocompleteProvider,
 	EditorComponent,
 	MarkdownTheme,
-	SlashCommand,
 	TuiMainScreenRenderState,
 } from "@earendil-works/pi-tui";
 import * as TuiLayouts from "@earendil-works/pi-tui";
 import {
 	type Component,
 	Container,
-	Markdown,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -44,14 +41,11 @@ import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.t
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
-import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
-import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
+import { ensureTool } from "../../utils/tools-manager.ts";
 import { createAutocompleteProvider, wrapAutocompleteProvider } from "../shared/autocomplete.ts";
-import { loginArgumentCompletions } from "../shared/commands/auth-commands.ts";
 import { showForkSelector } from "../shared/commands/branch-commands.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
-import { modelArgumentCompletions, thinkingArgumentCompletions } from "../shared/commands/model-commands.ts";
 import { showTreeSelector } from "../shared/commands/navigation-commands.ts";
 import type { SettingsEffect } from "../shared/commands/settings-command.ts";
 import { EditorKeys } from "../shared/editor-keys.ts";
@@ -91,13 +85,17 @@ import {
 	type TranscriptHost,
 } from "../shared/transcript-controller.ts";
 import { createChatViewport } from "./chat-viewport.ts";
-import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
+import {
+	builtinSlashCommandCompletions,
+	type InteractiveCommandHost,
+	matchInteractiveCommand,
+	runInteractiveCommand,
+} from "./commands/registry.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
-import { DynamicBorder } from "./components/dynamic-border.ts";
 import { FooterComponent } from "./components/footer.ts";
-import { formatKeyText, keyDisplayText } from "./components/keybinding-hints.ts";
+import { keyDisplayText } from "./components/keybinding-hints.ts";
 import { type MentionLinks, sessionMentionLinks } from "./components/mention-style.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
 import { BranchSummaryStatusIndicator } from "./components/status-indicator.ts";
@@ -108,6 +106,8 @@ import { bindInteractiveKeys, pasteOnRightClick } from "./key-handlers.ts";
 import * as PendingInput from "./pending-input.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
+import { printModelScope, renderChangelogNotice } from "./startup-display.ts";
+import { TranscriptStatusLines } from "./status-lines.ts";
 import { StatusSlot } from "./status-slot.ts";
 import {
 	getAvailableThemes,
@@ -192,14 +192,8 @@ export class InteractiveMode {
 		showWarning: (message) => this.showWarning(message),
 	});
 
-	// Status line tracking (for mutating immediately-sequential status updates)
-	private lastStatusSpacer: Spacer | undefined = undefined;
-	private lastStatusText: Text | undefined = undefined;
-	private managedToolStatusStarted = false;
-
-	// Streaming message tracking
-
-	// Tool execution tracking: toolCallId -> component
+	/** Coalesced status lines and managed-tool updates in the transcript. */
+	private statusLines!: TranscriptStatusLines;
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -222,10 +216,6 @@ export class InteractiveMode {
 	private isBashMode = false;
 	/** Plan mode is supplied by the nek extension's status channel, never inferred from input. */
 	private isPlanMode = false;
-
-	// Track current bash execution component
-
-	// Track pending bash components (shown in pending area, moved to chat on submit)
 
 	// Temporary Escape handlers (retry, compaction, branch summary); the main logic runs when empty.
 	private readonly escapeStack = new EscapeHandlerStack();
@@ -250,8 +240,6 @@ export class InteractiveMode {
 	private readonly transcriptState = createTranscriptState();
 	/** Deferred bash output and the compaction queue (shared prompt input). */
 	private readonly promptState = createPromptInputState();
-
-	// Messages queued while compaction is running
 
 	/** Shutdown, signals, crashes and the fatal-error exit. */
 	private readonly lifecycle: ProcessLifecycle;
@@ -340,6 +328,7 @@ export class InteractiveMode {
 		this.editor = this.defaultEditor;
 		this.editorContainer = new Container();
 		this.editorContainer.addChild(this.editor as Component);
+		this.statusLines = new TranscriptStatusLines(this.chatContainer, this.ui);
 		this.status = new StatusSlot({
 			ui: this.ui,
 			statusContainer: this.statusContainer,
@@ -418,27 +407,10 @@ export class InteractiveMode {
 	}
 
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
-		// Define commands for autocomplete
-		const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.map((command) => ({
-			name: command.name,
-			description: command.description,
-			...(command.argumentHint && { argumentHint: command.argumentHint }),
-		}));
-
-		const completions: Record<string, (prefix: string) => AutocompleteItem[] | null> = {
-			model: (prefix) => modelArgumentCompletions({ session: this.session }, prefix),
-			thinking: (prefix) => thinkingArgumentCompletions({ session: this.session }, prefix),
-			login: (prefix) => loginArgumentCompletions({ session: this.session }, prefix),
-		};
-		for (const command of slashCommands) {
-			const complete = completions[command.name];
-			if (complete) command.getArgumentCompletions = complete;
-		}
-
 		return createAutocompleteProvider({
 			session: this.session,
 			settingsManager: this.settingsManager,
-			builtins: slashCommands,
+			builtins: builtinSlashCommandCompletions(this.session),
 			cwd: this.sessionManager.getCwd(),
 			fdPath: this.fdPath,
 			skillCommandPaths: this.skillCommands,
@@ -458,33 +430,14 @@ export class InteractiveMode {
 	}
 
 	private showStartupNoticesIfNeeded(): void {
-		if (this.startupNoticesShown) {
-			return;
-		}
+		if (this.startupNoticesShown) return;
 		this.startupNoticesShown = true;
-
-		if (!this.changelogMarkdown) {
-			return;
-		}
-
-		if (this.chatContainer.children.length > 0) {
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(new DynamicBorder());
-		if (this.settingsManager.getCollapseChangelog()) {
-			const versionMatch = this.changelogMarkdown.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/);
-			const latestVersion = versionMatch ? versionMatch[1] : this.version;
-			const condensedText = `Updated to v${latestVersion}. Use ${theme.bold("/changelog")} to view full changelog.`;
-			this.chatContainer.addChild(new Text(condensedText, 1, 0));
-		} else {
-			this.chatContainer.addChild(new Text(theme.bold(theme.fg("accent", "What's New")), 1, 0));
-			this.chatContainer.addChild(new Spacer(1));
-			this.chatContainer.addChild(
-				new Markdown(this.changelogMarkdown.trim(), 1, 0, this.getMarkdownThemeWithSettings()),
-			);
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(new DynamicBorder());
+		if (!this.changelogMarkdown) return;
+		renderChangelogNotice(this.chatContainer, this.changelogMarkdown, {
+			collapse: this.settingsManager.getCollapseChangelog(),
+			version: this.version,
+			markdownTheme: this.getMarkdownThemeWithSettings(),
+		});
 	}
 
 	private mountInteractiveTui(tui: TuiMainScreen | TuiAltScreen, components: readonly Component[]): void {
@@ -564,20 +517,8 @@ export class InteractiveMode {
 		// Load changelog (only show new entries, skip for resumed sessions)
 		this.changelogMarkdown = changelogForDisplay(this.session);
 
-		if (this.session.scopedModels.length > 0 && (this.options.verbose || !this.settingsManager.getQuietStartup())) {
-			const modelList = this.session.scopedModels
-				.map((sm) => {
-					const thinkingStr = sm.thinkingLevel ? `:${sm.thinkingLevel}` : "";
-					return `${sm.model.id}${thinkingStr}`;
-				})
-				.join(", ");
-			const cycleKeys = this.keybindings.getKeys("app.model.cycleForward");
-			const cycleHint =
-				cycleKeys.length > 0
-					? theme.fg("muted", ` (${formatKeyText(cycleKeys.join("/"), { capitalize: true })} to cycle)`)
-					: "";
-			console.log(theme.fg("dim", `Model scope: ${modelList}${cycleHint}`));
-		}
+		if (this.options.verbose || !this.settingsManager.getQuietStartup())
+			printModelScope(this.session, this.keybindings);
 
 		// Keep one component tree and remount it when changing renderers.
 		this.extensionUI.renderWidgets(); // Initialize with default spacer
@@ -635,8 +576,8 @@ export class InteractiveMode {
 		// so slow downloads do not make startup appear frozen.
 		// Both are needed: fd for autocomplete, rg for grep tool and bash commands.
 		const [fdPath] = await Promise.all([
-			ensureTool("fd", (status) => this.showManagedToolStatus(status)),
-			ensureTool("rg", (status) => this.showManagedToolStatus(status)),
+			ensureTool("fd", (status) => this.statusLines.showManagedTool(status)),
+			ensureTool("rg", (status) => this.statusLines.showManagedTool(status)),
 		]);
 		this.fdPath = fdPath;
 
@@ -1163,44 +1104,8 @@ export class InteractiveMode {
 		};
 	}
 
-	/** Show a managed-tool status update in the chat. */
-	private showManagedToolStatus(status: ToolStatus): void {
-		if (!this.managedToolStatusStarted) {
-			this.chatContainer.addChild(new Spacer(1));
-			this.managedToolStatusStarted = true;
-		}
-		const message = status.type === "warning" ? `Warning: ${status.message}` : status.message;
-		const color = status.type === "warning" ? "warning" : "dim";
-		this.chatContainer.addChild(new Text(theme.fg(color, message), 1, 0));
-		this.lastStatusSpacer = undefined;
-		this.lastStatusText = undefined;
-		this.ui.requestRender();
-	}
-
-	/**
-	 * Show a status message in the chat.
-	 *
-	 * If multiple status messages are emitted back-to-back (without anything else being added to the chat),
-	 * we update the previous status line instead of appending new ones to avoid log spam.
-	 */
 	private showStatus(message: string): void {
-		const children = this.chatContainer.children;
-		const last = children.length > 0 ? children[children.length - 1] : undefined;
-		const secondLast = children.length > 1 ? children[children.length - 2] : undefined;
-
-		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
-			this.lastStatusText.setText(theme.fg("dim", message));
-			this.ui.requestRender();
-			return;
-		}
-
-		const spacer = new Spacer(1);
-		const text = new Text(theme.fg("dim", message), 1, 0);
-		this.chatContainer.addChild(spacer);
-		this.chatContainer.addChild(text);
-		this.lastStatusSpacer = spacer;
-		this.lastStatusText = text;
-		this.ui.requestRender();
+		this.statusLines.show(message);
 	}
 
 	/** Render compaction-aware session entries (initial load, rebuilds). */
