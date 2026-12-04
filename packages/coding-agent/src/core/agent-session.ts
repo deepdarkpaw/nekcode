@@ -148,7 +148,7 @@ import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
 import { buildSystemPrompt, type NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions, DEFAULT_ACTIVE_TOOL_NAMES, type ToolsOptions } from "./tools/index.ts";
-import { createReadStateStore, type ReadStateStore } from "./tools/read-state.ts";
+import { createReadEvidenceStore, type ReadStateStore } from "./tools/read-state.ts";
 import { restoreReadState } from "./tools/read-state-replay.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 
@@ -579,7 +579,8 @@ export class AgentSession {
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
 
 	/** Read state shared by this session's read, write, and edit tools. */
-	private readonly _readState: ReadStateStore = createReadStateStore();
+	/** Read evidence for write, edit, and transcript replay; no file content (the host never reads it back). */
+	private readonly _readState: ReadStateStore = createReadEvidenceStore();
 	/** Latest compaction on the branch that the read state was rebuilt from or reset for. */
 	private _readStateCompactionId?: string;
 	/** Replays the current branch before startup handlers or durable recovery can execute tools. */
