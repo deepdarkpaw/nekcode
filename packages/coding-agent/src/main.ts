@@ -35,7 +35,8 @@ import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { shouldRunFirstTimeSetup } from "./cli/startup-ui.ts";
 import { defaultStartupUiHooks, resolveStartupUiHooks, type StartupUiHooks } from "./cli/startup-ui-hooks.ts";
 import { loadUpdateCommand } from "./cli/update.lazy.ts";
-import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir, NEK_VERSION, VERSION } from "./config.ts";
+import { printVersion } from "./cli/version.ts";
+import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir } from "./config.ts";
 import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
 import {
 	type AgentSessionRuntimeDiagnostic,
@@ -623,7 +624,7 @@ export async function main(args: string[], options?: MainOptions) {
 	time("parseArgs");
 
 	if (parsed.version) {
-		console.log(`${APP_NAME} ${NEK_VERSION} (pi ${VERSION})`);
+		printVersion();
 		process.exit(0);
 	}
 

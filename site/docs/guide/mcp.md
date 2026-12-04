@@ -62,7 +62,7 @@ nek mcp add -l tools --env API_KEY='${TOOLS_KEY}' -- uvx tools-mcp
 | `env` | 额外的环境变量 |
 | `cwd` | 工作目录，相对路径相对于会话目录解析 |
 
-`command`、`args`、`cwd` 开头的 `~/` 会展开为用户主目录。
+`command`、`args`、`cwd` 开头的 `~/` 会展开为用户主目录；GUI 的连接测试也使用相同规则。
 
 ### HTTP 服务器
 

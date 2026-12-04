@@ -8,6 +8,7 @@ import {
 	createMcpAuthProvider,
 	McpOAuthCredentialStore,
 	type McpOAuthSettings,
+	McpSignInCancelledError,
 	signInMcpServer,
 } from "../src/extensions/mcp/oauth.ts";
 import { startOAuthMcpServer } from "./suite/mcp-oauth-server.ts";
@@ -48,6 +49,40 @@ describe("MCP OAuth refresh", () => {
 		});
 		return { server, lockDir, process };
 	}
+
+	it("cancels sign-in while another process holds the refresh lock, without opening a browser", async () => {
+		const { server, process } = await signedIn();
+		const waiting = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const controller = new AbortController();
+		const attempt = signInMcpServer({
+			serverUrl: server.url,
+			store: {
+				...process().store,
+				withRefreshLock: async (fn) => {
+					waiting.resolve();
+					await release.promise;
+					return fn();
+				},
+			},
+			settings: {},
+			signal: controller.signal,
+			prompt: {
+				showAuthorizationUrl: () => {
+					throw new Error("unexpected browser step");
+				},
+				promptForRedirectUrl: async () => undefined,
+			},
+		});
+		try {
+			await waiting.promise;
+			controller.abort();
+			await expect(attempt).rejects.toBeInstanceOf(McpSignInCancelledError);
+		} finally {
+			release.resolve();
+		}
+		expect(server.log).not.toContain("token refresh");
+	});
 
 	it("refreshes once when several processes find the same token rejected", async () => {
 		const { server, lockDir, process } = await signedIn();
