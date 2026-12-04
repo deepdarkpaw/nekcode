@@ -1,9 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/agent-session";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
+import type { StatusIndicator } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
+import { initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { EscapeHandlerStack } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import { OpenTuiMode } from "../../src/mode/opentui-mode.ts";
+
+beforeAll(() => initTheme("dark", false));
 
 const timestamp = "2026-11-03T00:00:00.000Z";
 const retained: SessionEntry = {
@@ -45,7 +50,13 @@ function adapter(prototype: object) {
 			isInitialized: true,
 			stopped: false,
 			ui: { requestRender: () => {} },
+			tui: { requestRender: () => {} },
 			requestRender: () => {},
+			escapeStack: new EscapeHandlerStack(),
+			// Indicators are disposed at once so countdown timers never leak.
+			showStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
+			setStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
+			restoreQueuedMessagesToEditor: () => trace.push(["escape", "main"]),
 			footer: { invalidate: () => {} },
 			settingsManager: { getShowTerminalProgress: () => false },
 			chatContainer: chat,
@@ -57,7 +68,12 @@ function adapter(prototype: object) {
 				updateContent: (message: { stopReason: string; errorMessage?: string }, streaming: boolean) =>
 					trace.push(["content", message.stopReason, message.errorMessage, streaming]),
 			},
-			session: { retryAttempt: 2 },
+			session: {
+				retryAttempt: 2,
+				isStreaming: true,
+				abortRetry: () => trace.push(["escape", "abortRetry"]),
+				abortCompaction: () => trace.push(["escape", "abortCompaction"]),
+			},
 			sessionManager: {
 				buildContextEntries: () => [compacted, retained, after],
 				getBranch: () => [retained, compacted, after],
@@ -80,11 +96,15 @@ function adapter(prototype: object) {
 	return { mode, trace };
 }
 
-async function drive(events: AgentSessionEvent[]) {
+/** Runs events through both frontends; the string "escape" presses Escape between events. */
+async function drive(events: Array<AgentSessionEvent | "escape">) {
 	const results = [];
 	for (const prototype of [InteractiveMode.prototype, OpenTuiMode.prototype]) {
 		const state = adapter(prototype);
-		for (const event of events) await Reflect.get(prototype, "handleEvent").call(state.mode, structuredClone(event));
+		for (const event of events) {
+			if (event === "escape") Reflect.get(prototype, "handleEscape").call(state.mode);
+			else await Reflect.get(prototype, "handleEvent").call(state.mode, structuredClone(event));
+		}
 		results.push(state);
 	}
 	expect(results[1].trace).toEqual(results[0].trace);
@@ -157,5 +177,39 @@ describe("native business-event adapter parity", () => {
 	test("keeps retry failure wording and cleanup order", async () => {
 		const result = await drive([{ type: "auto_retry_end", success: false, attempt: 2, finalError: "failed" }]);
 		expect(result.trace).toContainEqual(["error", "Retry failed after 2 attempts: failed"]);
+	});
+	const escapes = (trace: unknown[]) => trace.filter((item) => Array.isArray(item) && item[0] === "escape");
+	test("Escape cancels the second consecutive retry and returns to the main handler afterwards", async () => {
+		const retry = (attempt: number): AgentSessionEvent => ({
+			type: "auto_retry_start",
+			attempt,
+			maxAttempts: 3,
+			delayMs: 1000,
+			errorMessage: "overloaded",
+		});
+		const result = await drive([
+			{ type: "agent_start" },
+			retry(1),
+			retry(2),
+			"escape",
+			{ type: "auto_retry_end", success: true, attempt: 2 },
+			"escape",
+		]);
+		expect(escapes(result.trace)).toEqual([
+			["escape", "abortRetry"],
+			["escape", "main"],
+		]);
+	});
+	test("Escape aborts a running compaction and returns to the main handler after compaction_end", async () => {
+		const result = await drive([
+			{ type: "compaction_start", reason: "manual" },
+			"escape",
+			{ type: "compaction_end", reason: "manual", aborted: true, willRetry: false, result: undefined },
+			"escape",
+		]);
+		expect(escapes(result.trace)).toEqual([
+			["escape", "abortCompaction"],
+			["escape", "main"],
+		]);
 	});
 });

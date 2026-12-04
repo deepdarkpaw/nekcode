@@ -102,6 +102,7 @@ import { getCwdRelativePath } from "../../utils/paths.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
+import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
@@ -471,11 +472,10 @@ export class InteractiveMode {
 	// Track pending bash components (shown in pending area, moved to chat on submit)
 	private pendingBashComponents: BashExecutionComponent[] = [];
 
-	// Auto-compaction state
-	private autoCompactionEscapeHandler?: () => void;
-
-	// Auto-retry state
-	private retryEscapeHandler?: () => void;
+	// Temporary Escape handlers (retry, compaction, branch summary); the main logic runs when empty.
+	private readonly escapeStack = new EscapeHandlerStack();
+	private releaseCompactionEscape?: ReleaseEscapeHandler;
+	private releaseRetryEscape?: ReleaseEscapeHandler;
 
 	// Messages queued while compaction is running
 	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
@@ -2529,33 +2529,7 @@ export class InteractiveMode {
 	private setupKeyHandlers(): void {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
-		this.defaultEditor.onEscape = () => {
-			if (this.session.isStreaming) {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			} else if (this.session.isBashRunning) {
-				this.session.abortBash();
-			} else if (this.isBashMode) {
-				this.editor.setText("");
-				this.isBashMode = false;
-				this.updateEditorBorderColor();
-			} else if (!this.editor.getText().trim()) {
-				// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
-				const action = this.settingsManager.getDoubleEscapeAction();
-				if (action !== "none") {
-					const now = Date.now();
-					if (now - this.lastEscapeTime < 500) {
-						if (action === "tree") {
-							this.showTreeSelector();
-						} else {
-							this.showUserMessageSelector();
-						}
-						this.lastEscapeTime = 0;
-					} else {
-						this.lastEscapeTime = now;
-					}
-				}
-			}
-		};
+		this.defaultEditor.onEscape = () => this.handleEscape();
 
 		// Register app action handlers
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
@@ -2595,6 +2569,36 @@ export class InteractiveMode {
 		this.defaultEditor.onPasteImage = () => {
 			void this.handleClipboardPaste();
 		};
+	}
+
+	/** Escape: the newest temporary handler wins; otherwise abort streaming/bash or run double-escape. */
+	private handleEscape(): void {
+		if (this.escapeStack.dispatch()) return;
+		if (this.session.isStreaming) {
+			this.restoreQueuedMessagesToEditor({ abort: true });
+		} else if (this.session.isBashRunning) {
+			this.session.abortBash();
+		} else if (this.isBashMode) {
+			this.editor.setText("");
+			this.isBashMode = false;
+			this.updateEditorBorderColor();
+		} else if (!this.editor.getText().trim()) {
+			// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
+			const action = this.settingsManager.getDoubleEscapeAction();
+			if (action !== "none") {
+				const now = Date.now();
+				if (now - this.lastEscapeTime < 500) {
+					if (action === "tree") {
+						this.showTreeSelector();
+					} else {
+						this.showUserMessageSelector();
+					}
+					this.lastEscapeTime = 0;
+				} else {
+					this.lastEscapeTime = now;
+				}
+			}
+		}
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
@@ -2852,12 +2856,9 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
-				// Restore main escape handler if retry handler is still active
-				// (retry success event fires later, but we need main handler now)
-				if (this.retryEscapeHandler) {
-					this.defaultEditor.onEscape = this.retryEscapeHandler;
-					this.retryEscapeHandler = undefined;
-				}
+				// A new run no longer has a retry to cancel (retry success can arrive later).
+				this.releaseRetryEscape?.();
+				this.releaseRetryEscape = undefined;
 				break;
 
 			case "turn_start":
@@ -3066,10 +3067,8 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(true);
 				}
 				// Keep editor active; submissions are queued during compaction.
-				this.autoCompactionEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortCompaction();
-				};
+				this.releaseCompactionEscape?.();
+				this.releaseCompactionEscape = this.escapeStack.push(() => this.session.abortCompaction());
 				this.showStatusIndicator(new CompactionStatusIndicator(this.ui, event.reason));
 				this.ui.requestRender();
 				break;
@@ -3079,10 +3078,8 @@ export class InteractiveMode {
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
 				}
-				if (this.autoCompactionEscapeHandler) {
-					this.defaultEditor.onEscape = this.autoCompactionEscapeHandler;
-					this.autoCompactionEscapeHandler = undefined;
-				}
+				this.releaseCompactionEscape?.();
+				this.releaseCompactionEscape = undefined;
 				this.clearStatusIndicator("compaction");
 				if (event.aborted) {
 					if (event.reason === "manual") {
@@ -3117,11 +3114,9 @@ export class InteractiveMode {
 			}
 
 			case "auto_retry_start": {
-				// Set up escape to abort retry
-				this.retryEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortRetry();
-				};
+				// Escape cancels the retry; consecutive retries replace the handler instead of stacking.
+				this.releaseRetryEscape?.();
+				this.releaseRetryEscape = this.escapeStack.push(() => this.session.abortRetry());
 				this.showStatusIndicator(
 					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
 				);
@@ -3130,11 +3125,8 @@ export class InteractiveMode {
 			}
 
 			case "auto_retry_end": {
-				// Restore escape handler
-				if (this.retryEscapeHandler) {
-					this.defaultEditor.onEscape = this.retryEscapeHandler;
-					this.retryEscapeHandler = undefined;
-				}
+				this.releaseRetryEscape?.();
+				this.releaseRetryEscape = undefined;
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
 				if (!event.success) {
@@ -4782,12 +4774,10 @@ export class InteractiveMode {
 
 					// Set up escape handler and status indicator if summarizing
 					let showingSummaryIndicator = false;
-					const originalOnEscape = this.defaultEditor.onEscape;
+					let releaseSummaryEscape: (() => void) | undefined;
 
 					if (wantsSummary) {
-						this.defaultEditor.onEscape = () => {
-							this.session.abortBranchSummary();
-						};
+						releaseSummaryEscape = this.escapeStack.push(() => this.session.abortBranchSummary());
 						this.chatContainer.addChild(new Spacer(1));
 						this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
 						showingSummaryIndicator = true;
@@ -4825,7 +4815,7 @@ export class InteractiveMode {
 						if (showingSummaryIndicator) {
 							this.clearStatusIndicator("branchSummary");
 						}
-						this.defaultEditor.onEscape = originalOnEscape;
+						releaseSummaryEscape?.();
 					}
 				},
 				() => {

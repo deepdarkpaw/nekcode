@@ -140,6 +140,10 @@ import {
 	theme,
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
+import {
+	EscapeHandlerStack,
+	type ReleaseEscapeHandler,
+} from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import { extensionForImageMimeType, readClipboardImage } from "@earendil-works/pi-coding-agent/utils/clipboard-image";
 import { parseGitUrl } from "@earendil-works/pi-coding-agent/utils/git";
@@ -307,9 +311,9 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private workingVisible = true;
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined;
 	private hiddenThinkingLabel = DEFAULT_HIDDEN_THINKING_LABEL;
-	private readonly escapeHandlers: Array<() => void> = [];
-	private releaseCompactionEscape: (() => void) | undefined;
-	private releaseRetryEscape: (() => void) | undefined;
+	private readonly escapeStack = new EscapeHandlerStack();
+	private releaseCompactionEscape: ReleaseEscapeHandler | undefined;
+	private releaseRetryEscape: ReleaseEscapeHandler | undefined;
 
 	// Transcript state.
 	private streamingComponent: AssistantMessageComponent | undefined;
@@ -1297,11 +1301,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private handleEscape(): void {
-		const handler = this.escapeHandlers[this.escapeHandlers.length - 1];
-		if (handler) {
-			handler();
-			return;
-		}
+		if (this.escapeStack.dispatch()) return;
 		if (this.session.isStreaming) {
 			this.restoreQueuedMessagesToEditor({ abort: true });
 		} else if (this.session.isBashRunning) {
@@ -2303,12 +2303,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.requestRender();
 	}
 
-	pushEscapeHandler(handler: () => void): () => void {
-		this.escapeHandlers.push(handler);
-		return () => {
-			const index = this.escapeHandlers.lastIndexOf(handler);
-			if (index !== -1) this.escapeHandlers.splice(index, 1);
-		};
+	pushEscapeHandler(handler: () => void): ReleaseEscapeHandler {
+		return this.escapeStack.push(handler);
 	}
 
 	/** Embed the indicator in the editor's top border when the editor supports it. */
