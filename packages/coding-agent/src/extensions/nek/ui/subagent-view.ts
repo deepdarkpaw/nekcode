@@ -11,6 +11,7 @@ import type { ExtensionCommandContext, MessageRenderer, ToolDefinition } from ".
 import { getTextOutput } from "../../../core/tools/render-utils.ts";
 import { DynamicBorder } from "../../../modes/interactive/components/dynamic-border.ts";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { TruncatedLines } from "../../../modes/interactive/components/truncated-lines.ts";
 import { getMarkdownTheme, type Theme } from "../../../modes/interactive/theme/theme.ts";
 import { formatTokens } from "../../../utils/format-tokens.ts";
 import type { SubagentRegistry } from "../services/subagent-registry.ts";
@@ -364,12 +365,12 @@ export function awaitRenderers(getRegistry: () => SubagentRegistry): AwaitRender
 						`${" ".repeat(CARD_PAD)}${theme.fg("muted", `${subagentLine(subagent, theme)} · still running`)}`,
 				),
 			];
-			if (lines.length === 0) return new LinesComponent([theme.fg("muted", ` ${output}`)]);
+			if (lines.length === 0) return new TruncatedLines([theme.fg("muted", ` ${output}`)]);
 			if (result.details?.timedOut)
 				lines.push(theme.fg("muted", " await timed out; subagents above were not stopped"));
 			if (result.details?.interrupted)
 				lines.push(theme.fg("muted", " wait ended after a user message; subagents keep running"));
-			return new LinesComponent(lines);
+			return new TruncatedLines(lines);
 		},
 	};
 }
@@ -395,25 +396,12 @@ export function stopSubagentRenderers(getRegistry: () => SubagentRegistry): Stop
 				return text;
 			}
 			const note = result.details?.stopped ? "" : theme.fg("muted", " · was not running");
-			return new LinesComponent([`${" ".repeat(CARD_PAD)}${subagentLine(record, theme)}${note}`]);
+			return new TruncatedLines([`${" ".repeat(CARD_PAD)}${subagentLine(record, theme)}${note}`]);
 		},
 	};
 }
 
 /** A plain block of styled lines, truncated to the render width on each frame. */
-class LinesComponent extends Container {
-	private readonly lines: readonly string[];
-
-	constructor(lines: readonly string[]) {
-		super();
-		this.lines = lines;
-	}
-
-	override render(width: number): string[] {
-		return this.lines.map((line) => truncateToWidth(line, width, ""));
-	}
-}
-
 /** `nek.subagent_notice`: one summary line; expanded shows the result as markdown. */
 export const renderSubagentNotice: MessageRenderer<SubagentNoticeData> = (message, { expanded, outputPad }, theme) => {
 	const record = message.details?.subagent;

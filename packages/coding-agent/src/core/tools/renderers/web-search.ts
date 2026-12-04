@@ -1,6 +1,7 @@
-import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { TruncatedLines } from "../../../modes/interactive/components/truncated-lines.ts";
 import type { Theme, ThemeColor } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition } from "../../extensions/types.ts";
 import { getTextOutput } from "../render-utils.ts";
@@ -14,19 +15,6 @@ const WEB_SEARCH_COLOR: ThemeColor = "mdLink";
 type WebSearchRenderers = Pick<ToolDefinition<TSchema, WebSearchToolDetails>, "renderCall" | "renderResult">;
 
 /** Lines cut to the row width instead of wrapped, so each result stays on one line. */
-class LinesComponent extends Container {
-	private readonly lines: readonly string[];
-
-	constructor(lines: readonly string[]) {
-		super();
-		this.lines = lines;
-	}
-
-	override render(width: number): string[] {
-		return this.lines.map((line) => truncateToWidth(line, width, "…"));
-	}
-}
-
 function queryFromArgs(args: unknown): string {
 	if (typeof args !== "object" || args === null || !("query" in args)) return "";
 	return typeof args.query === "string" ? args.query : "";
@@ -83,6 +71,6 @@ export const webSearchRenderers: WebSearchRenderers = {
 			text.setText(output ? `\n${theme.fg("error", output)}` : "");
 			return text;
 		}
-		return new LinesComponent(["", ...formatWebSearchResultLines(details.results, options.expanded, theme)]);
+		return new TruncatedLines(["", ...formatWebSearchResultLines(details.results, options.expanded, theme)], "…");
 	},
 };

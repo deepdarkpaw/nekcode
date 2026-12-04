@@ -38,16 +38,21 @@ export function syncPlanUi(ctx: ExtensionContext, state: NekSessionState, shortc
 		return;
 	}
 	const selected = activePlan(state);
-	ctx.ui.setWidget("nek.plan", () => ({
-		invalidate: () => {},
-		dispose: () => {},
-		render: (width) => {
-			const theme = ctx.ui.theme;
-			const status =
-				state.planStatus === "ready" ? "Ready for review" : selected ? "Revising plan" : "Drafting plan";
-			const name = selected ? `  ${selected.plan.name} / r${selected.plan.revision}` : "";
-			const action = `  ${rawKeyHint(shortcut, "switch mode")}  ${theme.fg("muted", "/agent exit")}`;
-			return new Text(theme.fg("accent", status) + theme.fg("muted", name) + action, 1, 0).render(width);
-		},
-	}));
+	ctx.ui.setWidget("nek.plan", () => {
+		// The widget renders on every frame in plan mode: re-wrap only when the line changes.
+		const text = new Text("", 1, 0);
+		return {
+			invalidate: () => text.invalidate(),
+			dispose: () => {},
+			render: (width) => {
+				const theme = ctx.ui.theme;
+				const status =
+					state.planStatus === "ready" ? "Ready for review" : selected ? "Revising plan" : "Drafting plan";
+				const name = selected ? `  ${selected.plan.name} / r${selected.plan.revision}` : "";
+				const action = `  ${rawKeyHint(shortcut, "switch mode")}  ${theme.fg("muted", "/agent exit")}`;
+				text.setText(theme.fg("accent", status) + theme.fg("muted", name) + action);
+				return text.render(width);
+			},
+		};
+	});
 }
