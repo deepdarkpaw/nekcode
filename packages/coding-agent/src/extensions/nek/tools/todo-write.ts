@@ -1,5 +1,5 @@
-import { StringEnum } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
+import { StringEnum } from "../../../core/extensions/pi-ai-extension-view.ts";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { TODO_WRITE } from "../prompts/tool-descriptions.ts";
 import { TODO_WRITE_TOOL_NAME } from "../state/session-state.ts";

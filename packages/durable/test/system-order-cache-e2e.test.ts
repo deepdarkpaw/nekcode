@@ -4,7 +4,6 @@ import {
 	type Model,
 	type Models,
 	normalizeContext,
-	Type,
 	uuidv7,
 } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
@@ -18,6 +17,7 @@ import {
 	hook,
 	MemoryStorage,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { streamSimple as streamSimpleAnthropic } from "../../ai/src/api/anthropic-messages.ts";
 import { resolveApiKey } from "../../ai/test/oauth.ts";

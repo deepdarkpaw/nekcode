@@ -1,12 +1,12 @@
 import { stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { spawn } from "child_process";
 import path from "path";
 import { type Static, Type } from "typebox";
 import { getBinDir } from "../../config.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
+import { StringEnum } from "../extensions/pi-ai-extension-view.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { astGrepRenderers } from "./renderers/ast-grep.ts";

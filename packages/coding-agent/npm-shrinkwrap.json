@@ -407,7 +407,7 @@
 			"license": "MIT",
 			"dependencies": {
 				"@earendil-works/pi-ai": "^1.0.2",
-				"typebox": "1.3.27"
+				"@earendil-works/pi-schema": "1.5.2"
 			},
 			"engines": {
 				"node": ">=22.19.0"
@@ -427,7 +427,7 @@
 				"https-proxy-agent": "9.1.0",
 				"openai": "6.40.0",
 				"partial-json": "0.1.7",
-				"typebox": "1.3.27"
+				"@earendil-works/pi-schema": "1.5.2"
 			},
 			"bin": {
 				"pi-ai": "dist/cli.js"
@@ -511,6 +511,7 @@
 			"dependencies": {
 				"@earendil-works/chord": "^1.0.2",
 				"@earendil-works/pi-ai": "^1.0.2",
+				"@earendil-works/pi-schema": "1.5.2",
 				"diff": "8.0.4",
 				"typebox": "1.3.27"
 			},

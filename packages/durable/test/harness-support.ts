@@ -7,7 +7,7 @@ import type {
 	ToolResultMessage,
 	UserMessage,
 } from "@earendil-works/pi-ai";
-import { createModels, Type } from "@earendil-works/pi-ai";
+import { createModels } from "@earendil-works/pi-ai";
 import {
 	type AnyTask,
 	createRegistry,
@@ -23,6 +23,7 @@ import {
 	section,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { context } from "./session-support.ts";
 
 export function tool(name: string, description = `${name} tool`): ToolRegistration {

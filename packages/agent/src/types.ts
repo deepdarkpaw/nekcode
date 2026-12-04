@@ -14,7 +14,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "@earendil-works/pi-ai";
-import type { Static, TSchema } from "typebox";
+import type { Static } from "@earendil-works/pi-schema";
 
 /**
  * Stream function used by the agent loop. `Models.streamSimple` satisfies
@@ -454,20 +454,23 @@ export interface AgentToolResult<T = JsonValue | undefined> {
  */
 export type AgentToolUpdateCallback<T = any> = (partialResult: AgentToolResult<T>) => void;
 
+/** Arguments inferred from pi-schema builders or common TypeBox kinds; any is preserved for erased tools. */
+export type AgentToolParams<T> = boolean extends (T extends never ? true : false) ? any : Static<T>;
+
 /** Tool definition used by the agent runtime. */
-export interface AgentTool<TParameters extends TSchema = TSchema, TDetails = any> extends Tool<TParameters> {
+export interface AgentTool<TParameters extends object = object, TDetails = any> extends Tool<TParameters> {
 	/** Human-readable label for UI display. */
 	label: string;
 	/** Optional compatibility shim to prepare raw tool-call arguments before schema validation.
 	 * Must return an object that matches `TParameters`.
 	 */
-	prepareArguments?: (args: unknown) => Static<TParameters>;
+	prepareArguments?: (args: unknown) => AgentToolParams<TParameters>;
 	/** JSON Schema of `structuredContent` in successful results. */
-	outputSchema?: TSchema;
+	outputSchema?: object;
 	/** Execute the tool. Throw on failure, or return a result with `isError: true`. */
 	execute: (
 		toolCallId: string,
-		params: Static<TParameters>,
+		params: AgentToolParams<TParameters>,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TDetails>,
 	) => Promise<AgentToolResult<TDetails>>;

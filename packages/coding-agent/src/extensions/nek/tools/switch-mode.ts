@@ -1,5 +1,5 @@
-import { StringEnum } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
+import { StringEnum } from "../../../core/extensions/pi-ai-extension-view.ts";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { modeLabel, switchModeResult } from "../prompts/plan-mode.ts";
 import { SWITCH_MODE } from "../prompts/tool-descriptions.ts";
