@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { stringify } from "yaml";
 import { frontmatterBody } from "../../../utils/frontmatter.ts";
+import { getYaml } from "../../../utils/yaml.lazy.ts";
 import type { PlanRecord, Todo } from "../types.ts";
 
 /** Suffix of plan files. */
@@ -56,7 +56,7 @@ export function planPath(cwd: string, dir: string, name: string, createId: () =>
 
 /** Plan file content: YAML frontmatter with name, overview, and todos, then the plan markdown. */
 export function formatPlanFile(record: PlanRecord, planMarkdown: string): string {
-	const frontmatter = stringify({ name: record.name, overview: record.overview, todos: record.todos });
+	const frontmatter = getYaml().stringify({ name: record.name, overview: record.overview, todos: record.todos });
 	return `---\n${frontmatter}---\n\n${planMarkdown.trimEnd()}\n`;
 }
 

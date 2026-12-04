@@ -48,7 +48,7 @@ nek 用 jiti 加载扩展，本地 TypeScript 不需要编译。`@earendil-works
 
 ## 添加工具 {#tools}
 
-工具需要名字、给模型看的描述、TypeBox 参数 schema 和 `execute()` 函数：
+工具需要名字、给模型看的描述、JSON Schema 参数声明和 `execute()` 函数。nek 加载的扩展仍可从 `@earendil-works/pi-ai` 导入 `Type`、`Static`、`TSchema` 和 TypeBox 版 `StringEnum`；`typebox`、`typebox/compile`、`typebox/value` 也仍由宿主提供。直接使用 pi-ai 的 SDK 程序不经过这个扩展视图，请从 `typebox` 或 `@earendil-works/pi-schema` 导入构建器。工具参数由 pi-schema 按 JSON Schema 校验；TypeBox 的自定义 JavaScript `Refine` 谓词不属于 JSON Schema，请在 `execute()` 中另行检查。
 
 ```typescript
 import { Type } from "@earendil-works/pi-ai";

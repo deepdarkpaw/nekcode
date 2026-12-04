@@ -82,7 +82,6 @@ import { RuntimeCredentials } from "./runtime-credentials.ts";
 type InstallProviders = (target: Pick<ModelRuntime, "registerProvider" | "registerNativeProvider">) => void;
 
 interface ModelRuntimeSnapshot {
-	all: readonly Model<Api>[];
 	available: readonly Model<Api>[];
 	configuredProviders: ReadonlySet<string>;
 	storedProviders: ReadonlySet<string>;
@@ -165,7 +164,6 @@ export class ModelRuntime implements Models {
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
 	private snapshot: ModelRuntimeSnapshot = {
-		all: [],
 		available: [],
 		configuredProviders: new Set(),
 		storedProviders: new Set(),
@@ -325,13 +323,13 @@ export class ModelRuntime implements Models {
 		this.updateModelSnapshot();
 	}
 
+	/** Preserve registration order without opening the catalogs of providers that cannot contribute. */
+	private configuredModels(ids: ReadonlySet<string>): Model<Api>[] {
+		return this.models.getProviders().flatMap(({ id }) => (ids.has(id) ? this.models.getModels(id) : []));
+	}
+
 	private updateModelSnapshot(): void {
-		const all = [...this.models.getModels()];
-		this.snapshot = {
-			...this.snapshot,
-			all,
-			available: all.filter((model) => this.snapshot.configuredProviders.has(model.provider)),
-		};
+		this.snapshot = { ...this.snapshot, available: this.configuredModels(this.snapshot.configuredProviders) };
 	}
 
 	private async runAvailabilityRefresh(seq: number, errorSeq: number, signal: AbortSignal): Promise<void> {
@@ -356,7 +354,6 @@ export class ModelRuntime implements Models {
 				.map(([providerId]) => providerId),
 		);
 		this.snapshot = {
-			all: [...this.models.getModels()],
 			available: [...available],
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
@@ -406,7 +403,6 @@ export class ModelRuntime implements Models {
 			}
 			if (credential) storedProviders.add(providerId);
 			else storedProviders.delete(providerId);
-			const all = [...this.models.getModels()];
 			const availableById = new Map(
 				[...this.snapshot.available.filter((model) => model.provider !== providerId), ...available].map((model) => [
 					`${model.provider}\0${model.id}`,
@@ -414,8 +410,9 @@ export class ModelRuntime implements Models {
 				]),
 			);
 			this.snapshot = {
-				all,
-				available: all.flatMap((model) => availableById.get(`${model.provider}\0${model.id}`) ?? []),
+				available: this.configuredModels(configuredProviders).flatMap(
+					(model) => availableById.get(`${model.provider}\0${model.id}`) ?? [],
+				),
 				configuredProviders,
 				storedProviders,
 				auth: authByProvider,
@@ -920,7 +917,7 @@ export class ModelRuntime implements Models {
 			...this.snapshot,
 			auth,
 			configuredProviders,
-			available: this.snapshot.all.filter((model) => configuredProviders.has(model.provider)),
+			available: this.configuredModels(configuredProviders),
 		};
 	}
 

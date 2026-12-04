@@ -1,4 +1,4 @@
-import { type SystemMessage, type Tool, Type } from "@earendil-works/pi-ai";
+import type { SystemMessage, Tool } from "@earendil-works/pi-ai";
 import { getCurrentTools, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import {
 	type Conversation,
@@ -12,6 +12,7 @@ import {
 	type ToolRegistration,
 	wrapSection,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { resolveAgent, resolveSettings } from "../src/harness/agent.ts";
 import { planSystemEntries, renderSections, replaySections } from "../src/harness/prompt.ts";

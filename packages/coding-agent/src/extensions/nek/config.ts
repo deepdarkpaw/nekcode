@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
 import { CONFIG_DIR_NAME } from "../../config.ts";
 import { stripBom } from "../../utils/text.ts";
+import { getYaml } from "../../utils/yaml.lazy.ts";
 
 /** All configurable values of the nek extension. Every collection limit lives here. */
 export interface NekConfig {
@@ -68,7 +68,7 @@ function readConfigFile(path: string): Record<string, unknown> | undefined {
 	if (!existsSync(path)) return undefined;
 	let parsed: unknown;
 	try {
-		parsed = parse(stripBom(readFileSync(path, "utf-8")));
+		parsed = getYaml().parse(stripBom(readFileSync(path, "utf-8")));
 	} catch (error) {
 		throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 	}

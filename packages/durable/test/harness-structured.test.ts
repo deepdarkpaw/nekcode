@@ -8,7 +8,6 @@ import {
 	fauxToolCall,
 	type Models,
 	type ToolResultMessage,
-	Type,
 } from "@earendil-works/pi-ai";
 import {
 	type AgentEvent,
@@ -35,6 +34,7 @@ import {
 	type Tx,
 	watchEvents,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { allEntries, chatSetup, openChat, waitFor } from "./chat-support.ts";

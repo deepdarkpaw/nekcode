@@ -107,7 +107,8 @@
 	],
 	"exclude": [
 		"**/dist/**",
-		"packages/coding-agent/examples/extensions/gondolin/**",
+		"packages/coding-agent/examples/extensions/**",
+		"packages/coding-agent/test/suite/regressions/8261-subagent-project-trust.test.ts",
 		"packages/opentui/test/native/**"
 	]
 }

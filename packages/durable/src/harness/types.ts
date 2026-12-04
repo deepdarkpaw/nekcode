@@ -5,15 +5,14 @@ import type {
 	Message,
 	Models,
 	ModelThinkingLevel,
-	Static,
 	Tool,
 	ToolCall,
 	ToolResultMessage,
 	Transport,
-	TSchema,
 	Usage,
 	UserMessage,
 } from "@earendil-works/pi-ai";
+import type { Static } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, ShellOutputSkip, ShellOutputWindow } from "../env/index.ts";
 import type {
 	ConversationId,
@@ -229,12 +228,15 @@ export interface ToolExecutionApi<TDetails extends JsonValue = JsonValue> extend
 	conversation(id: ConversationId, context: Context): Promise<ConversationHandle | undefined>;
 }
 
+/** Typed arguments of a pi-schema or TypeBox tool, retaining any for erased tool registrations. */
+export type ToolArgs<T> = boolean extends (T extends never ? true : false) ? any : Static<T>;
+
 /**
  * Executable tool registered in a registry. Only pi-ai `Tool` fields enter the transcript. `args` are typed by
  * `parameters`, which the Harness validates them against before `execute()`; `defineTool()` infers both generics.
  */
 export type ToolRegistration<
-	TParameters extends TSchema = TSchema,
+	TParameters extends object = object,
 	TDetails extends JsonValue = JsonValue,
 > = Tool<TParameters> & {
 	/** Whether an interrupted execution may rerun on recovery. Default `unsafe`. */
@@ -246,14 +248,14 @@ export type ToolRegistration<
 	 * pure and must not mutate `args`: it runs again when a call is retried before its intent is recorded. Its result is
 	 * still validated against `parameters`.
 	 */
-	prepareArguments?(args: unknown): Static<TParameters>;
+	prepareArguments?(args: unknown): ToolArgs<TParameters>;
 	readonly outputLimits?: {
 		readonly maxBytes?: number;
 		readonly maxLines?: number;
 		readonly retain?: "head" | "tail";
 	};
 	execute(
-		args: Static<TParameters>,
+		args: ToolArgs<TParameters>,
 		api: ToolExecutionApi<TDetails>,
 		context: Context,
 	): Promise<ToolExecutionResult<TDetails>>;

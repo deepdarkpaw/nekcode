@@ -2,7 +2,8 @@ import type { Stats } from "node:fs";
 import { constants } from "node:fs";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type Static, Type } from "typebox";
+import { openObject, stringLiteral } from "@earendil-works/pi-ai/utils/schema-builders";
+import { bool, opt, type Static, str, union } from "@earendil-works/pi-schema";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { atomicWriteFileAsync } from "./atomic-write.ts";
 import { type EditDiff, generateEditDiff } from "./edit-diff.ts";
@@ -15,12 +16,12 @@ import { createReadStateStore, type ReadStateStore } from "./read-state.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
-const editSchema = Type.Object({
-	file_path: Type.String({ description: "The absolute path to the file to modify" }),
-	old_string: Type.String({ description: "The text to replace" }),
-	new_string: Type.String({ description: "The text to replace it with (must be different from old_string)" }),
-	replace_all: Type.Optional(
-		Type.Union([Type.Boolean(), Type.Literal("true"), Type.Literal("false")], {
+const editSchema = openObject({
+	file_path: str({ description: "The absolute path to the file to modify" }),
+	old_string: str({ description: "The text to replace" }),
+	new_string: str({ description: "The text to replace it with (must be different from old_string)" }),
+	replace_all: opt(
+		union([bool(), stringLiteral("true"), stringLiteral("false")], {
 			description: "Replace all occurrences of old_string (default false)",
 		}),
 	),

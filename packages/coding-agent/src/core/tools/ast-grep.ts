@@ -1,10 +1,11 @@
 import { stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { StringEnum } from "@earendil-works/pi-ai/utils/string-enum";
+import { arr, num, opt, type Static, str } from "@earendil-works/pi-schema";
 import { spawn } from "child_process";
 import path from "path";
-import { type Static, Type } from "typebox";
 import { getBinDir } from "../../config.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -21,25 +22,23 @@ import {
 	truncateLine,
 } from "./truncate.ts";
 
-const astGrepSchema = Type.Object({
-	pattern: Type.String({
+const astGrepSchema = openObject({
+	pattern: str({
 		description: "AST pattern, e.g. 'console.log($$$ARGS)'. $X matches one node, $$$X matches zero or more.",
 	}),
-	lang: Type.Optional(
-		Type.String({
+	lang: opt(
+		str({
 			description: "Pattern language (ts, tsx, js, py, go, rust, ...). Inferred from file extensions when omitted.",
 		}),
 	),
-	path: Type.Optional(Type.String({ description: "File or directory to search (default: cwd)" })),
-	globs: Type.Optional(
-		Type.Array(Type.String(), { description: "Include/exclude globs, e.g. ['src/**', '!**/*.test.ts']" }),
-	),
-	strictness: Type.Optional(
+	path: opt(str({ description: "File or directory to search (default: cwd)" })),
+	globs: opt(arr(str(), { description: "Include/exclude globs, e.g. ['src/**', '!**/*.test.ts']" })),
+	strictness: opt(
 		StringEnum(["cst", "smart", "ast", "relaxed", "signature"] as const, {
 			description: "Pattern matching strictness (default: smart)",
 		}),
 	),
-	limit: Type.Optional(Type.Number({ description: "Maximum matches (default: 100)" })),
+	limit: opt(num({ description: "Maximum matches (default: 100)" })),
 });
 
 /**

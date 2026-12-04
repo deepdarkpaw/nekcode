@@ -14,7 +14,6 @@ import {
 	fauxText,
 	fauxToolCall,
 	type Message,
-	Type,
 } from "@earendil-works/pi-ai";
 import {
 	defineTool,
@@ -26,6 +25,7 @@ import {
 	type TaskId,
 	ToolTask,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { LiveDoc } from "../src/harness/live.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";

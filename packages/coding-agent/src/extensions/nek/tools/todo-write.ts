@@ -1,5 +1,6 @@
-import { StringEnum } from "@earendil-works/pi-ai";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { StringEnum } from "@earendil-works/pi-ai/utils/string-enum";
+import { arr, bool, type Static, str } from "@earendil-works/pi-schema";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { TODO_WRITE } from "../prompts/tool-descriptions.ts";
 import { TODO_WRITE_TOOL_NAME } from "../state/session-state.ts";
@@ -7,15 +8,15 @@ import { mergeTodos, summarizeTodos, TODO_STATUSES } from "../state/todos.ts";
 import type { Todo, TodoListData } from "../types.ts";
 import { todoWriteRenderers } from "../ui/renderers.ts";
 
-const todoWriteSchema = Type.Object({
-	merge: Type.Boolean({
+const todoWriteSchema = openObject({
+	merge: bool({
 		description:
 			"Whether to merge the todos with the existing todos. If true, the todos will be merged into the existing todos based on the id field. You can leave unchanged properties undefined. If false, the new todos will replace the existing todos.",
 	}),
-	todos: Type.Array(
-		Type.Object({
-			id: Type.String({ description: "Unique identifier for the TODO item" }),
-			content: Type.String({ description: "The description/content of the TODO item" }),
+	todos: arr(
+		openObject({
+			id: str({ description: "Unique identifier for the TODO item" }),
+			content: str({ description: "The description/content of the TODO item" }),
 			status: StringEnum(TODO_STATUSES, { description: "The current status of the TODO item" }),
 		}),
 		{ minItems: 2, description: "Array of TODO items to update or create" },

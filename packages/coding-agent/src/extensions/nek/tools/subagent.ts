@@ -1,5 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { bool, opt, type Static, str } from "@earendil-works/pi-schema";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import type {
 	AgentToolUpdateCallback,
@@ -24,39 +25,39 @@ export const DEFAULT_AGENT_TYPE = "explorer";
  * Cursor subagent schema (reference/cursor/cursor-tools-2026.json line 679) without the cloud and attachment fields.
  * Static, so the tool declaration never changes within a session; the type list lives in the `subagents` section.
  */
-const subagentSchema = Type.Object({
-	description: Type.String({
+const subagentSchema = openObject({
+	description: str({
 		description:
 			"Short, specific title shown to the user as the subagent's name. When resuming, keep the title unless the subagent now works on a different task.",
 	}),
-	prompt: Type.String({
+	prompt: str({
 		description: "Self-contained task: goal, relevant context, whether files may be edited, and what to return.",
 	}),
-	subagent_type: Type.Optional(
-		Type.String({
+	subagent_type: opt(
+		str({
 			description: `One of the types listed in the <subagents> section. Default: ${DEFAULT_AGENT_TYPE}. Ignored with resume, which keeps the original type.`,
 		}),
 	),
-	model: Type.Optional(
-		Type.String({
+	model: opt(
+		str({
 			description:
 				"A type's preset model takes precedence; conflicting arguments are ignored with a warning. Other types accept provider/model, or 'inherit' (the default). Unavailable models warn and use the parent model. Set model only when the user explicitly asks for one. Ignored with resume.",
 		}),
 	),
-	run_in_background: Type.Optional(
-		Type.Boolean({
+	run_in_background: opt(
+		bool({
 			description:
 				"Return immediately and get a notification when the subagent completes. If false, this call blocks until it completes.",
 		}),
 	),
-	resume: Type.Optional(
-		Type.String({
+	resume: opt(
+		str({
 			description:
 				"Subagent id to continue with its context preserved; the prompt is sent as a follow-up. Fails for a running subagent unless interrupt is true.",
 		}),
 	),
-	interrupt: Type.Optional(
-		Type.Boolean({
+	interrupt: opt(
+		bool({
 			description:
 				"With resume on a running subagent: interrupt its current run and send this prompt now. Only when the user asks to redirect it.",
 		}),

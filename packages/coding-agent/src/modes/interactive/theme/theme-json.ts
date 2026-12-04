@@ -1,27 +1,26 @@
 /**
  * Theme JSON validation, kept out of `theme.ts` on purpose.
  *
- * Validating user-authored theme files needs typebox, which costs ~17 MB of module graph to import.
- * Palette lookup does not, so a presentation that only uses built-in themes should never pay for it.
+ * Only user-authored themes need a compiled validator; built-in palette lookup does not.
  * `interactive-mode.ts` installs this validator; anything that does not simply skips validation, as
  * built-in themes already do.
  */
 
-import { type Static, Type } from "typebox";
-import { Compile } from "typebox/compile";
+import { openObject, stringLiteral, stringRecord } from "@earendil-works/pi-ai/utils/schema-builders";
+import { compile, int, opt, type Static, str, union } from "@earendil-works/pi-schema";
 
-const ColorValueSchema = Type.Union([
-	Type.String(), // hex, OKLCH, var ref "primary", or empty ""
-	Type.Integer({ minimum: 0, maximum: 255 }), // 256-color index
+const ColorValueSchema = union([
+	str(), // hex, OKLCH, var ref "primary", or empty ""
+	int({ minimum: 0, maximum: 255 }), // 256-color index
 ]);
 
-const ThemeJsonSchema = Type.Object({
-	$schema: Type.Optional(Type.String()),
-	name: Type.String(),
+const ThemeJsonSchema = openObject({
+	$schema: opt(str()),
+	name: str(),
 	// Background the theme is designed for. Detected from the theme colors when omitted.
-	appearance: Type.Optional(Type.Union([Type.Literal("dark"), Type.Literal("light")])),
-	vars: Type.Optional(Type.Record(Type.String(), ColorValueSchema)),
-	colors: Type.Object({
+	appearance: opt(union([stringLiteral("dark"), stringLiteral("light")])),
+	vars: opt(stringRecord(ColorValueSchema)),
+	colors: openObject({
 		// Core UI (11 colors)
 		accent: ColorValueSchema,
 		border: ColorValueSchema,
@@ -35,12 +34,12 @@ const ThemeJsonSchema = Type.Object({
 		text: ColorValueSchema,
 		thinkingText: ColorValueSchema,
 		// Scrollbar (2 optional colors)
-		scrollbarTrack: Type.Optional(ColorValueSchema),
-		scrollbarThumb: Type.Optional(ColorValueSchema),
+		scrollbarTrack: opt(ColorValueSchema),
+		scrollbarThumb: opt(ColorValueSchema),
 		// Backgrounds & Content Text (11 required, 2 optional)
 		selectedBg: ColorValueSchema,
-		searchMatchBg: Type.Optional(ColorValueSchema),
-		searchMatchText: Type.Optional(ColorValueSchema),
+		searchMatchBg: opt(ColorValueSchema),
+		searchMatchText: opt(ColorValueSchema),
 		userMessageBg: ColorValueSchema,
 		userMessageText: ColorValueSchema,
 		customMessageBg: ColorValueSchema,
@@ -83,41 +82,38 @@ const ThemeJsonSchema = Type.Object({
 		thinkingMedium: ColorValueSchema,
 		thinkingHigh: ColorValueSchema,
 		thinkingXhigh: ColorValueSchema,
-		thinkingMax: Type.Optional(ColorValueSchema),
+		thinkingMax: opt(ColorValueSchema),
 		// Bash Mode (1 color)
 		bashMode: ColorValueSchema,
 	}),
-	export: Type.Optional(
-		Type.Object({
-			pageBg: Type.Optional(ColorValueSchema),
-			cardBg: Type.Optional(ColorValueSchema),
-			infoBg: Type.Optional(ColorValueSchema),
+	export: opt(
+		openObject({
+			pageBg: opt(ColorValueSchema),
+			cardBg: opt(ColorValueSchema),
+			infoBg: opt(ColorValueSchema),
 		}),
 	),
 });
 
-const compiledThemeSchema = Compile(ThemeJsonSchema);
+const compiledThemeSchema = compile(ThemeJsonSchema);
 
 export type ThemeColorValue = Static<typeof ColorValueSchema>;
 export type ValidatedThemeJson = Static<typeof ThemeJsonSchema>;
 
 /** Validate one theme document, throwing a message that names the offending tokens. */
 export function validateThemeJson(label: string, json: unknown): ValidatedThemeJson {
-	if (!compiledThemeSchema.Check(json)) {
-		const errors = Array.from(compiledThemeSchema.Errors(json));
+	if (!compiledThemeSchema.check(json)) {
+		const errors = Array.from(compiledThemeSchema.errors(json));
 		const missingColors = new Set<string>();
 		const otherErrors: string[] = [];
 
 		for (const error of errors) {
-			if (error.keyword === "required" && error.instancePath === "/colors") {
-				const requiredProperties = (error.params as { requiredProperties?: string[] }).requiredProperties;
-				for (const requiredProperty of requiredProperties ?? []) {
-					missingColors.add(requiredProperty);
-				}
+			if (error.keyword === "required" && error.path.startsWith("/colors/")) {
+				missingColors.add(error.path.slice("/colors/".length));
 				continue;
 			}
 
-			const path = error.instancePath || "/";
+			const path = error.path || "/";
 			otherErrors.push(`  - ${path}: ${error.message}`);
 		}
 
