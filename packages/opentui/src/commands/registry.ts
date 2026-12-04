@@ -15,6 +15,11 @@
 
 import type { AppKeybinding } from "@earendil-works/pi-coding-agent/core/keybindings";
 import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
+import {
+	loginArgumentCompletions,
+	loginCommand,
+	logoutCommand,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/auth-commands";
 import { cloneCommand, createForkCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
 import {
 	arminsayshiCommand,
@@ -48,8 +53,6 @@ import type { AutocompleteItem, KeybindingsManager, SlashCommand } from "@earend
 import type { ModeContext } from "../mode/mode-context.ts";
 import { existingPathCompletion, fromShared, modelArgumentCompletions, thinkingArgumentCompletions } from "./common.ts";
 import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
-import { loginCommand } from "./login.ts";
-import { logoutCommand } from "./logout.ts";
 import { reloadCommand } from "./reload.ts";
 
 /** A parsed command line. */
@@ -104,8 +107,8 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	fromShared(forkCommand),
 	fromShared(cloneCommand),
 	fromShared(trustCommand),
-	loginCommand,
-	logoutCommand,
+	fromShared(loginCommand, { getArgumentCompletions: (ctx, prefix) => loginArgumentCompletions(ctx, prefix) }),
+	fromShared(logoutCommand),
 	fromShared(newCommand),
 	fromShared(compactCommand),
 	fromShared(resumeCommand),

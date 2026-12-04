@@ -8,6 +8,7 @@
  * step of the dual-frontend plan.
  */
 
+import { loginCommand, logoutCommand } from "../../shared/commands/auth-commands.ts";
 import { cloneCommand, createForkCommand } from "../../shared/commands/branch-commands.ts";
 import type { CommandContext, SharedCommand } from "../../shared/commands/context.ts";
 import {
@@ -40,8 +41,6 @@ export interface InteractiveCommandHost {
 	clearEditor(): void;
 	/** Context for the commands shared with OpenTUI. */
 	commandContext(): CommandContext;
-	handleLoginCommand(providerRef: string | undefined): Promise<void>;
-	showLogoutSelector(): void;
 	handleReloadCommand(): Promise<void>;
 }
 
@@ -91,8 +90,8 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	fromShared(cloneCommand),
 	fromShared(treeCommand),
 	fromShared(trustCommand),
-	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },
-	{ name: "logout", acceptsArgs: false, clearEditor: "after", run: (host) => host.showLogoutSelector() },
+	fromShared(loginCommand),
+	fromShared(logoutCommand),
 	fromShared(newCommand),
 	fromShared(compactCommand),
 	{ name: "reload", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleReloadCommand() },

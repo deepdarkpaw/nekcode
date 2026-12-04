@@ -1546,6 +1546,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			getHideThinkingBlock: () => this.getHideThinkingBlock(),
 			getTuiMode: () => this.getTuiMode(),
 			switchTuiMode: (mode) => this.switchTuiMode(mode),
+			openDialog: (component, onCancel) => this.openCommandDialog(component, onCancel),
 			applySettingsChange: (effect) => {
 				if (effect === "hideThinkingBlock") this.setHideThinkingBlock(this.settingsManager.getHideThinkingBlock());
 				// Every other setting is read back by applySettings / the autocomplete and chrome refresh.
@@ -2286,8 +2287,43 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		});
 	}
 
+	/** Command dialogs (login) that are open, with what cancels them on a UI reset. */
+	private readonly openCommandDialogs = new Set<() => void>();
+
+	/**
+	 * `CommandContext.openDialog`: an overlay holding `component` (focused) until closed. Overlays stack, so
+	 * closing the top one returns focus to the one below.
+	 */
+	private openCommandDialog(component: Component, onCancel?: () => void): { close(): void } {
+		let closeOverlay = () => {};
+		let open = true;
+		void this.showComponent<void>(
+			(done) => {
+				closeOverlay = () => done(undefined);
+				// The caller owns the component: closing the overlay does not dispose it.
+				return { component, focus: component, dispose: () => {} };
+			},
+			{ layout: { width: "90%", maxHeight: "90%" } },
+		);
+		const cancel = () => {
+			onCancel?.();
+			handle.close();
+		};
+		const handle = {
+			close: () => {
+				if (!open) return;
+				open = false;
+				this.openCommandDialogs.delete(cancel);
+				closeOverlay();
+			},
+		};
+		this.openCommandDialogs.add(cancel);
+		return handle;
+	}
+
 	/** Undo extension UI before the session is replaced or reloaded. */
 	private resetExtensionUI(): void {
+		for (const cancel of [...this.openCommandDialogs]) cancel();
 		this.ui?.piOverlays.closeAll();
 		this.clearExtensionTerminalInputListeners();
 		this.setExtensionFooter(undefined);

@@ -10,14 +10,30 @@ import {
 function host(calls: string[]): InteractiveCommandHost {
 	return new Proxy({} as InteractiveCommandHost, {
 		get: (_target, key: string) =>
-			key === "handleLoginCommand"
-				? async (arg: unknown) => {
-						calls.push(`${key}:${String(arg)}`);
+			key === "handleReloadCommand"
+				? async () => {
+						calls.push(key);
 					}
-				: (arg?: unknown) => {
-						calls.push(arg === undefined ? key : `${key}:${String(arg)}`);
+				: () => {
+						calls.push(key);
 					},
 	});
+}
+
+/** A command that records when it runs, finishing asynchronously or not. */
+function recording(calls: string[], clearEditor: "before" | "after", async: boolean) {
+	return {
+		command: {
+			name: "recording",
+			acceptsArgs: false,
+			clearEditor,
+			run: () => {
+				calls.push(`run:${clearEditor}`);
+				return async ? Promise.resolve() : undefined;
+			},
+		},
+		invocation: { args: undefined, text: "/recording" },
+	};
 }
 
 describe("built-in TUI command table", () => {
@@ -37,15 +53,15 @@ describe("built-in TUI command table", () => {
 
 	test("clears the editor before or after the handler like the former inline dispatch", async () => {
 		const calls: string[] = [];
-		await runInteractiveCommand(host(calls), matchInteractiveCommand("/login openai")!);
-		await runInteractiveCommand(host(calls), matchInteractiveCommand("/logout")!);
-		expect(calls).toEqual(["clearEditor", "handleLoginCommand:openai", "showLogoutSelector", "clearEditor"]);
+		await runInteractiveCommand(host(calls), matchInteractiveCommand("/reload")!);
+		await runInteractiveCommand(host(calls), recording(calls, "after", true));
+		expect(calls).toEqual(["clearEditor", "handleReloadCommand", "run:after", "clearEditor"]);
 	});
 
 	test("synchronous handlers clear the editor synchronously", () => {
 		const calls: string[] = [];
-		void runInteractiveCommand(host(calls), matchInteractiveCommand("/logout")!);
-		expect(calls).toEqual(["showLogoutSelector", "clearEditor"]);
+		void runInteractiveCommand(host(calls), recording(calls, "after", false));
+		expect(calls).toEqual(["run:after", "clearEditor"]);
 	});
 
 	test("a failing asynchronous handler leaves the editor text alone", async () => {
