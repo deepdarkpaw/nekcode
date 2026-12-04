@@ -1,6 +1,6 @@
 /**
  * Text with a collapsed and an expanded form, toggled by `app.tools.expand` (startup header,
- * resource listing). Same behavior as the interactive mode's `ExpandableText`.
+ * resource listing). Shared by the built-in TUI and OpenTUI.
  */
 
 import { Text } from "@earendil-works/pi-tui";

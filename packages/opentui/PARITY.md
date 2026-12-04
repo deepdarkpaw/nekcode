@@ -73,7 +73,7 @@ Source abbreviations (coding-agent paths are relative to `packages/coding-agent/
 | [x] | Startup header (logo, compact/expanded key hints from keybindings, onboarding) | `im:943-1001` | native | `T:lays out header, editor, and footer with the editor focused` (keys from `keyHint`/`keyText`) |
 | [x] | Loaded resources listing (context files, skills, prompts, extensions, themes, diagnostics) | `im:1618` | native | `T:loaded resources list context files`, `T:preserves listing and diagnostics with expanded=*` (byte-identical to the pi-tui listing); H:checklist (`[Context]` lists both AGENTS.md files) |
 | [x] | Extension errors in transcript (`showExtensionError`) | `im:2855` | native | `T:extension errors show in the transcript` |
-| [ ] | Retry indicator with countdown (`auto_retry_start/end`) | `c/status-indicator.ts:50`, `im:3517` | native | open: `T:keeps retry failure wording and cleanup order` covers the failed retry; the countdown is not tested |
+| [x] | Retry indicator with countdown (`auto_retry_start/end`) | `c/status-indicator.ts:50`, `im:3517` | native | `T:keeps retry failure wording and cleanup order` (failed retry), `T:retry countdown ticks every second and a second auto_retry_start replaces the indicator` (both frontends, fake timers) |
 | [x] | Compaction indicator and abort (`compaction_start/end`) | `im:3452-3516`, `modes/shared/escape-stack.ts` | native | `T:/compact runs session compaction and reports its result` (indicator cleared, editor refocused), `T:cancels and flushes once: *` (manual/threshold/overflow wording, one queue flush), `T:Escape aborts a running compaction and returns to the main handler after compaction_end`, `T:Escape cancels the second consecutive retry and returns to the main handler afterwards` (both frontends use the shared `EscapeHandlerStack`) |
 | [ ] | Summarization retry events | `im:3545-3573` | native | open: ported; no test yet |
 | [ ] | Highlight grammar lazy load re-render | `im:1041` | native | open: M: code block highlights after start |
@@ -225,7 +225,7 @@ Source abbreviations (coding-agent paths are relative to `packages/coding-agent/
 | [ ] | Missing session cwd prompt | `main.ts:547` | commands | open: needs a stored session whose cwd was deleted; not run |
 | [ ] | Deprecation warnings acknowledgement | `main.ts:908` | commands | open: needs a legacy extension layout; not run |
 | [x] | Startup notices: changelog, diagnostics, migrated providers, models.json error, model fallback, crash notice | `im:783`, `im:1094-1121` | commands | `T:startup diagnostics show once the mode is ready` |
-| [ ] | Model catalog refresh and provider count | `im:1068-1075`, `im:4959` | commands | open: refresh verified in H:checklist (`Model catalogs refreshed.`); the count is shared (`countAvailableProviders`, covered by `session-event-logic.test.ts`), the OpenTUI footer value is not asserted |
+| [x] | Model catalog refresh and provider count | `modes/shared/model-catalog-startup.ts`, `im:4959` | commands | both frontends run `startStartupModelCatalogRefresh` (same warning text; `model-catalog-startup.test.ts` in coding-agent); `T:footer provider count after the startup refresh: available snapshot, then scoped models`; refresh verified in H:checklist (`Model catalogs refreshed.`) |
 | [ ] | Implicit project trust save after reload | `im:4998` | commands | open: needs `autoTrustOnReloadCwd` from a trust prompt; not tested |
 
 ## 8. Removal and docs (phase 7)

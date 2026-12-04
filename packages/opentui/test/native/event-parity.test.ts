@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, jest, test } from "bun:test";
+import { stripVTControlCharacters } from "node:util";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/agent-session";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
@@ -6,6 +7,7 @@ import type { StatusIndicator } from "@earendil-works/pi-coding-agent/modes/inte
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import { initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { EscapeHandlerStack } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
+import type { Component } from "@earendil-works/pi-tui";
 import { OpenTuiMode } from "../../src/mode/opentui-mode.ts";
 
 beforeAll(() => initTheme("dark", false));
@@ -177,6 +179,85 @@ describe("native business-event adapter parity", () => {
 	test("keeps retry failure wording and cleanup order", async () => {
 		const result = await drive([{ type: "auto_retry_end", success: false, attempt: 2, finalError: "failed" }]);
 		expect(result.trace).toContainEqual(["error", "Retry failed after 2 attempts: failed"]);
+	});
+	test("retry countdown ticks every second and a second auto_retry_start replaces the indicator", async () => {
+		jest.useFakeTimers();
+		try {
+			const traces = [];
+			for (const prototype of [InteractiveMode.prototype, OpenTuiMode.prototype]) {
+				const { mode } = adapter(prototype);
+				// Use the real show/setStatusIndicator so replacement disposes the previous countdown.
+				delete mode.showStatusIndicator;
+				delete mode.setStatusIndicator;
+				let shown: Component | undefined;
+				Object.assign(mode, {
+					statusContainer: {
+						clear: () => {
+							shown = undefined;
+						},
+						addChild: (child: Component) => {
+							shown = child;
+						},
+					},
+					setEditorWorkingStatusIndicator: () => false,
+				});
+				const handle = (event: AgentSessionEvent) => Reflect.get(prototype, "handleEvent").call(mode, event);
+				const text = () =>
+					stripVTControlCharacters((shown?.render(120) ?? []).join("\n")).match(
+						/Retrying \(\d\/\d\) in \d+s/,
+					)?.[0];
+				const trace: unknown[] = [];
+				await handle({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 3000, errorMessage: "x" });
+				const first = shown;
+				trace.push(text());
+				jest.advanceTimersByTime(1000);
+				trace.push(text());
+				jest.advanceTimersByTime(1000);
+				trace.push(text());
+				await handle({ type: "auto_retry_start", attempt: 2, maxAttempts: 3, delayMs: 2000, errorMessage: "x" });
+				trace.push(shown === first, text());
+				jest.advanceTimersByTime(1000);
+				trace.push(text(), stripVTControlCharacters(first?.render(120).join("\n") ?? "").includes("in 1s"));
+				(shown as StatusIndicator | undefined)?.dispose();
+				traces.push(trace);
+			}
+			expect(traces[1]).toEqual(traces[0]);
+			expect(traces[0]).toEqual([
+				"Retrying (1/3) in 3s",
+				"Retrying (1/3) in 2s",
+				"Retrying (1/3) in 1s",
+				false,
+				"Retrying (2/3) in 2s",
+				"Retrying (2/3) in 1s",
+				// The replaced indicator's countdown stopped at 1s instead of ticking on.
+				true,
+			]);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+	test("footer provider count after the startup refresh: available snapshot, then scoped models", () => {
+		const counts = (scopedModels: Array<{ model: { provider: string } }>) =>
+			[InteractiveMode.prototype, OpenTuiMode.prototype].map((prototype) => {
+				let count: number | undefined;
+				const mode = {
+					footerDataProvider: {
+						setAvailableProviderCount: (value: number) => {
+							count = value;
+						},
+					},
+					session: {
+						scopedModels,
+						modelRuntime: {
+							getAvailableSnapshot: () => [{ provider: "a" }, { provider: "b" }, { provider: "a" }],
+						},
+					},
+				};
+				Reflect.get(prototype, "updateAvailableProviderCount").call(mode);
+				return count;
+			});
+		expect(counts([])).toEqual([2, 2]);
+		expect(counts([{ model: { provider: "c" } }])).toEqual([1, 1]);
 	});
 	const escapes = (trace: unknown[]) => trace.filter((item) => Array.isArray(item) && item[0] === "escape");
 	test("Escape cancels the second consecutive retry and returns to the main handler afterwards", async () => {

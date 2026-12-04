@@ -10,9 +10,9 @@ import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/re
 import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
 import * as ResourceDisplay from "@earendil-works/pi-coding-agent/modes/interactive/resource-display";
 import { type ThemeColor, theme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { ExpandableText } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
 import { getCwdRelativePath } from "@earendil-works/pi-coding-agent/utils/paths";
 import { type Container, Spacer, Text } from "@earendil-works/pi-tui";
-import { ExpandableText } from "./expandable-text.ts";
 
 type ResourceItem = ResourceDisplay.ResourceItem;
 type ScopeGroup = ResourceDisplay.ScopeGroup;

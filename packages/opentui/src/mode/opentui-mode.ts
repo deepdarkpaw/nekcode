@@ -144,6 +144,7 @@ import {
 	EscapeHandlerStack,
 	type ReleaseEscapeHandler,
 } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
+import { ExpandableText, isExpandable } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import { extensionForImageMimeType, readClipboardImage } from "@earendil-works/pi-coding-agent/utils/clipboard-image";
 import { parseGitUrl } from "@earendil-works/pi-coding-agent/utils/git";
@@ -188,7 +189,6 @@ import { createUiTheme, type UiTheme } from "../theme/ui-theme.ts";
 import { DialogFrame } from "../ui/dialog-frame.ts";
 import { openDialog, showConfirmDialog, showEditorDialog, showInputDialog, showSelectDialog } from "../ui/dialogs.ts";
 import { OverlayStack } from "../ui/overlay-stack.ts";
-import { ExpandableText, isExpandable } from "./expandable-text.ts";
 import { renderLoadedResources } from "./loaded-resources.ts";
 import {
 	type ComponentFactory,
@@ -1697,7 +1697,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
 		if (!this.ui || this.stopped) return;
-		this.footer.invalidate();
 		const chat = this.transcript.chat;
 		switch (event.type) {
 			case "agent_start":
@@ -2076,7 +2075,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
 			: new Map<AssistantMessage, CacheMiss>();
 		if (options.updateFooter) {
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 		}
 		const chat = this.transcript.chat;
@@ -2504,7 +2502,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	refreshChrome(): void {
 		this.footer.setSession(this.session);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
-		this.footer.invalidate();
 		this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
@@ -3027,7 +3024,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.footerDataProvider.clearExtensionStatuses();
 		this.isPlanMode = false;
 		this.updateEditorBorderColor();
-		this.footer.invalidate();
 		this.autocompleteProviderWrappers = [];
 		this.setCustomEditorComponent(undefined);
 		this.setupAutocompleteProvider();

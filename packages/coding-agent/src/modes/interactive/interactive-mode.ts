@@ -103,6 +103,8 @@ import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
+import { ExpandableText, isExpandable } from "../shared/expandable-text.ts";
+import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
@@ -194,11 +196,6 @@ import { createInteractiveTui, createInteractiveTuiReference } from "./tui-rende
 
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
-/** Interface for components that can be expanded/collapsed */
-interface Expandable {
-	setExpanded(expanded: boolean): void;
-}
-
 interface WorkingStatusEditor extends EditorComponent {
 	readonly embedWorkingStatus: boolean;
 	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void;
@@ -211,31 +208,6 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 		"setWorkingStatusIndicator" in editor &&
 		typeof editor.setWorkingStatusIndicator === "function"
 	);
-}
-
-function isExpandable(obj: unknown): obj is Expandable {
-	return typeof obj === "object" && obj !== null && "setExpanded" in obj && typeof obj.setExpanded === "function";
-}
-
-class ExpandableText extends Text implements Expandable {
-	private readonly getCollapsedText: () => string;
-	private readonly getExpandedText: () => string;
-
-	constructor(
-		getCollapsedText: () => string,
-		getExpandedText: () => string,
-		expanded = false,
-		paddingX = 0,
-		paddingY = 0,
-	) {
-		super(expanded ? getExpandedText() : getCollapsedText(), paddingX, paddingY);
-		this.getCollapsedText = getCollapsedText;
-		this.getExpandedText = getExpandedText;
-	}
-
-	setExpanded(expanded: boolean): void {
-		this.setText(expanded ? this.getExpandedText() : this.getCollapsedText());
-	}
 }
 
 type CompactionQueuedMessage = PendingInput.CompactionQueuedMessage;
@@ -1055,14 +1027,10 @@ export class InteractiveMode {
 	async run(): Promise<void> {
 		await this.init();
 
-		if (!process.env.NEK_OFFLINE) {
-			const controller = new AbortController();
-			const timeout = setTimeout(() => controller.abort(), 15_000);
-			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
-				.then(() => this.updateAvailableProviderCount())
-				.catch(() => {})
-				.finally(() => clearTimeout(timeout));
-		}
+		void startStartupModelCatalogRefresh(this.session.modelRuntime, {
+			warn: (message) => this.showWarning(message),
+			refreshed: () => this.updateAvailableProviderCount(),
+		});
 
 		// Check tmux keyboard setup asynchronously
 		this.checkTmuxKeyboardSetup().then((warning) => {
@@ -1977,7 +1945,6 @@ export class InteractiveMode {
 		this.footerDataProvider.clearExtensionStatuses();
 		this.isPlanMode = false;
 		this.updateEditorBorderColor();
-		this.footer.invalidate();
 		this.autocompleteProviderWrappers = [];
 		this.setCustomEditorComponent(undefined);
 		this.setupAutocompleteProvider();
@@ -2851,8 +2818,6 @@ export class InteractiveMode {
 			await this.init();
 		}
 
-		this.footer.invalidate();
-
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
@@ -2911,19 +2876,16 @@ export class InteractiveMode {
 						cost: (notice) => this.addCompactionCostNotice(notice),
 					});
 					for (const entryId of plan.rememberIds) this.entriesRenderedByBoundaryCompaction.add(entryId);
-					this.footer.invalidate();
 					this.ui.requestRender();
 				}
 				break;
 
 			case "session_info_changed":
 				this.updateTerminalTitle();
-				this.footer.invalidate();
 				this.ui.requestRender();
 				break;
 
 			case "thinking_level_changed":
-				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				break;
 
@@ -2991,7 +2953,6 @@ export class InteractiveMode {
 					}
 					this.streamingComponent = undefined;
 					this.streamingMessage = undefined;
-					this.footer.invalidate();
 				}
 				this.ui.requestRender();
 				break;
@@ -3099,7 +3060,6 @@ export class InteractiveMode {
 						message: (message) => this.addMessageToChat(message),
 						cost: (notice) => this.addCompactionCostNotice(notice),
 					});
-					this.footer.invalidate();
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
 						this.showError(event.errorMessage);
@@ -3360,7 +3320,6 @@ export class InteractiveMode {
 			: new Map<AssistantMessage, CacheMiss>();
 
 		if (options.updateFooter) {
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 		}
 
@@ -3821,7 +3780,6 @@ export class InteractiveMode {
 		if (newLevel === undefined) {
 			this.showStatus("Current model does not support thinking");
 		} else {
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			this.showStatus(`Thinking level: ${newLevel}`);
 		}
@@ -3834,7 +3792,6 @@ export class InteractiveMode {
 				const msg = this.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available";
 				this.showStatus(msg);
 			} else {
-				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				const thinkingStr =
 					result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
@@ -4032,9 +3989,8 @@ export class InteractiveMode {
 			if (this.activeSelectorToken !== token) return;
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
+			// Restore whatever owns the editor slot: an open extension dialog, else the editor.
+			this.showTopExtensionDialog();
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -4152,7 +4108,6 @@ export class InteractiveMode {
 						const current = this.session.model;
 						if (current && current.provider === provider && current.id === modelId) {
 							this.session.setThinkingLevel(level);
-							this.footer.invalidate();
 							this.updateEditorBorderColor();
 						}
 					},
@@ -4163,7 +4118,6 @@ export class InteractiveMode {
 						if (current && current.provider === provider && current.id === modelId) {
 							const globalDefault = this.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL;
 							this.session.setThinkingLevel(globalDefault);
-							this.footer.invalidate();
 							this.updateEditorBorderColor();
 						}
 					},
@@ -4307,7 +4261,6 @@ export class InteractiveMode {
 	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
 		try {
 			this.session.setThinkingLevel(level, { persist });
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			this.showStatus(persist ? `Default thinking level: ${level}` : `Thinking level: ${level}`);
 		} catch (error) {
@@ -4346,7 +4299,6 @@ export class InteractiveMode {
 		if (model) {
 			try {
 				await this.session.setModel(model, { persist: false });
-				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				this.showStatus(`Model: ${model.id}`);
 				void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
@@ -4487,7 +4439,6 @@ export class InteractiveMode {
 				try {
 					await this.session.setModel(model, { persist });
 					this.updateAvailableProviderCount();
-					this.footer.invalidate();
 					this.updateEditorBorderColor();
 					done();
 					this.showStatus(persist ? `Default model: ${model.provider}/${model.id}` : `Model: ${model.id}`);
@@ -5225,7 +5176,6 @@ export class InteractiveMode {
 			}
 
 			await this.updateAvailableProviderCount();
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			if (selectedModel) {
 				this.showStatus(`${actionLabel}. Selected ${selectedModel.id}. Credentials saved to ${getAuthPath()}`);
@@ -5260,7 +5210,6 @@ export class InteractiveMode {
 					await finishAuthentication();
 				}
 				this.updateAvailableProviderCount();
-				this.footer.invalidate();
 				this.ui.requestRender();
 			})
 			.catch((error: unknown) => {
