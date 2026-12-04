@@ -11,9 +11,8 @@ COPY packages/durable/package.json packages/durable/package.json
 COPY packages/evals/package.json packages/evals/package.json
 COPY packages/mcp/package.json packages/mcp/package.json
 COPY packages/opentui/package.json packages/opentui/package.json
-COPY packages/server/package.json packages/server/package.json
+COPY packages/schema/package.json packages/schema/package.json
 COPY packages/tui/package.json packages/tui/package.json
-COPY packages/session-backends/sqlite-node/package.json packages/session-backends/sqlite-node/package.json
 COPY packages/coding-agent/examples/extensions/custom-provider-anthropic/package.json packages/coding-agent/examples/extensions/custom-provider-anthropic/package.json
 COPY packages/coding-agent/examples/extensions/custom-provider-gitlab-duo/package.json packages/coding-agent/examples/extensions/custom-provider-gitlab-duo/package.json
 COPY packages/coding-agent/examples/extensions/gondolin/package.json packages/coding-agent/examples/extensions/gondolin/package.json
