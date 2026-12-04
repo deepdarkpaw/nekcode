@@ -14,6 +14,8 @@ nek 通过**服务商（provider）**访问**模型（model）**。内置的服�
 
 nek 自带一份模型目录（服务商、模型 ID、能力、上下文长度、价格），可以在 [pi.dev/models](https://pi.dev/models) 浏览。联网启动时最多每 4 小时刷新一次；离线或设置了 `NEK_OFFLINE=1` 时使用缓存的数据。
 
+如果 `models.json` 校验失败，`Invalid models.json schema` 下会列出字段位置。比如 `providers.local.models.0.id: missing` 表示第一个模型缺少 ID，`expected number, got string` 表示数字被写成了字符串。配置文件不会像工具调用参数那样自动转换类型。
+
 ## 登录 {#login}
 
 在 nek 里输入 `/login`，选择服务商，按提示完成 OAuth 登录或粘贴 API key。凭据保存在 `~/.nek/agent/auth.json`。

@@ -71,6 +71,8 @@ nek --use-theme light/dark
 }
 ```
 
+加载失败时，`Missing required color tokens` 会列出缺少的颜色；其他错误按 JSON 路径定位，例如 `/name: expected string, got integer`。错误不会修改主题文件。
+
 ### 颜色的写法
 
 | 写法 | 示例 | 含义 |

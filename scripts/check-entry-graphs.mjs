@@ -36,6 +36,7 @@ const BUDGETS = {
 	"packages/schema": { ".": { maxFiles: 10, forbid: ["schema/src/formats/"] } },
 	"packages/ai": {
 		"./utils/*": { maxFiles: 3, forbid: ["providers/", "api/", "index.ts"], overrides: {
+			"./utils/schema-builders": { maxFiles: 11, forbid: ["providers/", "api/", "packages/ai/src/index.ts", "schema/src/formats/"] },
 			"./utils/validation": { maxFiles: 42, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
 		} },
 	},
