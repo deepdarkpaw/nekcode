@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionLockedError } from "../../src/core/durable/lock.ts";
-import { sidecarPath } from "../../src/core/durable/session-sidecar.ts";
+import { databaseModifiedMs } from "../../src/core/durable/session-store.ts";
 import { convertToLlm } from "../../src/core/messages.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { JsonlSessionManager } from "../../src/core/session-manager-jsonl.ts";
@@ -220,23 +220,26 @@ describe("durable session listing", () => {
 	it("reads a fresh sidecar instead of the database and rebuilds a stale one", async () => {
 		const directory = dir();
 		const database = persisted(directory, "real first message");
-		const sidecar = sidecarPath(database);
-		const cached = JSON.parse(readFileSync(sidecar, "utf8")) as Record<string, unknown>;
+		const metadata = database.replace(/\.sqlite$/u, ".meta2.json");
+		const cached = JSON.parse(readFileSync(metadata, "utf8")) as Record<string, unknown>;
 
 		// A fresh sidecar is trusted as it is.
-		writeFileSync(sidecar, JSON.stringify({ ...cached, firstMessage: "from sidecar" }));
-		expect((await SessionManager.list("/work/project", directory))[0]?.firstMessage).toBe("from sidecar");
+		writeFileSync(metadata, JSON.stringify({ ...cached, messageCount: 99 }));
+		expect((await SessionManager.list("/work/project", directory))[0]?.messageCount).toBe(99);
 
-		// A sidecar older than the database is rebuilt from it.
+		// One describing another state of the database is rebuilt from it.
 		const old = new Date(statSync(database).mtimeMs - 60_000);
-		utimesSync(sidecar, old, old);
-		expect((await SessionManager.list("/work/project", directory))[0]?.firstMessage).toBe("real first message");
-		expect(JSON.parse(readFileSync(sidecar, "utf8")).firstMessage).toBe("real first message");
+		utimesSync(database, old, old);
+		expect((await SessionManager.list("/work/project", directory))[0]?.messageCount).toBe(2);
+		expect(JSON.parse(readFileSync(metadata, "utf8"))).toMatchObject({
+			messageCount: 2,
+			databaseModifiedMs: databaseModifiedMs(database),
+		});
 
 		// A missing sidecar is rebuilt too.
-		renameSync(sidecar, `${sidecar}.gone`);
+		renameSync(metadata, `${metadata}.gone`);
 		expect((await SessionManager.list("/work/project", directory))[0]?.firstMessage).toBe("real first message");
-		expect(existsSync(sidecar)).toBe(true);
+		expect(existsSync(metadata)).toBe(true);
 	});
 
 	it("describes the Harness's own commits in the sidecar written when the store closes", async () => {
@@ -252,6 +255,6 @@ describe("durable session listing", () => {
 
 		const [info] = await SessionManager.list("/work/project", directory);
 		expect(info?.messageCount).toBe(3);
-		expect(JSON.parse(readFileSync(sidecarPath(database), "utf8")).messageCount).toBe(3);
+		expect(JSON.parse(readFileSync(database.replace(/\.sqlite$/u, ".meta2.json"), "utf8")).messageCount).toBe(3);
 	});
 });

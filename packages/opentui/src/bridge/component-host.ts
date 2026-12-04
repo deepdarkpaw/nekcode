@@ -6,7 +6,9 @@
  * keys and pastes through the facade TUI's input pipeline to the focused pi-tui component, mirrors
  * focus to the facade TUI (so focusable components draw their cursor), and re-renders when the
  * width changes or the facade TUI receives a render request (spinners, async results). A hidden
- * host or one scrolled off screen catches up on render requests when it is drawn or read again.
+ * host or one scrolled off screen catches up on render requests when it is drawn or read again. After a width
+ * change, hosts on screen lay out at once and hosts far from it over the next frames; during a burst of resizes
+ * every host keeps its lines until the burst settles.
  */
 
 import type { Component } from "@earendil-works/pi-tui";
@@ -18,6 +20,7 @@ import {
 	type RenderableOptions,
 	type RenderContext,
 	type RGBA,
+	ScrollBoxRenderable,
 	StyledText,
 	TextRenderable,
 } from "@opentui/core";
@@ -191,7 +194,9 @@ export class ComponentHostRenderable extends Renderable {
 	/**
 	 * Re-render the component now if its width or the facade render generation changed. A hidden or off-screen host
 	 * leaves render requests (spinners, streaming) for when it is drawn or read again, or for the facade's next
-	 * catch-up; a new width, a theme change, or a forced render is applied at once.
+	 * catch-up. A new width is kept for later while a burst of resizes settles, and by a host far out of view until a
+	 * frame has time for it. Catching up goes over several frames, except above a view that does not follow its
+	 * end, where rows added would move what is on screen. A theme change or a forced render is applied at once.
 	 */
 	refresh(): void {
 		const width = Math.floor(this.width);
@@ -204,8 +209,22 @@ export class ComponentHostRenderable extends Renderable {
 			this.forceRender = true;
 		}
 		const generation = this.tui.renderGeneration;
-		if (!this.forceRender && width === this.renderedWidth) {
-			if (generation === this.renderedGeneration && !this.ownRequest) return;
+		if (!this.forceRender && this.renderedWidth > 0 && width !== this.renderedWidth) {
+			if (this.tui.widthSettling) {
+				// The settling burst asks for a frame when it is over.
+				this.stale = true;
+				return;
+			}
+			if (this.canWaitForLayout() && !this.tui.mayCatchUp()) {
+				this.stale = true;
+				this.requestRender();
+				return;
+			}
+		} else if (!this.forceRender && width === this.renderedWidth) {
+			if (generation === this.renderedGeneration && !this.ownRequest) {
+				this.stale = false;
+				return;
+			}
 			if (this.isOffScreen()) {
 				if (!this.stale) {
 					this.stale = true;
@@ -217,9 +236,37 @@ export class ComponentHostRenderable extends Renderable {
 					this.tui.deferRender();
 					return;
 				}
+				if (!this.aboveUnanchoredScreen() && !this.tui.mayCatchUp()) {
+					this.requestRender();
+					return;
+				}
 			}
 		}
 		this.renderComponent(width, generation);
+	}
+
+	/**
+	 * Far enough out of view to lay out at a new width in a later frame: more than a screen below it, or more than a
+	 * screen above it in a view that follows its end.
+	 */
+	private canWaitForLayout(): boolean {
+		if (!this.visible) return true;
+		const top = this.screenY;
+		const screen = this._ctx.height;
+		if (top >= 2 * screen) return true;
+		if (top + this.height > -screen) return false;
+		return !this.aboveUnanchoredScreen();
+	}
+
+	/** Above the screen in a scroll box that does not follow its end: a new height here moves what is on screen. */
+	private aboveUnanchoredScreen(): boolean {
+		if (this.screenY + this.height > 0) return false;
+		for (let node = this.parent; node; node = node.parent) {
+			if (!(node instanceof ScrollBoxRenderable)) continue;
+			const end = Math.max(0, node.scrollHeight - node.viewport.height);
+			return !(node.stickyScroll && node.scrollTop >= end - 1);
+		}
+		return false;
 	}
 
 	/** Hidden, or laid out last frame entirely outside the screen (scrolled out of a transcript view). */
@@ -281,6 +328,7 @@ export class ComponentHostRenderable extends Renderable {
 	protected override onResize(width: number, height: number): void {
 		super.onResize(width, height);
 		if (Math.floor(width) !== this.renderedWidth) {
+			this.tui.noteWidthChange();
 			// Resize runs during the render pass; render the new width on the next frame.
 			process.nextTick(() => this.requestRender());
 		}

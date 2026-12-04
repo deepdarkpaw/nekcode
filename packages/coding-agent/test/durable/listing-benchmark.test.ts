@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { sidecarPath } from "../../src/core/durable/session-sidecar.ts";
+import { sidecarPaths } from "../../src/core/durable/session-sidecar.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { JsonlSessionManager } from "../../src/core/session-manager-jsonl.ts";
 import { assistant } from "./session-fixtures.ts";
@@ -56,7 +56,8 @@ describe.runIf(RESULT_FILE !== undefined)("session listing benchmark", { timeout
 				jsonl.push(await time(() => JsonlSessionManager.list("/work/project", jsonlDir)));
 				warm.push(await time(() => SessionManager.list("/work/project", durableDir)));
 				for (const name of readdirSync(durableDir)) {
-					if (name.endsWith(".sqlite")) rmSync(sidecarPath(join(durableDir, name)), { force: true });
+					if (!name.endsWith(".sqlite")) continue;
+					for (const sidecar of sidecarPaths(join(durableDir, name))) rmSync(sidecar, { force: true });
 				}
 				cold.push(await time(() => SessionManager.list("/work/project", durableDir)));
 			}

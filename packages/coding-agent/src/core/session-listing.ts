@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from
 import { readdir, stat } from "fs/promises";
 import { basename, join } from "path";
 import { sessionLockPath } from "./durable/lock.ts";
-import { readFreshSidecar, sidecarFromBuilder, writeSessionSidecar } from "./durable/session-sidecar.ts";
+import { migrateSidecar, readFreshSidecar, writeSidecar } from "./durable/session-sidecar.ts";
 import { projectSnapshot, readSessionSnapshot, readSnapshotHeader } from "./durable/session-snapshot.ts";
 import { DurableSessionStore, databaseModifiedMs } from "./durable/session-store.ts";
 import {
@@ -88,40 +88,65 @@ async function sessionFileModifiedMs(path: string): Promise<number> {
 	return isDatabasePath(path) ? databaseModifiedMs(path) : (await stat(path)).mtimeMs;
 }
 
-/** Session info of a durable session: its fresh sidecar, or a rebuild from the database that refreshes the sidecar. */
-export function durableSessionInfo(path: string): SessionInfo | null {
+/**
+ * Session info of a durable session: from its fresh sidecar, or rebuilt from the database. Without `text`,
+ * `allMessagesText` is empty and the sidecar text is not read. A rebuild, or a version 1 sidecar an earlier version
+ * wrote, refreshes the version 2 sidecar when no writer may be writing.
+ */
+export function durableSessionInfo(path: string, text = true): SessionInfo | null {
 	const modified = databaseModifiedMs(path);
-	const cached = readFreshSidecar(path, modified);
-	if (cached !== undefined) return cached;
+	// Only the writer refreshes a sidecar while it may still write; otherwise an older rebuild could replace it.
+	const mayWrite = () =>
+		databaseModifiedMs(path) === modified &&
+		!DurableSessionStore.isPinned(path) &&
+		!existsSync(sessionLockPath(path));
+	const cached = readFreshSidecar(path, modified, text);
+	if (cached?.version === 2) return cached.info;
+	if (cached !== undefined) {
+		if (mayWrite()) {
+			try {
+				migrateSidecar(path, cached.info, modified);
+			} catch {
+				// The version 1 sidecar serves meanwhile.
+			}
+		}
+		return text ? cached.info : { ...cached.info, allMessagesText: "" };
+	}
 	try {
 		const projected = projectSnapshot(readSessionSnapshot(path));
 		const builder = new SessionInfoBuilder();
 		for (const entry of projected.fileEntries) builder.add(entry);
 		const info = builder.build(path, new Date(modified));
-		// Only the writer refreshes a sidecar while it may still write; otherwise an older rebuild could replace it.
-		const unchanged = databaseModifiedMs(path) === modified;
-		if (info !== null && unchanged && !DurableSessionStore.isPinned(path) && !existsSync(sessionLockPath(path))) {
-			const sidecar = sidecarFromBuilder(builder);
-			if (sidecar !== undefined) writeSessionSidecar(path, sidecar);
+		if (info !== null && mayWrite()) {
+			try {
+				writeSidecar(path, builder, undefined, modified);
+			} catch {
+				// A listing cache: the next listing rebuilds it.
+			}
 		}
-		return info;
+		return info === null || text ? info : { ...info, allMessagesText: "" };
 	} catch {
 		return null;
 	}
 }
 
-async function anySessionInfo(path: string, signal: AbortSignal | undefined): Promise<SessionInfo | null> {
+async function anySessionInfo(
+	path: string,
+	signal: AbortSignal | undefined,
+	options: SessionListOptions,
+): Promise<SessionInfo | null> {
 	if (isDatabasePath(path)) {
 		signal?.throwIfAborted();
-		return durableSessionInfo(path);
+		return durableSessionInfo(path, !options.metadataOnly);
 	}
-	return buildSessionInfo(path, signal);
+	const info = await buildSessionInfo(path, signal);
+	return info !== null && options.metadataOnly ? { ...info, allMessagesText: "" } : info;
 }
 
 /** Header of a session file for discovery; `null` when it is not a session. */
 export function readAnySessionHeader(path: string): SessionHeader | null {
 	if (!isDatabasePath(path)) return readSessionHeaderForDiscovery(path);
-	const cached = readFreshSidecar(path, databaseModifiedMs(path));
+	const cached = readFreshSidecar(path, databaseModifiedMs(path), false)?.info;
 	if (cached !== undefined) {
 		return { type: "session", id: cached.id, cwd: cached.cwd, timestamp: cached.created.toISOString() };
 	}
@@ -142,8 +167,7 @@ function infosWithConcurrency(
 		files,
 		MAX_CONCURRENT_SESSION_INFO_LOADS,
 		async (file, index) => {
-			const loaded = await anySessionInfo(file.path, signal);
-			const info = loaded !== null && options.metadataOnly ? { ...loaded, allMessagesText: "" } : loaded;
+			const info = await anySessionInfo(file.path, signal, options);
 			onLoaded(info, index);
 			return info;
 		},

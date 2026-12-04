@@ -12,7 +12,7 @@ import {
 	readSessionLockOwner,
 	sessionLockPath,
 } from "../../../core/durable/lock.ts";
-import { sidecarPath } from "../../../core/durable/session-sidecar.ts";
+import { sidecarPaths } from "../../../core/durable/session-sidecar.ts";
 import { projectSnapshot, readSessionSnapshot } from "../../../core/durable/session-snapshot.ts";
 import {
 	buildSessionContext,
@@ -83,7 +83,7 @@ function sessionFiles(path: string): string[] {
 	if (path.endsWith(".jsonl")) files.add(importedDatabasePath(path));
 	const database = [...files].find((file) => file.endsWith(".sqlite"));
 	if (database !== undefined) {
-		files.add(sidecarPath(database));
+		for (const sidecar of sidecarPaths(database)) files.add(sidecar);
 		files.add(`${database}-wal`);
 		files.add(`${database}-shm`);
 		files.add(database.replace(/\.sqlite$/u, ".jsonl"));

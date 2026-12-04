@@ -817,7 +817,12 @@ export class SessionInfoBuilder {
 	header: SessionHeader | undefined;
 	messageCount = 0;
 	firstMessage = "";
+	/** Texts of the user and assistant messages; a summary that stores them elsewhere takes them out as it goes. */
 	readonly allMessages: string[] = [];
+	/** Texts added since the builder began, including those taken out of `allMessages`. */
+	textCount = 0;
+	/** Position among those texts (counted as `textCount`) of the first user message. */
+	firstMessageOrdinal: number | undefined;
 	name: string | undefined;
 	lastActivityTime: number | undefined;
 
@@ -849,7 +854,9 @@ export class SessionInfoBuilder {
 		this.allMessages.push(textContent);
 		if (!this.firstMessage && message.role === "user") {
 			this.firstMessage = textContent;
+			this.firstMessageOrdinal = this.textCount;
 		}
+		this.textCount++;
 	}
 
 	build(path: string, fileModified: Date): SessionInfo | null {

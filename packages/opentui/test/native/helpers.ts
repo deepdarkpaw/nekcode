@@ -37,6 +37,8 @@ export interface TestUiOptions {
 	kittyKeyboard?: boolean;
 	/** See `FacadeTuiOptions.deferredRenderLimitMs`. */
 	deferredRenderLimitMs?: number;
+	/** See `FacadeTuiOptions.catchUpBudgetMs`. */
+	catchUpBudgetMs?: number;
 }
 
 export async function createTestUi(options: TestUiOptions = {}): Promise<TestUi> {
@@ -53,6 +55,7 @@ export async function createTestUi(options: TestUiOptions = {}): Promise<TestUi>
 	const tui = new FacadeTui({
 		size: () => ({ columns: renderer.width, rows: renderer.height }),
 		...(options.deferredRenderLimitMs === undefined ? {} : { deferredRenderLimitMs: options.deferredRenderLimitMs }),
+		...(options.catchUpBudgetMs === undefined ? {} : { catchUpBudgetMs: options.catchUpBudgetMs }),
 	});
 	tui.bind({
 		onRenderRequest: () => renderer.requestRender(),
