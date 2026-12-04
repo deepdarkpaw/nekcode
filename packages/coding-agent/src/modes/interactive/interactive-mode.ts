@@ -7,9 +7,8 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
-import type { AssistantMessage, ImageContent, Message, Model } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, ImageContent, Model } from "@earendil-works/pi-ai/compat";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -49,11 +48,9 @@ import {
 	NEK_VERSION,
 	VERSION,
 } from "../../config.ts";
-import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
+import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
-import { type CacheMiss, collectCacheMisses, detectCacheMiss } from "../../core/cache-stats.ts";
-import { formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
 import { takeUnnotifiedCrash } from "../../core/crash-log.ts";
 import type {
 	AutocompleteProviderFactory,
@@ -70,15 +67,13 @@ import type {
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
-import { createCustomMessage } from "../../core/messages.ts";
 import { defaultModelPerProvider } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
-import type { SessionEntry, SessionManager, UsageEntry } from "../../core/session-manager.ts";
+import type { SessionEntry, SessionManager } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
-import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
@@ -130,14 +125,17 @@ import {
 	suspendToBackground,
 } from "../shared/lifecycle.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
+import {
+	containerSink,
+	handleSessionEvent,
+	renderSessionEntries,
+	type TranscriptHost,
+} from "../shared/transcript-controller.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
-import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
-import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
-import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
@@ -153,12 +151,9 @@ import {
 	formatAuthSelectorProviderType,
 	OAuthSelectorComponent,
 } from "./components/oauth-selector.ts";
-import { SkillInvocationMessageComponent } from "./components/skill-invocation-message.ts";
 import {
 	BranchSummaryStatusIndicator,
-	CompactionStatusIndicator,
 	IdleStatus,
-	RetryStatusIndicator,
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "./components/status-indicator.ts";
@@ -169,28 +164,7 @@ import { type MentionTarget, withMentionCompletions } from "./mention-autocomple
 import { getModelSearchText } from "./model-search.ts";
 import * as PendingInput from "./pending-input.ts";
 import * as ResourceDisplay from "./resource-display.ts";
-import {
-	assistantFinishError,
-	buildRenderSessionItems,
-	type CompactionCostNotice,
-	finishPendingTools,
-	isCompactionCostNotice,
-	isCustomSessionEntry,
-	isUsageSessionEntry,
-	planBoundaryCompaction,
-	planCompletedCompaction,
-	type RenderSessionItem,
-	renderCompactionPlan,
-	syncStreamingTools,
-} from "./session-events.ts";
-import {
-	ANTHROPIC_SUBSCRIPTION_AUTH_WARNING,
-	cacheMissNotice,
-	formatCompactionCostNotice,
-	isAnthropicSubscriptionAuthKey,
-	retryFailureNotice,
-	thinkingDropNotice,
-} from "./session-notices.ts";
+import { ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, isAnthropicSubscriptionAuthKey } from "./session-notices.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
 import {
@@ -1637,14 +1611,6 @@ export class InteractiveMode {
 	/**
 	 * Get a registered tool definition by name (for custom rendering).
 	 */
-	/**
-	 * Extension-registered definition, falling back to the built-in one. The renderer components take
-	 * whatever this returns, so they never reach into the tool registry themselves.
-	 */
-	private getRegisteredToolDefinition(toolName: string) {
-		return withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName));
-	}
-
 	private getMarkdownTransformers(): MarkdownTransformer[] {
 		return [this.mermaidMarkdownTransformer, ...this.session.extensionRunner.getMarkdownTransformers()];
 	}
@@ -2464,321 +2430,87 @@ export class InteractiveMode {
 		if (!this.isInitialized) {
 			await this.init();
 		}
-
-		switch (event.type) {
-			case "agent_start":
-				this.pendingTools.clear();
-				// A new run no longer has a retry to cancel (retry success can arrive later).
-				this.releaseRetryEscape?.();
-				this.releaseRetryEscape = undefined;
-				break;
-
-			case "turn_start":
-				if (this.settingsManager.getShowTerminalProgress()) {
-					this.ui.terminal.setProgress(true);
-				}
-				if (this.workingVisible) {
-					if (this.activeStatusIndicator?.kind !== "working") {
-						this.showWorkingStatusIndicator();
-					}
-				} else {
-					this.clearStatusIndicator();
-				}
-				this.ui.requestRender();
-				break;
-
-			case "queue_update":
-				this.updatePendingMessagesDisplay();
-				this.ui.requestRender();
-				break;
-
-			case "entry_appended":
-				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
-				if (event.entry.type === "custom") {
-					this.addCustomEntryToChat(event.entry);
-					this.ui.requestRender();
-				} else if (event.entry.type === "usage" && event.entry.kind === "cache_warm") {
-					this.addCacheWarmingUsage(event.entry);
-					this.ui.requestRender();
-				} else if (event.entry.type === "custom_message" && event.entry.display) {
-					this.addMessageToChat(
-						createCustomMessage(
-							event.entry.customType,
-							event.entry.content,
-							event.entry.display,
-							event.entry.details,
-							event.entry.timestamp,
-						),
-					);
-					this.ui.requestRender();
-				} else if (event.entry.type === "compaction") {
-					const plan = planBoundaryCompaction(event.entry, this.sessionManager.buildContextEntries(), () =>
-						this.sessionManager.getBranch(),
-					);
-					if (!plan) break;
-					this.chatContainer.clear();
-					renderCompactionPlan(plan, {
-						entries: (entries) => this.renderSessionEntries(entries),
-						message: (message) => this.addMessageToChat(message),
-						cost: (notice) => this.addCompactionCostNotice(notice),
-					});
-					for (const entryId of plan.rememberIds) this.entriesRenderedByBoundaryCompaction.add(entryId);
-					this.ui.requestRender();
-				}
-				break;
-
-			case "session_info_changed":
-				this.updateTerminalTitle();
-				this.ui.requestRender();
-				break;
-
-			case "thinking_level_changed":
-				this.updateEditorBorderColor();
-				break;
-
-			case "message_start":
-				if (event.message.role === "custom") {
-					this.addMessageToChat(event.message);
-					this.ui.requestRender();
-				} else if (event.message.role === "user") {
-					this.addMessageToChat(event.message);
-					this.updatePendingMessagesDisplay();
-					this.ui.requestRender();
-				} else if (event.message.role === "assistant") {
-					this.streamingComponent = new AssistantMessageComponent(
-						undefined,
-						this.hideThinkingBlock,
-						this.getMarkdownThemeWithSettings(),
-						this.hiddenThinkingLabel,
-						this.outputPad,
-						this.getMarkdownTransformers(),
-					);
-					this.streamingMessage = event.message;
-					this.chatContainer.addChild(this.streamingComponent);
-					this.streamingComponent.updateContent(this.streamingMessage, true);
-					this.ui.requestRender();
-				}
-				break;
-
-			case "message_update":
-				if (this.streamingComponent && event.message.role === "assistant") {
-					this.streamingMessage = event.message;
-					this.streamingComponent.updateContent(this.streamingMessage, true);
-
-					syncStreamingTools(this.streamingMessage, this.pendingTools, (content) => {
-						const component = new ToolExecutionComponent(
-							content.name,
-							content.id,
-							content.arguments,
-							{
-								showImages: this.settingsManager.getShowImages(),
-								imageWidthCells: this.settingsManager.getImageWidthCells(),
-							},
-							this.getRegisteredToolDefinition(content.name),
-							this.ui,
-							this.sessionManager.getCwd(),
-						);
-						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
-						return component;
-					});
-					this.ui.requestRender();
-				}
-				break;
-
-			case "message_end":
-				if (event.message.role === "user") break;
-				if (this.streamingComponent && event.message.role === "assistant") {
-					this.streamingMessage = event.message;
-					const errorMessage = assistantFinishError(this.streamingMessage, this.session.retryAttempt);
-					if (this.streamingMessage.stopReason === "aborted") this.streamingMessage.errorMessage = errorMessage;
-					this.streamingComponent.updateContent(this.streamingMessage, false);
-					finishPendingTools(this.pendingTools, errorMessage);
-					if (errorMessage === undefined) {
-						this.maybeShowThinkingDropNotice(this.streamingMessage);
-						this.maybeShowCacheMissNotice(this.streamingMessage);
-					}
-					this.streamingComponent = undefined;
-					this.streamingMessage = undefined;
-				}
-				this.ui.requestRender();
-				break;
-
-			case "bash_execution_update":
-				// The bash execution callback handles TUI output rendering.
-				break;
-
-			case "tool_execution_start": {
-				let component = this.pendingTools.get(event.toolCallId);
-				if (!component) {
-					component = new ToolExecutionComponent(
-						event.toolName,
-						event.toolCallId,
-						event.args,
-						{
-							showImages: this.settingsManager.getShowImages(),
-							imageWidthCells: this.settingsManager.getImageWidthCells(),
-						},
-						this.getRegisteredToolDefinition(event.toolName),
-						this.ui,
-						this.sessionManager.getCwd(),
-					);
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
-					this.pendingTools.set(event.toolCallId, component);
-				}
-				component.markExecutionStarted();
-				this.ui.requestRender();
-				break;
-			}
-
-			case "tool_execution_update": {
-				const component = this.pendingTools.get(event.toolCallId);
-				if (component) {
-					component.updateResult({ ...event.partialResult, isError: false }, true);
-					this.ui.requestRender();
-				}
-				break;
-			}
-
-			case "tool_execution_end": {
-				const component = this.pendingTools.get(event.toolCallId);
-				if (component) {
-					component.updateResult({ ...event.result, isError: event.isError });
-					this.pendingTools.delete(event.toolCallId);
-					this.ui.requestRender();
-				}
-				break;
-			}
-
-			case "agent_end":
-				if (this.settingsManager.getShowTerminalProgress()) {
-					this.ui.terminal.setProgress(false);
-				}
-				this.clearStatusIndicator("working");
-				if (this.streamingComponent) {
-					this.chatContainer.removeChild(this.streamingComponent);
-					this.streamingComponent = undefined;
-					this.streamingMessage = undefined;
-				}
-				this.pendingTools.clear();
-
-				this.ui.requestRender();
-				break;
-
-			case "agent_settled":
-				await this.checkShutdownRequested();
-				break;
-
-			case "compaction_start": {
-				if (this.settingsManager.getShowTerminalProgress()) {
-					this.ui.terminal.setProgress(true);
-				}
-				// Keep editor active; submissions are queued during compaction.
-				this.releaseCompactionEscape?.();
-				this.releaseCompactionEscape = this.escapeStack.push(() => this.session.abortCompaction());
-				this.showStatusIndicator(new CompactionStatusIndicator(this.ui, event.reason));
-				this.ui.requestRender();
-				break;
-			}
-
-			case "compaction_end": {
-				if (this.settingsManager.getShowTerminalProgress()) {
-					this.ui.terminal.setProgress(false);
-				}
-				this.releaseCompactionEscape?.();
-				this.releaseCompactionEscape = undefined;
-				this.clearStatusIndicator("compaction");
-				if (event.aborted) {
-					if (event.reason === "manual") {
-						this.showError("Compaction cancelled");
-					} else {
-						this.showStatus("Auto-compaction cancelled");
-					}
-				} else if (event.result) {
-					const plan = planCompletedCompaction(
-						this.sessionManager.buildContextEntries(),
-						event.result,
-						new Date().toISOString(),
-					);
-					this.chatContainer.clear();
-					renderCompactionPlan(plan, {
-						entries: (entries) => this.renderSessionEntries(entries),
-						message: (message) => this.addMessageToChat(message),
-						cost: (notice) => this.addCompactionCostNotice(notice),
-					});
-				} else if (event.errorMessage) {
-					if (event.reason === "manual") {
-						this.showError(event.errorMessage);
-					} else {
-						this.chatContainer.addChild(new Spacer(1));
-						this.chatContainer.addChild(new Text(theme.fg("error", event.errorMessage), 1, 0));
-					}
-				}
-				void this.flushCompactionQueue({ willRetry: event.willRetry });
-				this.ui.requestRender();
-				break;
-			}
-
-			case "auto_retry_start": {
-				// Escape cancels the retry; consecutive retries replace the handler instead of stacking.
-				this.releaseRetryEscape?.();
-				this.releaseRetryEscape = this.escapeStack.push(() => this.session.abortRetry());
-				this.showStatusIndicator(
-					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
-				);
-				this.ui.requestRender();
-				break;
-			}
-
-			case "auto_retry_end": {
-				this.releaseRetryEscape?.();
-				this.releaseRetryEscape = undefined;
-				this.clearStatusIndicator("retry");
-				// Show error only on final failure (success shows normal response)
-				if (!event.success) {
-					this.showError(retryFailureNotice(event.attempt, event.finalError));
-				}
-				this.ui.requestRender();
-				break;
-			}
-
-			case "summarization_retry_scheduled": {
-				this.showError(event.errorMessage);
-				this.showStatusIndicator(
-					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
-				);
-				this.ui.requestRender();
-				break;
-			}
-
-			case "summarization_retry_attempt_start": {
-				this.clearStatusIndicator("retry");
-				if (event.source === "branchSummary") {
-					this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
-				} else {
-					this.showStatusIndicator(new CompactionStatusIndicator(this.ui, event.reason));
-				}
-				this.ui.requestRender();
-				break;
-			}
-
-			case "summarization_retry_finished": {
-				this.clearStatusIndicator("retry");
-				this.ui.requestRender();
-				break;
-			}
-		}
+		await handleSessionEvent(InteractiveMode.transcriptHost(this), event);
 	}
 
-	/** Extract text content from a user message */
-	private getUserMessageText(message: Message): string {
-		if (message.role !== "user") return "";
-		const textBlocks =
-			typeof message.content === "string"
-				? [{ type: "text", text: message.content }]
-				: message.content.filter((c: { type: string }) => c.type === "text");
-		return textBlocks.map((c) => (c as { text: string }).text).join("");
+	/**
+	 * The shared transcript controller's view of a mode. Static so it also works on the partial
+	 * modes tests build; every member reads the mode lazily.
+	 */
+	private static transcriptHost(mode: InteractiveMode): TranscriptHost {
+		return {
+			get chat() {
+				return containerSink(mode.chatContainer);
+			},
+			state: {
+				get pendingTools() {
+					return mode.pendingTools;
+				},
+				get streamingComponent() {
+					return mode.streamingComponent;
+				},
+				set streamingComponent(component) {
+					mode.streamingComponent = component;
+				},
+				get streamingMessage() {
+					return mode.streamingMessage;
+				},
+				set streamingMessage(message) {
+					mode.streamingMessage = message;
+				},
+				get entriesRenderedByBoundaryCompaction() {
+					return mode.entriesRenderedByBoundaryCompaction;
+				},
+				get releaseRetryEscape() {
+					return mode.releaseRetryEscape;
+				},
+				set releaseRetryEscape(release) {
+					mode.releaseRetryEscape = release;
+				},
+				get releaseCompactionEscape() {
+					return mode.releaseCompactionEscape;
+				},
+				set releaseCompactionEscape(release) {
+					mode.releaseCompactionEscape = release;
+				},
+			},
+			get tui() {
+				return mode.ui;
+			},
+			get session() {
+				return mode.session;
+			},
+			get sessionManager() {
+				return mode.sessionManager;
+			},
+			get settingsManager() {
+				return mode.settingsManager;
+			},
+			hideThinkingBlock: () => mode.hideThinkingBlock,
+			hiddenThinkingLabel: () => mode.hiddenThinkingLabel,
+			outputPad: () => mode.outputPad,
+			toolsExpanded: () => mode.toolOutputExpanded,
+			markdownTheme: () => mode.getMarkdownThemeWithSettings(),
+			markdownTransformers: () => mode.getMarkdownTransformers(),
+			mentionLinks: () => mode.getMentionLinks(),
+			clearTranscript: () => mode.chatContainer.clear(),
+			pushEscapeHandler: (handler) => mode.escapeStack.push(handler),
+			showStatusIndicator: (indicator) => mode.showStatusIndicator(indicator),
+			clearStatusIndicator: (kind) => mode.clearStatusIndicator(kind),
+			activeStatusIndicatorKind: () => mode.activeStatusIndicator?.kind,
+			workingVisible: () => mode.workingVisible,
+			showWorkingStatusIndicator: () => mode.showWorkingStatusIndicator(),
+			setTerminalProgress: (active) => mode.ui.terminal.setProgress(active),
+			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
+			updateTerminalTitle: () => mode.updateTerminalTitle(),
+			updateEditorBorderColor: () => mode.updateEditorBorderColor(),
+			checkShutdownRequested: () => mode.checkShutdownRequested(),
+			flushCompactionQueue: (options) => mode.flushCompactionQueue(options),
+			showStatus: (message) => mode.showStatus(message),
+			showError: (message) => mode.showError(message),
+			addToHistory: (text) => mode.editor.addToHistory?.(text),
+			requestRender: () => mode.ui.requestRender(),
+		};
 	}
 
 	/** Show a managed-tool status update in the chat. */
@@ -2821,288 +2553,12 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
-		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
-		if (!renderer) {
-			return;
-		}
-		const component = new CustomEntryComponent(entry, renderer);
-		component.setExpanded(this.toolOutputExpanded);
-		if (!component.hasContent()) {
-			return;
-		}
-
-		if (this.streamingComponent) {
-			const streamingIndex = this.chatContainer.children.indexOf(this.streamingComponent);
-			if (streamingIndex >= 0) {
-				this.chatContainer.children.splice(streamingIndex, 0, component);
-				return;
-			}
-		}
-
-		this.chatContainer.addChild(component);
-	}
-
-	private addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }): void {
-		switch (message.role) {
-			case "bashExecution": {
-				const component = new BashExecutionComponent(message.command, this.ui, message.excludeFromContext);
-				if (message.output) {
-					component.appendOutput(message.output);
-				}
-				component.setComplete(
-					message.exitCode,
-					message.cancelled,
-					message.truncated ? ({ truncated: true } as TruncationResult) : undefined,
-					message.fullOutputPath,
-				);
-				this.chatContainer.addChild(component);
-				break;
-			}
-			case "custom": {
-				if (message.display) {
-					const renderer = this.session.extensionRunner.getMessageRenderer(message.customType);
-					const component = new CustomMessageComponent(
-						message,
-						renderer,
-						this.getMarkdownThemeWithSettings(),
-						this.outputPad,
-					);
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
-				}
-				break;
-			}
-			case "compactionSummary": {
-				this.chatContainer.addChild(new Spacer(1));
-				const component = new CompactionSummaryMessageComponent(message, this.getMarkdownThemeWithSettings());
-				component.setExpanded(this.toolOutputExpanded);
-				this.chatContainer.addChild(component);
-				break;
-			}
-			case "branchSummary": {
-				this.chatContainer.addChild(new Spacer(1));
-				const component = new BranchSummaryMessageComponent(message, this.getMarkdownThemeWithSettings());
-				component.setExpanded(this.toolOutputExpanded);
-				this.chatContainer.addChild(component);
-				break;
-			}
-			case "system":
-				break;
-			case "user": {
-				const textContent = this.getUserMessageText(message);
-				if (textContent) {
-					if (this.chatContainer.children.length > 0) {
-						this.chatContainer.addChild(new Spacer(1));
-					}
-					const skillBlock = parseSkillBlock(textContent);
-					if (skillBlock) {
-						// Render skill block (collapsible)
-						const component = new SkillInvocationMessageComponent(
-							skillBlock,
-							this.getMarkdownThemeWithSettings(),
-						);
-						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
-						// Render user message separately if present
-						if (skillBlock.userMessage) {
-							this.chatContainer.addChild(new Spacer(1));
-							const userComponent = new UserMessageComponent(
-								skillBlock.userMessage,
-								this.getMarkdownThemeWithSettings(),
-								this.outputPad,
-								this.getMarkdownTransformers(),
-								this.getMentionLinks(),
-							);
-							this.chatContainer.addChild(userComponent);
-						}
-					} else {
-						const userComponent = new UserMessageComponent(
-							textContent,
-							this.getMarkdownThemeWithSettings(),
-							this.outputPad,
-							this.getMarkdownTransformers(),
-							this.getMentionLinks(),
-						);
-						this.chatContainer.addChild(userComponent);
-					}
-					if (options?.populateHistory) {
-						this.editor.addToHistory?.(textContent);
-					}
-				}
-				break;
-			}
-			case "assistant": {
-				const assistantComponent = new AssistantMessageComponent(
-					message,
-					this.hideThinkingBlock,
-					this.getMarkdownThemeWithSettings(),
-					this.hiddenThinkingLabel,
-					this.outputPad,
-					this.getMarkdownTransformers(),
-				);
-				this.chatContainer.addChild(assistantComponent);
-				break;
-			}
-			case "toolResult": {
-				// Tool results are rendered inline with tool calls, handled separately
-				break;
-			}
-			default: {
-				const _exhaustive: never = message;
-			}
-		}
-	}
-
-	private renderSessionItems(
-		items: readonly RenderSessionItem[],
-		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
-	): void {
-		this.pendingTools.clear();
-		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
-		// Cache misses are not persisted, unlike successful cache-warming usage.
-		// Re-derive them and inject them after the assistant messages that paid for them.
-		const cacheMisses = this.settingsManager.getShowCacheMissNotices()
-			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
-			: new Map<AssistantMessage, CacheMiss>();
-
-		if (options.updateFooter) {
-			this.updateEditorBorderColor();
-		}
-
-		for (const item of items) {
-			if (isCustomSessionEntry(item)) {
-				this.addCustomEntryToChat(item);
-				continue;
-			}
-			if (isUsageSessionEntry(item)) {
-				this.addCacheWarmingUsage(item);
-				continue;
-			}
-			if (isCompactionCostNotice(item)) {
-				this.addCompactionCostNotice(item);
-				continue;
-			}
-
-			const message = item;
-			// Assistant messages need special handling for tool calls
-			if (message.role === "assistant") {
-				this.addMessageToChat(message);
-				// Render tool call components
-				for (const content of message.content) {
-					if (content.type === "toolCall") {
-						const component = new ToolExecutionComponent(
-							content.name,
-							content.id,
-							content.arguments,
-							{
-								showImages: this.settingsManager.getShowImages(),
-								imageWidthCells: this.settingsManager.getImageWidthCells(),
-							},
-							this.getRegisteredToolDefinition(content.name),
-							this.ui,
-							this.sessionManager.getCwd(),
-						);
-						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
-
-						if (message.stopReason === "aborted" || message.stopReason === "error") {
-							let errorMessage: string;
-							if (message.stopReason === "aborted") {
-								const retryAttempt = this.session.retryAttempt;
-								errorMessage =
-									retryAttempt > 0
-										? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
-										: "Operation aborted";
-							} else {
-								errorMessage = message.errorMessage || "Error";
-							}
-							component.updateResult({ content: [{ type: "text", text: errorMessage }], isError: true });
-						} else {
-							renderedPendingTools.set(content.id, component);
-						}
-					}
-				}
-				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-					const miss = cacheMisses.get(message);
-					if (miss) this.addCacheMissNotice(miss);
-				}
-			} else if (message.role === "toolResult") {
-				// Match tool results to pending tool components
-				const component = renderedPendingTools.get(message.toolCallId);
-				if (component) {
-					component.updateResult(message);
-					renderedPendingTools.delete(message.toolCallId);
-				}
-			} else {
-				// All other messages use standard rendering
-				this.addMessageToChat(message, options);
-			}
-		}
-
-		for (const [toolCallId, component] of renderedPendingTools) {
-			this.pendingTools.set(toolCallId, component);
-		}
-		this.ui.requestRender();
-	}
-
-	/**
-	 * Render session entries to chat. Used for initial load and rebuild after compaction.
-	 * @param entries Compaction-aware session entries to render
-	 * @param options.updateFooter Update footer state
-	 * @param options.populateHistory Add user messages to editor history
-	 */
+	/** Render compaction-aware session entries (initial load, rebuilds). */
 	private renderSessionEntries(
 		entries: SessionEntry[],
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
 	): void {
-		this.renderSessionItems(buildRenderSessionItems(entries), options);
-	}
-
-	private addCacheWarmingUsage(entry: UsageEntry): void {
-		if (!this.settingsManager.getShowCacheMissNotices()) return;
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new Text(theme.fg("dim", formatCacheWarmingUsage(entry)), 1, 0));
-	}
-
-	/**
-	 * Render billing usage for a compaction or branch summary. The notice is derived
-	 * from persisted summary usage and is not stored as a separate session entry.
-	 */
-	private addCompactionCostNotice(notice: CompactionCostNotice): void {
-		if (!this.settingsManager.getShowCacheMissNotices()) return;
-
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new Text(theme.fg("warning", formatCompactionCostNotice(notice)), 1, 0));
-	}
-
-	private maybeShowThinkingDropNotice(message: AssistantMessage): void {
-		if (!this.settingsManager.getShowCacheMissNotices()) return;
-
-		const notice = thinkingDropNotice(message, () => this.sessionManager.getBranch());
-		if (!notice) return;
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new Text(theme.fg("warning", notice), 1, 0));
-	}
-
-	/**
-	 * Show a transcript notice when a completed assistant message paid for a
-	 * significant cache miss. Only states observable facts: the miss itself,
-	 * a model switch, or an idle gap past the cache TTL.
-	 */
-	private maybeShowCacheMissNotice(message: AssistantMessage): void {
-		if (!this.settingsManager.getShowCacheMissNotices()) return;
-
-		// Entries don't contain `message` yet: message_end fires before persistence.
-		const miss = detectCacheMiss(this.sessionManager.getEntries(), message, this.session.modelRuntime);
-		if (miss) this.addCacheMissNotice(miss);
-	}
-
-	private addCacheMissNotice(miss: CacheMiss): void {
-		const notice = cacheMissNotice(miss);
-		if (!notice) return;
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new Text(theme.fg("warning", notice), 1, 0));
+		renderSessionEntries(InteractiveMode.transcriptHost(this), entries, options);
 	}
 
 	renderInitialMessages(): void {

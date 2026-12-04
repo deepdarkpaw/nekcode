@@ -1,8 +1,12 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
-import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import {
+	containerSink,
+	maybeShowThinkingDropNotice as showThinkingDropNotice,
+	type TranscriptHost,
+} from "../src/modes/shared/transcript-controller.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 const message: AssistantMessage = {
@@ -54,12 +58,16 @@ type NoticeContext = {
 	sessionManager: { getBranch(): Array<{ type: "message"; message: AssistantMessage }> };
 };
 
-const maybeShowThinkingDropNotice = Reflect.get(InteractiveMode.prototype, "maybeShowThinkingDropNotice") as (
-	this: NoticeContext,
-	message: AssistantMessage,
-) => void;
+/** The shared transcript controller's notice, on a host made from the context. */
+const maybeShowThinkingDropNotice = {
+	call: (context: NoticeContext, notice: AssistantMessage) =>
+		showThinkingDropNotice(
+			{ ...context, chat: containerSink(context.chatContainer) } as unknown as TranscriptHost,
+			notice,
+		),
+};
 
-describe("InteractiveMode assistant diagnostics", () => {
+describe("assistant diagnostics (shared transcript controller)", () => {
 	test("shows Anthropic thinking drops when cache miss notices are enabled", () => {
 		initTheme("dark");
 		const enabled = {
