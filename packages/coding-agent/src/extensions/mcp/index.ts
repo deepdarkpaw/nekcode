@@ -1,8 +1,9 @@
 /** Built-in MCP integration: deferred discovery, direct tools, resources, OAuth and /mcp. */
 
 import { join, resolve } from "node:path";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
 import type { SelectItem } from "@earendil-works/pi-tui";
-import { type TSchema, Type } from "typebox";
+import type { TSchema } from "typebox";
 import { CONFIG_DIR_NAME, getAgentDir } from "../../config.ts";
 import { batchToolRegistrations } from "../../core/extensions/loader.ts";
 import type {
@@ -372,7 +373,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const tombstone: ToolDefinition<TSchema, McpToolDetails> = {
 				...definition,
 				exposure: "hidden",
-				parameters: Type.Object({}),
+				parameters: openObject({}),
 				outputSchema: undefined,
 				async execute() {
 					throw new Error(`MCP tool ${definition.label} is not offered by its server now`);

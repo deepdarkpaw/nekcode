@@ -1,4 +1,5 @@
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { type Static, str } from "@earendil-works/pi-schema";
 import type { ToolDefinition } from "../../../core/extensions/types.ts";
 import { STOP_SUBAGENT_DESCRIPTION } from "../prompts/subagent.ts";
 import type { SubagentRegistry } from "../services/subagent-registry.ts";
@@ -10,8 +11,8 @@ import { snapshotSubagent } from "./subagent.ts";
 export const STOP_SUBAGENT_TOOL_NAME = "stop_subagent";
 
 /** Schema from Claude Code TaskStop, with task_id renamed to subagent_id like await. */
-const stopSubagentSchema = Type.Object({
-	subagent_id: Type.String({ description: "The ID of the subagent to stop" }),
+const stopSubagentSchema = openObject({
+	subagent_id: str({ description: "The ID of the subagent to stop" }),
 });
 
 /** Validated stop_subagent arguments. */

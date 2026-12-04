@@ -30,6 +30,25 @@ describe("optional command modules", () => {
 			diagram: expect.stringContaining("───▶"),
 		});
 	});
+	it("does not evaluate TypeBox for the CLI, RPC or interactive host without external extensions", () => {
+		const src = new URL("../src/", import.meta.url);
+		const code = `
+			import { registerHooks } from 'node:module';
+			const hits = [];
+			registerHooks({ load(url, ctx, next) { if (url.includes('/node_modules/typebox/')) hits.push(url); return next(url, ctx); } });
+			const src = ${JSON.stringify(src.href)};
+			await import(src + 'main.ts'); await import(src + 'modes/rpc/rpc-mode.ts');
+			await import(src + 'modes/interactive/interactive-mode.ts');
+			const { loadExtensions } = await import(src + 'core/extensions/loader.ts');
+			await loadExtensions([], process.cwd()); console.log(JSON.stringify(hits));`;
+		const child = spawnSync(
+			process.execPath,
+			["--import", new URL("experimental/source-resolver.ts", src).href, "--input-type=module", "--eval", code],
+			{ encoding: "utf8", env: { ...process.env, NEK_OFFLINE: "1" } },
+		);
+		expect(child.status, child.stderr).toBe(0);
+		expect(JSON.parse(child.stdout)).toEqual([]);
+	});
 	it("loads the MCP runtime, MCP command and updater only on demand", () => {
 		const src = new URL("../src/", import.meta.url);
 		const code = `

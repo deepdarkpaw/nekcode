@@ -1,9 +1,10 @@
 import { createInterface } from "node:readline";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { num, opt, type Static, str } from "@earendil-works/pi-schema";
 import { spawn } from "child_process";
 import { Minimatch } from "minimatch";
 import path from "path";
-import { type Static, Type } from "typebox";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { pathExists, resolveToCwd } from "./path-utils.ts";
@@ -25,12 +26,12 @@ export function relativizeFindResultPath(
 	return hadTrailingSeparator && !posixPath.endsWith("/") ? `${posixPath}/` : posixPath;
 }
 
-const findSchema = Type.Object({
-	pattern: Type.String({
+const findSchema = openObject({
+	pattern: str({
 		description: "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'",
 	}),
-	path: Type.Optional(Type.String({ description: "Directory to search in (default: current directory)" })),
-	limit: Type.Optional(Type.Number({ description: "Maximum number of results (default: 1000)" })),
+	path: opt(str({ description: "Directory to search in (default: current directory)" })),
+	limit: opt(num({ description: "Maximum number of results (default: 1000)" })),
 });
 
 export const findToolSystemPromptContribution = {

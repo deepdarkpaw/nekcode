@@ -1,6 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
 import type { McpFetch, McpTransport } from "@earendil-works/pi-mcp";
-import { type Static, Type } from "typebox";
+import { arr, int, opt, type Static, str } from "@earendil-works/pi-schema";
 import type { ToolDefinition } from "../extensions/types.ts";
 import { webSearchRenderers } from "./renderers/web-search.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -11,18 +12,12 @@ import { createExaSearch, createTavilySearch, type WebSearchProvider } from "./w
 
 export { parseWebSearchResults, type WebSearchProvider } from "./web-search-providers.ts";
 
-const webSearchSchema = Type.Object({
-	query: Type.String({ minLength: 1, description: "A natural-language query describing the information to find." }),
-	objective: Type.Optional(
-		Type.String({ minLength: 1, description: "The goal and preferred sources for this search." }),
-	),
-	num_results: Type.Optional(
-		Type.Integer({ minimum: 1, maximum: 20, description: "Maximum results to return (default: 8)." }),
-	),
-	allowed_domains: Type.Optional(
-		Type.Array(Type.String(), { description: "Only include results from these domains." }),
-	),
-	blocked_domains: Type.Optional(Type.Array(Type.String(), { description: "Exclude results from these domains." })),
+const webSearchSchema = openObject({
+	query: str({ minLength: 1, description: "A natural-language query describing the information to find." }),
+	objective: opt(str({ minLength: 1, description: "The goal and preferred sources for this search." })),
+	num_results: opt(int({ minimum: 1, maximum: 20, description: "Maximum results to return (default: 8)." })),
+	allowed_domains: opt(arr(str(), { description: "Only include results from these domains." })),
+	blocked_domains: opt(arr(str(), { description: "Exclude results from these domains." })),
 });
 
 export type WebSearchToolInput = Static<typeof webSearchSchema>;

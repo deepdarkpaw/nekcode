@@ -1,5 +1,6 @@
 import { relative } from "node:path";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { arr, opt, type Static, str } from "@earendil-works/pi-schema";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { CREATE_PLAN } from "../prompts/tool-descriptions.ts";
 import { planName, planPath, writePlanFile } from "../services/plan-store.ts";
@@ -7,27 +8,27 @@ import { CREATE_PLAN_TOOL_NAME, findPlanById } from "../state/session-state.ts";
 import type { Mode, PlanData, PlanRecord } from "../types.ts";
 import { createPlanRenderers, formatPlanDocument } from "../ui/renderers.ts";
 
-const createPlanSchema = Type.Object({
-	plan_id: Type.Optional(
-		Type.String({
+const createPlanSchema = openObject({
+	plan_id: opt(
+		str({
 			description:
 				"Stable id of an existing plan to rewrite. Omit this field to always create a new plan. Rewriting keeps the existing path and name and increments its revision.",
 		}),
 	),
-	name: Type.Optional(
-		Type.String({
+	name: opt(
+		str({
 			description: "A short 3-4 word name for a new plan. Omit when rewriting an existing plan with plan_id.",
 		}),
 	),
-	overview: Type.String({
+	overview: str({
 		description: "A 1-2 sentence high-level description of the plan that summarizes what will be accomplished",
 	}),
-	plan: Type.String({ description: "A detailed, concrete plan for accomplishing the user's request" }),
-	todos: Type.Optional(
-		Type.Array(
-			Type.Object({
-				content: Type.String({ description: "Description of the todo task" }),
-				id: Type.String({ description: "Unique identifier for the todo" }),
+	plan: str({ description: "A detailed, concrete plan for accomplishing the user's request" }),
+	todos: opt(
+		arr(
+			openObject({
+				content: str({ description: "Description of the todo task" }),
+				id: str({ description: "Unique identifier for the todo" }),
 			}),
 			{ description: "Array of implementation todos" },
 		),

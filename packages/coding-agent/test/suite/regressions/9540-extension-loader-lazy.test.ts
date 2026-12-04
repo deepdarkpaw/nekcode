@@ -21,7 +21,7 @@ vi.mock("jiti/static", () => {
 
 vi.mock("../../../src/core/extensions/virtual-modules.ts", () => {
 	state.virtualModulesLoads++;
-	return { VIRTUAL_MODULES: {} };
+	return { createVirtualModules: async () => ({}) };
 });
 
 import { loadExtensions } from "../../../src/core/extensions/loader.ts";

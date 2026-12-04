@@ -2,7 +2,8 @@ import { constants } from "node:fs";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { int, opt, type Static, str } from "@earendil-works/pi-schema";
 import { processImage } from "../../utils/image-process.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { splitBom } from "../../utils/text.ts";
@@ -18,16 +19,16 @@ import { readRenderers } from "./renderers/read.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
-const readSchema = Type.Object({
-	path: Type.String({ description: "The absolute path of the file to read." }),
-	offset: Type.Optional(
-		Type.Integer({
+const readSchema = openObject({
+	path: str({ description: "The absolute path of the file to read." }),
+	offset: opt(
+		int({
 			description:
 				"The line number to start reading from. Positive values are 1-indexed from the start of the file. Negative values count backwards from the end (e.g. -1 is the last line). Only provide if the file is too large to read at once.",
 		}),
 	),
-	limit: Type.Optional(
-		Type.Integer({
+	limit: opt(
+		int({
 			description: "The number of lines to read. Only provide if the file is too large to read at once.",
 		}),
 	),
