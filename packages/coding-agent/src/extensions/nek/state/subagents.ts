@@ -1,5 +1,18 @@
 import type { SessionEntry } from "../../../core/session-manager.ts";
+import { sliceHead } from "../../../core/tools/truncate.ts";
 import type { SubagentRecord } from "../types.ts";
+
+/** Longest final text a record carries across the RPC boundary, in UTF-16 code units. */
+const RPC_FINAL_TEXT_MAX = 4096;
+
+/**
+ * A record as RPC clients see it (`nek.state`, `nek.subagent`): without the internal `observed` marker, and with the
+ * final text cut to 4096 code units at a character boundary. Persisted and tool snapshots keep the full record.
+ */
+export function toRpcSubagentRecord(record: SubagentRecord): Omit<SubagentRecord, "observed"> {
+	const { observed: _observed, ...snapshot } = record;
+	return snapshot.finalText ? { ...snapshot, finalText: sliceHead(snapshot.finalText, RPC_FINAL_TEXT_MAX) } : snapshot;
+}
 
 /** Only persisted runtime records identify a child; model-written tool arguments are not authoritative. */
 function readRecord(value: unknown, id: string): SubagentRecord | undefined {

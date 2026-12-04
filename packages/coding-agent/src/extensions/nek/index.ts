@@ -9,8 +9,10 @@ import type {
 import { DEFAULT_NEK_CONFIG, loadNekConfig, type NekConfig } from "./config.ts";
 import { type PlanWiring, registerPlanMode, setMode } from "./plan-wiring.ts";
 import { openTodosReminder, TASK_MANAGEMENT } from "./prompts/task-management.ts";
+import { rpcString } from "./rpc-params.ts";
 import { registerSubagentPrompts } from "./services/subagent-role.ts";
 import { createSessionState, replayBranch, todosAreActive } from "./state/session-state.ts";
+import { toRpcSubagentRecord } from "./state/subagents.ts";
 import { describeTodos, openTodos } from "./state/todos.ts";
 import { registerSubagents } from "./subagent-wiring.ts";
 import { createTodoWriteToolDefinition } from "./tools/todo-write.ts";
@@ -73,11 +75,6 @@ function planSummary(
 	};
 }
 
-function subagentSnapshot(record: SubagentRecord): Omit<SubagentRecord, "observed"> {
-	const { observed: _observed, ...snapshot } = record;
-	return { ...snapshot, ...(snapshot.finalText ? { finalText: snapshot.finalText.slice(0, 4096) } : {}) };
-}
-
 /** Build the stable state shape shared with the desktop GUI. */
 export function nekStateSnapshot(nek: NekRuntime) {
 	return {
@@ -85,21 +82,8 @@ export function nekStateSnapshot(nek: NekRuntime) {
 		todos: nek.session.todos.map((todo) => ({ ...todo })),
 		plans: nek.session.plans.map((plan) => planSummary(plan, nek.session.activePlan, nek.session.planStatus)),
 		...(nek.session.activePlan === undefined ? {} : { activePlanPath: nek.session.activePlan }),
-		subagents: nek.getSubagents().map(subagentSnapshot),
+		subagents: nek.getSubagents().map(toRpcSubagentRecord),
 	};
-}
-
-function rpcRecord(params: unknown, method: string): Record<string, unknown> {
-	if (typeof params !== "object" || params === null || Array.isArray(params)) {
-		throw new Error(`${method} params must be an object.`);
-	}
-	return params as Record<string, unknown>;
-}
-
-function rpcString(params: unknown, key: string, method: string): string {
-	const value = rpcRecord(params, method)[key];
-	if (typeof value !== "string" || value.length === 0) throw new Error(`${method} requires a non-empty ${key}.`);
-	return value;
 }
 
 function registerNekRpcHandlers(pi: ExtensionAPI, nek: NekRuntime, planWiring: PlanWiring): void {
