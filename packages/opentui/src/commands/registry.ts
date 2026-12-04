@@ -15,7 +15,6 @@
 
 import type { AppKeybinding } from "@earendil-works/pi-coding-agent/core/keybindings";
 import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
-import type { SharedCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
 import {
 	arminsayshiCommand,
 	changelogCommand,
@@ -27,6 +26,8 @@ import {
 import {
 	compactCommand,
 	copyCommand,
+	debugCommand,
+	newCommand,
 	quitCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import {
@@ -37,14 +38,12 @@ import {
 import type { AutocompleteItem, KeybindingsManager, SlashCommand } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
 import { cloneCommand } from "./clone.ts";
-import { existingPathCompletion } from "./common.ts";
-import { debugCommand } from "./debug.ts";
+import { existingPathCompletion, fromShared } from "./common.ts";
 import { forkCommand } from "./fork.ts";
 import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
 import { modelCommand } from "./model.ts";
-import { newCommand } from "./new.ts";
 import { reloadCommand } from "./reload.ts";
 import { resumeCommand } from "./resume.ts";
 import { scopedModelsCommand } from "./scoped-models.ts";
@@ -84,21 +83,6 @@ export interface CommandDefinition {
 	run(ctx: ModeContext, invocation: CommandInvocation): void | Promise<void>;
 }
 
-/** A command implemented once for both frontends (modes/shared/commands). */
-function fromShared(
-	command: SharedCommand,
-	extras: Pick<CommandDefinition, "getArgumentCompletions"> = {},
-): CommandDefinition {
-	return {
-		...extras,
-		name: command.name,
-		acceptsArgs: command.acceptsArgs,
-		clearEditor: command.clearEditor,
-		...(command.hidden ? { hidden: true } : {}),
-		run: (ctx, invocation) => command.run(ctx.commandContext(), invocation),
-	};
-}
-
 /** All built-in commands, in autocomplete order. */
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	settingsCommand,
@@ -119,12 +103,12 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	trustCommand,
 	loginCommand,
 	logoutCommand,
-	newCommand,
+	fromShared(newCommand),
 	fromShared(compactCommand),
 	resumeCommand,
 	reloadCommand,
 	fromShared(quitCommand),
-	debugCommand,
+	fromShared(debugCommand),
 	fromShared(arminsayshiCommand),
 	fromShared(dementedelvesCommand),
 ];

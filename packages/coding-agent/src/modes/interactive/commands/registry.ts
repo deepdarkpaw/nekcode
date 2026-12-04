@@ -17,7 +17,13 @@ import {
 	nameCommand,
 	sessionCommand,
 } from "../../shared/commands/info.ts";
-import { compactCommand, copyCommand, quitCommand } from "../../shared/commands/session-commands.ts";
+import {
+	compactCommand,
+	copyCommand,
+	debugCommand,
+	newCommand,
+	quitCommand,
+} from "../../shared/commands/session-commands.ts";
 import { exportCommand, importCommand, shareCommand } from "../../shared/commands/transfer-commands.ts";
 
 /** What the built-in commands call on the interactive mode. */
@@ -35,9 +41,7 @@ export interface InteractiveCommandHost {
 	showTrustSelector(): void;
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
 	showLogoutSelector(): void;
-	handleClearCommand(): Promise<void>;
 	handleReloadCommand(): Promise<void>;
-	handleDebugCommand(): void;
 	showSessionSelector(): void;
 }
 
@@ -94,10 +98,10 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	{ name: "trust", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTrustSelector() },
 	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },
 	{ name: "logout", acceptsArgs: false, clearEditor: "after", run: (host) => host.showLogoutSelector() },
-	{ name: "new", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleClearCommand() },
+	fromShared(newCommand),
 	fromShared(compactCommand),
 	{ name: "reload", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleReloadCommand() },
-	{ name: "debug", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleDebugCommand() },
+	fromShared(debugCommand),
 	fromShared(arminsayshiCommand),
 	fromShared(dementedelvesCommand),
 	{ name: "resume", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSessionSelector() },

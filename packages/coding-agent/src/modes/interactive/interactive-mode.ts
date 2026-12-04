@@ -36,7 +36,6 @@ import {
 	type TUI,
 	TuiAltScreen,
 	TuiMainScreen,
-	visibleWidth,
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { spawn } from "child_process";
@@ -46,7 +45,6 @@ import {
 	CONFIG_DIR_NAME,
 	getAgentDir,
 	getAuthPath,
-	getDebugLogPath,
 	getDocsPath,
 	NEK_VERSION,
 	VERSION,
@@ -98,6 +96,7 @@ import { getCwdRelativePath } from "../../utils/paths.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
+import { debugCommand, newCommand } from "../shared/commands/session-commands.ts";
 import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
 import { ExpandableText, isExpandable } from "../shared/expandable-text.ts";
 import {
@@ -2549,6 +2548,10 @@ export class InteractiveMode {
 			showEditorLoader: (message) =>
 				showLoaderInEditorSlot(this.ui, this.editorContainer, () => this.editor, message),
 			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+			debugSnapshot: () => {
+				const width = this.ui.terminal.columns;
+				return { width, height: this.ui.terminal.rows, lines: this.ui.render(width) };
+			},
 		};
 	}
 
@@ -2567,9 +2570,7 @@ export class InteractiveMode {
 			showTrustSelector: () => this.showTrustSelector(),
 			handleLoginCommand: (providerRef) => this.handleLoginCommand(providerRef),
 			showLogoutSelector: () => this.showOAuthSelector("logout"),
-			handleClearCommand: () => this.handleClearCommand(),
 			handleReloadCommand: () => this.handleReloadCommand(),
-			handleDebugCommand: () => this.handleDebugCommand(),
 			showSessionSelector: () => this.showSessionSelector(),
 		};
 	}
@@ -5306,52 +5307,13 @@ export class InteractiveMode {
 		return keyDisplayText(action);
 	}
 
+	/** The new-session key: like /new, without touching the editor text. */
 	private async handleClearCommand(): Promise<void> {
-		this.clearStatusIndicator();
-		try {
-			const result = await this.runtimeHost.newSession();
-			if (result.cancelled) {
-				return;
-			}
-			this.chatContainer.addChild(new Spacer(1));
-			this.chatContainer.addChild(new Text(`${theme.fg("accent", "✓ New session started")}`, 1, 1));
-			this.ui.requestRender();
-		} catch (error: unknown) {
-			await this.handleFatalRuntimeError("Failed to create session", error);
-		}
+		await newCommand.run(this.createSharedCommandContext(), { args: undefined, text: "/new" });
 	}
 
 	private handleDebugCommand(): void {
-		const width = this.ui.terminal.columns;
-		const height = this.ui.terminal.rows;
-		const allLines = this.ui.render(width);
-
-		const debugLogPath = getDebugLogPath();
-		const debugData = [
-			`Debug output at ${new Date().toISOString()}`,
-			`Terminal: ${width}x${height}`,
-			`Total lines: ${allLines.length}`,
-			"",
-			"=== All rendered lines with visible widths ===",
-			...allLines.map((line, idx) => {
-				const vw = visibleWidth(line);
-				const escaped = JSON.stringify(line);
-				return `[${idx}] (w=${vw}) ${escaped}`;
-			}),
-			"",
-			"=== Agent messages (JSONL) ===",
-			...this.session.messages.map((msg) => JSON.stringify(msg)),
-			"",
-		].join("\n");
-
-		fs.mkdirSync(path.dirname(debugLogPath), { recursive: true });
-		fs.writeFileSync(debugLogPath, debugData);
-
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(
-			new Text(`${theme.fg("accent", "✓ Debug log written")}\n${theme.fg("muted", debugLogPath)}`, 1, 1),
-		);
-		this.ui.requestRender();
+		void debugCommand.run(this.createSharedCommandContext(), { args: undefined, text: "/debug" });
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {

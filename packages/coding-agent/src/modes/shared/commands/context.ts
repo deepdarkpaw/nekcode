@@ -11,6 +11,7 @@ import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { SettingsManager } from "../../../core/settings-manager.ts";
 import type { ShareLoader } from "../../interactive/session-share.ts";
 import { getMarkdownTheme } from "../../interactive/theme/theme.ts";
+import type { DebugSnapshot } from "./session-commands.ts";
 
 /** The chat part of the transcript (`chatContainer` in the built-in TUI, `ChatList` in OpenTUI). */
 export interface CommandChat {
@@ -40,6 +41,8 @@ export interface CommandContext {
 	showEditorLoader(message: string): ShareLoader;
 	/** Report a fatal runtime error, record the crash, restore the terminal and exit. */
 	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
+	/** Terminal size and every rendered line, for the debug log. */
+	debugSnapshot(): DebugSnapshot;
 }
 
 /** A parsed command line. */

@@ -15,13 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
-import {
-	APP_NAME,
-	APP_TITLE,
-	CONFIG_DIR_NAME,
-	getDebugLogPath,
-	NEK_VERSION,
-} from "@earendil-works/pi-coding-agent/config";
+import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -140,6 +134,10 @@ import {
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
 import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
 import {
+	type DebugSnapshot,
+	writeDebugLog,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
+import {
 	EscapeHandlerStack,
 	type ReleaseEscapeHandler,
 } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
@@ -180,7 +178,6 @@ import {
 	TruncatedText,
 	type TUI,
 	type TuiMode,
-	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { BoxRenderable, CliRenderEvents, type CliRenderer, type KeyEvent, MouseButton } from "@opentui/core";
 import { ComponentHostRenderable } from "../bridge/component-host.ts";
@@ -2158,6 +2155,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			confirm: (title, message) => this.dialogs.confirm({ title, message }),
 			showEditorLoader: (message) => this.showLoaderOverlay(message),
 			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+			debugSnapshot: () => this.debugSnapshot(),
 		};
 	}
 
@@ -2618,27 +2616,18 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	/** Write the rendered screen and the session messages to the debug log. Returns its path. */
-	writeDebugLog(): string {
+	/** Terminal size and every rendered line (transcript and regions), for the debug log. */
+	private debugSnapshot(): DebugSnapshot {
 		const ui = this.requireUi();
-		const width = ui.renderer.width;
-		const height = ui.renderer.height;
-		const allLines = [...ui.transcript.renderedLines(), ...ui.regionHosts.flatMap((host) => [...host.renderedLines])];
-		const debugLogPath = getDebugLogPath();
-		const debugData = [
-			`Debug output at ${new Date().toISOString()}`,
-			`Terminal: ${width}x${height}`,
-			`Total lines: ${allLines.length}`,
-			"",
-			"=== All rendered lines with visible widths ===",
-			...allLines.map((line, index) => `[${index}] (w=${visibleWidth(line)}) ${JSON.stringify(line)}`),
-			"",
-			"=== Agent messages (JSONL) ===",
-			...this.session.messages.map((message) => JSON.stringify(message)),
-			"",
-		].join("\n");
-		fs.mkdirSync(path.dirname(debugLogPath), { recursive: true });
-		fs.writeFileSync(debugLogPath, debugData);
-		return debugLogPath;
+		return {
+			width: ui.renderer.width,
+			height: ui.renderer.height,
+			lines: [...ui.transcript.renderedLines(), ...ui.regionHosts.flatMap((host) => [...host.renderedLines])],
+		};
+	}
+
+	writeDebugLog(): string {
+		return writeDebugLog(this.debugSnapshot(), this.session.messages);
 	}
 
 	async runExternal<T>(task: () => Promise<T>): Promise<T> {

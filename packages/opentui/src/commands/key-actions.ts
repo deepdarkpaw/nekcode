@@ -5,11 +5,11 @@
  * configurable keybindings; never match literal keys here.
  */
 
+import { newCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import { copyToClipboard } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import type { ModeContext } from "../mode/mode-context.ts";
 import { forkCommand } from "./fork.ts";
 import { modelCommand } from "./model.ts";
-import { newCommand } from "./new.ts";
 import type { CommandDefinition, CommandInvocation, KeyActionDefinition } from "./registry.ts";
 import { resumeCommand } from "./resume.ts";
 import { treeCommand } from "./tree.ts";
@@ -69,7 +69,7 @@ export const BUILTIN_KEY_ACTIONS: readonly KeyActionDefinition[] = [
 	{ id: "app.model.cycleBackward", run: (ctx) => cycleModel(ctx, "backward") },
 	{ id: "app.model.select", run: runCommand(modelCommand) },
 	{ id: "app.message.copy", run: copyLastAssistantMessage },
-	{ id: "app.session.new", run: runCommand(newCommand) },
+	{ id: "app.session.new", run: (ctx) => newCommand.run(ctx.commandContext(), { args: undefined, text: "/new" }) },
 	{ id: "app.session.tree", run: runCommand(treeCommand) },
 	{ id: "app.session.fork", run: runCommand(forkCommand) },
 	{ id: "app.session.resume", run: runCommand(resumeCommand) },
