@@ -58,15 +58,12 @@ export async function listSessions(
 	command: { cwd?: string; all?: boolean; limit?: number },
 ): Promise<RpcSessionSummary[]> {
 	const cwd = command.cwd === undefined ? ctx.cwd : resolvePath(command.cwd);
+	// The GUI shows sessions but does not search their text: list without it. The list comes newest first.
 	const infos = command.all
-		? await SessionManager.listAll(ctx.configuredSessionDir)
-		: await SessionManager.list(cwd, ctx.configuredSessionDir);
+		? await SessionManager.listAllMetadata(ctx.configuredSessionDir)
+		: await SessionManager.listMetadata(cwd, ctx.configuredSessionDir);
 	const limit = command.limit === undefined ? DEFAULT_SESSION_LIMIT : Math.max(1, Math.floor(command.limit));
-	return infos
-		.slice()
-		.sort((left, right) => right.modified.getTime() - left.modified.getTime())
-		.slice(0, limit)
-		.map(toSessionSummary);
+	return infos.slice(0, limit).map(toSessionSummary);
 }
 
 /**

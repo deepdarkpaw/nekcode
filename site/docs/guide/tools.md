@@ -141,7 +141,7 @@ README.md
 执行 shell 命令，返回 stdout 和 stderr；退出码非零时作为错误报告并附上输出。
 
 - 默认没有超时，模型可以为可能挂起的命令设置 `timeout`（秒）。
-- 输出只保留最后 2000 行或 50KB，完整输出保存到临时文件并给出路径。
+- 输出只保留最后 2000 行或 50KB，完整输出保存到临时文件并给出路径。磁盘写入跟不上时命令会暂停输出，等写盘追上后继续；写入失败或输出来源不支持暂停而积压过多时，路径后会注明"incomplete"及原因。
 - 每条命令在一个新的非交互 Bash 进程里执行：别名默认不展开，交互式 shell 的启动文件通常不会加载。需要别名或环境准备时用 `shellCommandPrefix`，见 [Shell 命令配置](/platform/shell)。
 - Windows 上默认使用 Git Bash。
 - 命令能拿到当前会话的信息：`NEK_SESSION_ID`、`NEK_SESSION_FILE`、`NEK_PROVIDER`、`NEK_MODEL`、`NEK_REASONING_LEVEL`，见 [环境变量](/reference/environment-variables#shell-env)。

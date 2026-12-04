@@ -62,34 +62,53 @@ export function createReadStateStore(
 	maxEntries: number = DEFAULT_READ_STATE_ENTRIES,
 	maxBytes: number = DEFAULT_READ_STATE_BYTES,
 ): ReadStateStore {
-	const records = new Map<string, ReadStateRecord>();
-	let totalBytes = 0;
+	return createBoundedStore(maxEntries, maxBytes, true);
+}
 
-	const sizeOf = (record: ReadStateRecord): number => Buffer.byteLength(record.content, "utf-8");
+/**
+ * Create the host's store: it keeps the evidence of each read (key, time, range) but not the file content, which
+ * the host never reads back (write only checks that a record exists). Records still weigh the bytes they read, and
+ * eviction is the same as `createReadStateStore`'s, so the same reads count as evidence; a large write or edit no
+ * longer keeps the file's text in memory. A store an SDK caller injects keeps the content.
+ */
+export function createReadEvidenceStore(
+	maxEntries: number = DEFAULT_READ_STATE_ENTRIES,
+	maxBytes: number = DEFAULT_READ_STATE_BYTES,
+): ReadStateStore {
+	return createBoundedStore(maxEntries, maxBytes, false);
+}
+
+function createBoundedStore(maxEntries: number, maxBytes: number, keepContent: boolean): ReadStateStore {
+	/** `bytes` is the size of the content read, kept even when the content is not. */
+	const records = new Map<string, { record: ReadStateRecord; bytes: number }>();
+	let totalBytes = 0;
 
 	const evict = (): void => {
 		while ((records.size > maxEntries || totalBytes > maxBytes) && records.size > 1) {
-			const oldest = records.keys().next();
+			const oldest = records.entries().next();
 			if (oldest.done) return;
-			const record = records.get(oldest.value);
-			if (record) totalBytes -= sizeOf(record);
-			records.delete(oldest.value);
+			totalBytes -= oldest.value[1].bytes;
+			records.delete(oldest.value[0]);
 		}
 	};
 
 	return {
 		get(absolutePath) {
-			return records.get(readStateKey(absolutePath));
+			return records.get(readStateKey(absolutePath))?.record;
 		},
 		set(absolutePath, record) {
 			const key = readStateKey(absolutePath);
 			const previous = records.get(key);
 			if (previous) {
-				totalBytes -= sizeOf(previous);
+				totalBytes -= previous.bytes;
 				records.delete(key);
 			}
-			records.set(key, record);
-			totalBytes += sizeOf(record);
+			const bytes = Buffer.byteLength(record.content, "utf-8");
+			records.set(key, {
+				record: keepContent || record.content === "" ? record : { ...record, content: "" },
+				bytes,
+			});
+			totalBytes += bytes;
 			evict();
 		},
 		clear() {

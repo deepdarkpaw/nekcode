@@ -202,6 +202,21 @@ describe("durable session listing", () => {
 		expect(sessions.find((session) => session.firstMessage === "jsonl only")?.path).toBe(pending.getSessionFile());
 	});
 
+	it("lists metadata only without the message text, for database and JSONL sessions", async () => {
+		const directory = dir();
+		persisted(directory, "database session");
+		const pending = JsonlSessionManager.create("/work/project", directory);
+		pending.appendMessage({ role: "user", content: "jsonl session", timestamp: Date.now() });
+
+		const full = await SessionManager.list("/work/project", directory);
+		const metadata = await SessionManager.listMetadata("/work/project", directory);
+		expect(full.every((session) => session.allMessagesText.length > 0)).toBe(true);
+		expect(metadata.map((session) => session.allMessagesText)).toEqual(["", ""]);
+		const strip = (sessions: typeof full) => sessions.map((session) => ({ ...session, allMessagesText: "" }));
+		expect(metadata).toEqual(strip(full));
+		expect(await SessionManager.listAllMetadata(directory)).toEqual(strip(await SessionManager.listAll(directory)));
+	});
+
 	it("reads a fresh sidecar instead of the database and rebuilds a stale one", async () => {
 		const directory = dir();
 		const database = persisted(directory, "real first message");

@@ -29,6 +29,32 @@ describe("read state replay in sessions", () => {
 		for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 	});
 
+	it("keeps read evidence, not file content, for a large write the session made", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "read-evidence-suite-"));
+		directories.push(cwd);
+		const path = join(cwd, "large.txt");
+		const large = `${"0123456789".repeat(200_000)}\n`;
+		const harness = await createHarness({
+			// A compaction would clear the read state; this test is about what one record holds.
+			settings: { compaction: { enabled: false } },
+			responses: [
+				fauxAssistantMessage(fauxToolCall("write", { path, content: large }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("written"),
+				fauxAssistantMessage(fauxToolCall("write", { path, content: "small\n" }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("overwritten"),
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.prompt("write a large file");
+		const store = (
+			harness.session as unknown as { _readState: { get(path: string): { content: string } | undefined } }
+		)._readState;
+		expect(store.get(path)?.content).toBe("");
+		// The evidence still authorizes overwriting the file.
+		await harness.session.prompt("overwrite it");
+		expect(toolResults(harness, "write").map((result) => result.isError)).toEqual([false, false]);
+	});
+
 	it("restores a read on reopen so write succeeds", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "read-replay-suite-"));
 		const sessionDir = join(cwd, "sessions");

@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createReadStateStore, DEFAULT_READ_STATE_ENTRIES, readStateKey } from "../src/core/tools/read-state.ts";
+import {
+	createReadEvidenceStore,
+	createReadStateStore,
+	DEFAULT_READ_STATE_ENTRIES,
+	readStateKey,
+} from "../src/core/tools/read-state.ts";
 
 /** Whether this process may create file symlinks; Windows needs developer mode or elevation. */
 function canCreateFileSymlink(dir: string): boolean {
@@ -98,5 +103,22 @@ describe("read state store", () => {
 		writeFileSync(path, "long content\n");
 		store.set(path, { content: "long content\n", timestamp: 1, offset: undefined, limit: undefined });
 		expect(store.get(path)?.content).toBe("long content\n");
+	});
+
+	it("the host's evidence store keeps the read but not the content, and evicts by the bytes read", () => {
+		const store = createReadEvidenceStore(DEFAULT_READ_STATE_ENTRIES, 10);
+		const [first, second] = ["first.ts", "second.ts"].map((name) => {
+			const path = join(dir, name);
+			writeFileSync(path, "x\n");
+			return path;
+		});
+		store.set(first!, { content: "123456", timestamp: 1, offset: 2, limit: 3 });
+		expect(store.get(first!)).toEqual({ content: "", timestamp: 1, offset: 2, limit: 3 });
+		// 6 + 6 bytes read exceed the 10-byte budget: the older record goes, as in a store that keeps content.
+		store.set(second!, { content: "abcdef", timestamp: 2, offset: undefined, limit: undefined });
+		expect(store.get(first!)).toBeUndefined();
+		expect(store.get(second!)).toEqual({ content: "", timestamp: 2, offset: undefined, limit: undefined });
+		store.clear();
+		expect(store.get(second!)).toBeUndefined();
 	});
 });

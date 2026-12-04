@@ -46,7 +46,13 @@ export function spawnProcessSync(
  * us reading, while a quiet inherited handle (e.g. a Windows daemonized descendant
  * that never lets `close` fire) still releases us after the grace elapses.
  */
-export function waitForChildProcess(child: ChildProcess): Promise<number | null> {
+export function waitForChildProcess(
+	child: ChildProcess,
+	options: {
+		/** The caller paused stdout/stderr (flow control): output is still in the pipes, so keep waiting for it. */
+		holding?: () => boolean;
+	} = {},
+): Promise<number | null> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		let exited = false;
@@ -87,7 +93,10 @@ export function waitForChildProcess(child: ChildProcess): Promise<number | null>
 
 		const armIdleTimer = () => {
 			if (postExitTimer) clearTimeout(postExitTimer);
-			postExitTimer = setTimeout(() => finalize(exitCode), EXIT_STDIO_GRACE_MS);
+			postExitTimer = setTimeout(() => {
+				if (options.holding?.()) armIdleTimer();
+				else finalize(exitCode);
+			}, EXIT_STDIO_GRACE_MS);
 		};
 
 		const onData = () => {

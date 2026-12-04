@@ -38,6 +38,7 @@ import {
 	isDatabaseFile,
 	listAllSessionFiles,
 	listSessionFilesFromDir,
+	type SessionListOptions,
 } from "./session-listing.ts";
 import { type SessionSyncChanges, SessionTree } from "./session-tree.ts";
 
@@ -594,15 +595,19 @@ export class SessionManager extends SessionTree {
 		onProgress?: SessionListProgress,
 		signal?: AbortSignal,
 	): Promise<SessionInfo[]> {
-		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
-		const resolvedCwd = resolvePath(cwd);
-		const includeSession = (session: SessionInfo) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
-		const progress: SessionListProgress | undefined = onProgress
-			? (loaded, total, partialSessions) => onProgress(loaded, total, partialSessions?.filter(includeSession))
-			: undefined;
-		const sessions = (await listSessionFilesFromDir(dir, progress, signal)).filter(includeSession);
-		return sortSessionInfos(sessions);
+		return listCwdSessions(cwd, sessionDir, onProgress, signal, {});
+	}
+
+	/** `list` without the text of the messages (`allMessagesText` is empty), for showing rather than searching. */
+	static async listMetadata(cwd: string, sessionDir?: string): Promise<SessionInfo[]> {
+		return listCwdSessions(cwd, sessionDir, undefined, undefined, { metadataOnly: true });
+	}
+
+	/** `listAll` without the text of the messages (`allMessagesText` is empty), for showing rather than searching. */
+	static async listAllMetadata(sessionDir?: string): Promise<SessionInfo[]> {
+		return listEverySession(sessionDir ? normalizePath(sessionDir) : undefined, undefined, undefined, {
+			metadataOnly: true,
+		});
 	}
 
 	/**
@@ -632,10 +637,39 @@ export class SessionManager extends SessionTree {
 			typeof sessionDirOrOnProgress === "string" || typeof onProgressOrSignal === "function"
 				? signal
 				: (onProgressOrSignal ?? signal);
-		abortSignal?.throwIfAborted();
-		if (customSessionDir) {
-			return sortSessionInfos(await listSessionFilesFromDir(customSessionDir, progress, abortSignal));
-		}
-		return listAllSessionFiles(getSessionsDir(), progress, abortSignal);
+		return listEverySession(customSessionDir, progress, abortSignal, {});
 	}
+}
+
+/** Sessions of `cwd`, newest first (see `SessionManager.list`). */
+async function listCwdSessions(
+	cwd: string,
+	sessionDir: string | undefined,
+	onProgress: SessionListProgress | undefined,
+	signal: AbortSignal | undefined,
+	options: SessionListOptions,
+): Promise<SessionInfo[]> {
+	const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+	const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+	const resolvedCwd = resolvePath(cwd);
+	const includeSession = (session: SessionInfo) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
+	const progress: SessionListProgress | undefined = onProgress
+		? (loaded, total, partialSessions) => onProgress(loaded, total, partialSessions?.filter(includeSession))
+		: undefined;
+	const sessions = (await listSessionFilesFromDir(dir, progress, signal, options)).filter(includeSession);
+	return sortSessionInfos(sessions);
+}
+
+/** Sessions of a custom session directory, or of every project directory, newest first (see `SessionManager.listAll`). */
+async function listEverySession(
+	customSessionDir: string | undefined,
+	progress: SessionListProgress | undefined,
+	abortSignal: AbortSignal | undefined,
+	options: SessionListOptions,
+): Promise<SessionInfo[]> {
+	abortSignal?.throwIfAborted();
+	if (customSessionDir) {
+		return sortSessionInfos(await listSessionFilesFromDir(customSessionDir, progress, abortSignal, options));
+	}
+	return listAllSessionFiles(getSessionsDir(), progress, abortSignal, options);
 }

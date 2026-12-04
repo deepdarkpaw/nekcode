@@ -1,7 +1,4 @@
-import { randomBytes } from "node:crypto";
-import { createWriteStream, type WriteStream } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { type OutputFlowControl, OutputSpillFile } from "./output-spill.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail } from "./truncate.ts";
 
 export interface OutputAccumulatorOptions {
@@ -16,11 +13,6 @@ export interface OutputSnapshot {
 	fullOutputPath?: string;
 }
 
-function defaultTempFilePath(prefix: string): string {
-	const id = randomBytes(8).toString("hex");
-	return join(tmpdir(), `${prefix}-${id}.log`);
-}
-
 function byteLength(text: string): number {
 	return Buffer.byteLength(text, "utf-8");
 }
@@ -30,9 +22,10 @@ function byteLength(text: string): number {
  *
  * Appends decode chunks with a streaming UTF-8 decoder, keeps only a decoded
  * tail for display snapshots, and opens a temp file when the full output needs
- * to be preserved.
+ * to be preserved. Output waiting for that file is bounded: as `OutputFlowControl`
+ * the accumulator asks its producer to pause while the disk falls behind.
  */
-export class OutputAccumulator {
+export class OutputAccumulator implements OutputFlowControl {
 	private readonly maxLines: number;
 	private readonly maxBytes: number;
 	private readonly maxRollingBytes: number;
@@ -51,8 +44,8 @@ export class OutputAccumulator {
 	private hasOpenLine = false;
 	private finished = false;
 
-	private tempFilePath: string | undefined;
-	private tempFileStream: WriteStream | undefined;
+	private spill: OutputSpillFile | undefined;
+	private spillClosed = false;
 
 	constructor(options: OutputAccumulatorOptions = {}) {
 		this.maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
@@ -69,12 +62,22 @@ export class OutputAccumulator {
 		this.totalRawBytes += data.length;
 		this.appendDecodedText(this.decoder.decode(data, { stream: true }));
 
-		if (this.tempFileStream || this.shouldUseTempFile()) {
+		if (this.spill || this.shouldUseTempFile()) {
 			this.ensureTempFile();
-			this.tempFileStream?.write(data);
+			this.spill?.write(data);
 		} else if (data.length > 0) {
 			this.rawChunks.push(data);
 		}
+	}
+
+	/** The full-output file falls behind: the producer should stop delivering until `onResume`. */
+	get paused(): boolean {
+		return this.spill?.paused ?? false;
+	}
+
+	onResume(listener: () => void): void {
+		if (this.spill) this.spill.onResume(listener);
+		else listener();
 	}
 
 	finish(): void {
@@ -116,31 +119,19 @@ export class OutputAccumulator {
 		return {
 			content: truncation.content,
 			truncation,
-			fullOutputPath: this.tempFilePath,
+			fullOutputPath: this.spill?.path,
 		};
 	}
 
+	/** Finish the full-output file, if any; resolves once it is written or failed (see `fullOutputIncomplete`). */
 	async closeTempFile(): Promise<void> {
-		if (!this.tempFileStream) {
-			return;
-		}
+		this.spillClosed = true;
+		await this.spill?.close();
+	}
 
-		const stream = this.tempFileStream;
-		this.tempFileStream = undefined;
-
-		await new Promise<void>((resolve, reject) => {
-			const onError = (error: Error) => {
-				stream.off("finish", onFinish);
-				reject(error);
-			};
-			const onFinish = () => {
-				stream.off("error", onError);
-				resolve();
-			};
-			stream.once("error", onError);
-			stream.once("finish", onFinish);
-			stream.end();
-		});
+	/** Why the full-output file does not hold all of the output (final once `closeTempFile` resolved). */
+	get fullOutputIncomplete(): string | undefined {
+		return this.spill?.incomplete;
 	}
 
 	getLastLineBytes(): number {
@@ -211,13 +202,12 @@ export class OutputAccumulator {
 	}
 
 	private ensureTempFile(): void {
-		if (this.tempFilePath) {
+		if (this.spill || this.spillClosed) {
 			return;
 		}
-		this.tempFilePath = defaultTempFilePath(this.tempFilePrefix);
-		this.tempFileStream = createWriteStream(this.tempFilePath);
+		this.spill = new OutputSpillFile(this.tempFilePrefix);
 		for (const chunk of this.rawChunks) {
-			this.tempFileStream.write(chunk);
+			this.spill.write(chunk);
 		}
 		this.rawChunks = [];
 	}
