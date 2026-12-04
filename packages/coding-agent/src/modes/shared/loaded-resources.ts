@@ -1,18 +1,18 @@
 /**
  * Startup listing of loaded resources (context files, skills, prompts, extensions, themes) and their
- * diagnostics. Same output as the interactive mode's `showLoadedResources`.
+ * diagnostics, shown above the chat by both frontends (built-in TUI and OpenTUI).
  */
 
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentSession } from "@earendil-works/pi-coding-agent/core/agent-session";
-import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/resource-loader";
-import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
-import * as ResourceDisplay from "@earendil-works/pi-coding-agent/modes/interactive/resource-display";
-import { type ThemeColor, theme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
-import { ExpandableText } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
-import { getCwdRelativePath } from "@earendil-works/pi-coding-agent/utils/paths";
 import { type Container, Spacer, Text } from "@earendil-works/pi-tui";
+import type { AgentSession } from "../../core/agent-session.ts";
+import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
+import type { SourceInfo } from "../../core/source-info.ts";
+import { getCwdRelativePath } from "../../utils/paths.ts";
+import * as ResourceDisplay from "../interactive/resource-display.ts";
+import { type ThemeColor, theme } from "../interactive/theme/theme.ts";
+import { ExpandableText } from "./expandable-text.ts";
 
 type ResourceItem = ResourceDisplay.ResourceItem;
 type ScopeGroup = ResourceDisplay.ScopeGroup;
@@ -21,6 +21,8 @@ const buildScopeGroups = ResourceDisplay.buildScopeGroups;
 
 export interface LoadedResourcesOptions {
 	session: AgentSession;
+	/** Session cwd; context files under it are listed relative to it. */
+	cwd: string;
 	/** Show the listing (not only diagnostics). */
 	showListing: boolean;
 	/** Show diagnostics. */
@@ -42,7 +44,7 @@ function formatExtensionDisplayPath(p: string): string {
 }
 
 function getShortPath(fullPath: string, sourceInfo?: SourceInfo): string {
-	return ResourceDisplay.getPackageRelativePath(fullPath, sourceInfo) || formatDisplayPath(fullPath);
+	return ResourceDisplay.getPackageRelativePath(fullPath, sourceInfo) ?? formatDisplayPath(fullPath);
 }
 
 function getCompactPathLabel(resourcePath: string, sourceInfo?: SourceInfo): string {
@@ -78,7 +80,7 @@ export function renderLoadedResources(container: Container, options: LoadedResou
 	const { session, showListing, showDiagnostics } = options;
 	if (!showListing && !showDiagnostics) return;
 	const loader = session.resourceLoader;
-	const cwd = path.resolve(session.sessionManager.getCwd());
+	const cwd = path.resolve(options.cwd);
 	const formatContextPath = (p: string): string => {
 		const absolutePath = path.isAbsolute(p) ? path.resolve(p) : path.resolve(cwd, p);
 		return getCwdRelativePath(absolutePath, cwd) ?? formatDisplayPath(absolutePath);

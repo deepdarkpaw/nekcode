@@ -131,6 +131,7 @@ import {
 	registerProcessLifecycleHandlers,
 	suspendToBackground,
 } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
+import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/shared/loaded-resources";
 import {
 	createPromptInputState,
 	flushCompactionQueue,
@@ -190,7 +191,6 @@ import { createUiTheme, type UiTheme } from "../theme/ui-theme.ts";
 import { DialogFrame } from "../ui/dialog-frame.ts";
 import { openDialog, showConfirmDialog, showEditorDialog, showInputDialog, showSelectDialog } from "../ui/dialogs.ts";
 import { OverlayStack } from "../ui/overlay-stack.ts";
-import { renderLoadedResources } from "./loaded-resources.ts";
 import {
 	type ComponentFactory,
 	type DialogApi,
@@ -961,6 +961,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		const showListing = (this.options.verbose ?? false) || !this.settingsManager.getQuietStartup();
 		renderLoadedResources(this.transcript.resourcesContainer, {
 			session: this.session,
+			cwd: this.sessionManager.getCwd(),
 			showListing,
 			showDiagnostics: true,
 			expanded: this.getStartupExpansionState(),

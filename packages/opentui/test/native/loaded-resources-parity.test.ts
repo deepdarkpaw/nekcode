@@ -3,8 +3,8 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent/core/agent-se
 import { createSyntheticSourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import { initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/shared/loaded-resources";
 import { Container } from "@earendil-works/pi-tui";
-import { renderLoadedResources } from "../../src/mode/loaded-resources.ts";
 
 beforeAll(() => initTheme("dark", false));
 
@@ -58,6 +58,7 @@ describe("native resource listing parity", () => {
 			const native = new Container();
 			renderLoadedResources(native, {
 				session,
+				cwd: "/workspace",
 				showListing: true,
 				showDiagnostics: true,
 				expanded,
