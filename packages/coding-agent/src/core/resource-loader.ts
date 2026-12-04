@@ -479,12 +479,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 	}
 
-	async loadProjectTrustExtensions(): Promise<LoadExtensionsResult> {
+	async loadProjectTrustExtensions(resolvedPackages?: Map<string, string>): Promise<LoadExtensionsResult> {
 		// Force untrusted project settings for the bootstrap pass. This keeps project-local
 		// extensions/packages out while still loading user/global and temporary CLI extensions.
 		this.settingsManager.setProjectTrusted(false);
 		await this.settingsManager.reload();
-		return this.loadCurrentExtensionSet({ includeInlineFactories: true });
+		return this.loadCurrentExtensionSet({ includeInlineFactories: true, resolvedPackages });
 	}
 
 	async reload(options?: ResourceLoaderReloadOptions): Promise<void> {
@@ -495,17 +495,22 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 
 		let preTrustExtensions: LoadExtensionsResult | undefined;
+		const resolvedPackages = options?.resolveProjectTrust ? new Map<string, string>() : undefined;
 		if (options?.resolveProjectTrust) {
-			preTrustExtensions = await this.loadProjectTrustExtensions();
+			preTrustExtensions = await this.loadProjectTrustExtensions(resolvedPackages);
 			const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
 			this.settingsManager.setProjectTrusted(projectTrusted);
 		}
 
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
-		const resolvedPaths = await this.packageManager.resolve();
+		const resolvedPaths = await this.packageManager.resolve(
+			undefined,
+			this.noExtensions ? ["skills", "prompts", "themes"] : undefined,
+		);
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
+			resolvedPackages,
 		});
 		this.cliPackageResources = { skills: cliExtensionPaths.skills, prompts: cliExtensionPaths.prompts };
 		// Kept on the instance so post-reload passes (extendResources) can still resolve package metadata.
@@ -651,10 +656,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.loaded = true;
 	}
 
-	private async loadCurrentExtensionSet(options: { includeInlineFactories: boolean }): Promise<LoadExtensionsResult> {
-		const resolvedPaths = await this.packageManager.resolve();
+	private async loadCurrentExtensionSet(options: {
+		includeInlineFactories: boolean;
+		resolvedPackages?: Map<string, string>;
+	}): Promise<LoadExtensionsResult> {
+		const resolvedPaths = await this.packageManager.resolve(undefined, this.noExtensions ? [] : ["extensions"]);
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
+			resourceTypes: ["extensions"],
+			resolvedPackages: options.resolvedPackages,
 		});
 		const enabledExtensions = resolvedPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
 		const cliEnabledExtensions = cliExtensionPaths.extensions.filter((r) => r.enabled).map((r) => r.path);

@@ -118,7 +118,10 @@ export interface ConfiguredPackage {
 }
 
 export interface PackageManager {
-	resolve(onMissing?: (source: string) => Promise<MissingSourceAction>): Promise<ResolvedPaths>;
+	resolve(
+		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		resourceTypes?: readonly ResourceType[],
+	): Promise<ResolvedPaths>;
 	install(source: string, options?: { local?: boolean }): Promise<void>;
 	installAndPersist(source: string, options?: { local?: boolean }): Promise<void>;
 	remove(source: string, options?: { local?: boolean }): Promise<void>;
@@ -127,7 +130,12 @@ export interface PackageManager {
 	listConfiguredPackages(): ConfiguredPackage[];
 	resolveExtensionSources(
 		sources: string[],
-		options?: { local?: boolean; temporary?: boolean },
+		options?: {
+			local?: boolean;
+			temporary?: boolean;
+			resourceTypes?: readonly ResourceType[];
+			resolvedPackages?: Map<string, string>;
+		},
 	): Promise<ResolvedPaths>;
 	addSourceToSettings(source: string, options?: { local?: boolean }): boolean;
 	removeSourceFromSettings(source: string, options?: { local?: boolean }): boolean;
@@ -175,6 +183,7 @@ interface GitUpdateTarget extends ConfiguredUpdateSource {
 }
 
 interface ResourceAccumulator {
+	readonly types: readonly ResourceType[];
 	extensions: Map<string, { metadata: PathMetadata; enabled: boolean }>;
 	skills: Map<string, { metadata: PathMetadata; enabled: boolean }>;
 	prompts: Map<string, { metadata: PathMetadata; enabled: boolean }>;
@@ -703,8 +712,12 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
-	async resolve(onMissing?: (source: string) => Promise<MissingSourceAction>): Promise<ResolvedPaths> {
-		const accumulator = this.createAccumulator();
+	async resolve(
+		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		resourceTypes?: readonly ResourceType[],
+	): Promise<ResolvedPaths> {
+		const accumulator = this.createAccumulator(resourceTypes);
+		if (accumulator.types.length === 0) return this.toResolvedPaths(accumulator);
 		const globalSettings = this.settingsManager.getGlobalSettings();
 		const projectSettings = this.settingsManager.getProjectSettings();
 
@@ -724,7 +737,7 @@ export class DefaultPackageManager implements PackageManager {
 		const globalBaseDir = this.agentDir;
 		const projectBaseDir = join(this.cwd, CONFIG_DIR_NAME);
 
-		for (const resourceType of RESOURCE_TYPES) {
+		for (const resourceType of accumulator.types) {
 			const target = this.getTargetMap(accumulator, resourceType);
 			const globalEntries = (globalSettings[resourceType] ?? []) as string[];
 			const projectEntries = (projectSettings[resourceType] ?? []) as string[];
@@ -759,12 +772,17 @@ export class DefaultPackageManager implements PackageManager {
 
 	async resolveExtensionSources(
 		sources: string[],
-		options?: { local?: boolean; temporary?: boolean },
+		options?: {
+			local?: boolean;
+			temporary?: boolean;
+			resourceTypes?: readonly ResourceType[];
+			resolvedPackages?: Map<string, string>;
+		},
 	): Promise<ResolvedPaths> {
-		const accumulator = this.createAccumulator();
+		const accumulator = this.createAccumulator(options?.resourceTypes);
 		const scope: SourceScope = options?.temporary ? "temporary" : options?.local ? "project" : "user";
 		const packageSources = sources.map((source) => ({ pkg: source as PackageSource, scope }));
-		await this.resolvePackageSources(packageSources, accumulator);
+		await this.resolvePackageSources(packageSources, accumulator, undefined, options?.resolvedPackages);
 		return this.toResolvedPaths(accumulator);
 	}
 
@@ -1046,6 +1064,7 @@ export class DefaultPackageManager implements PackageManager {
 		sources: Array<{ pkg: PackageSource; scope: SourceScope }>,
 		accumulator: ResourceAccumulator,
 		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		resolvedPackages?: Map<string, string>,
 	): Promise<void> {
 		for (const { pkg, scope } of sources) {
 			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
@@ -1062,6 +1081,14 @@ export class DefaultPackageManager implements PackageManager {
 				continue;
 			}
 
+			// Only shared by the explicit -e sources of one trust/final pair, never across reloads or cwds.
+			const cached = resolvedPackages?.get(resolvedSource);
+			if (cached !== undefined) {
+				metadata.baseDir = cached;
+				metadata.packageRoot = cached;
+				this.collectPackageResources(cached, accumulator, filter, metadata);
+				continue;
+			}
 			const installMissing = async (): Promise<boolean> => {
 				if (isOfflineModeEnabled()) return false;
 				if (!onMissing) {
@@ -1084,6 +1111,7 @@ export class DefaultPackageManager implements PackageManager {
 					if (!installed) continue;
 					installedPath = this.getNpmInstallPath(parsed, resolvedScope);
 				}
+				resolvedPackages?.set(resolvedSource, installedPath);
 				metadata.baseDir = installedPath;
 				metadata.packageRoot = installedPath;
 				this.collectPackageResources(installedPath, accumulator, filter, metadata);
@@ -1098,6 +1126,7 @@ export class DefaultPackageManager implements PackageManager {
 				} else if (resolvedScope === "temporary" && !parsed.pinned && !isOfflineModeEnabled()) {
 					await this.refreshTemporaryGitSource(parsed, resolvedSource);
 				}
+				resolvedPackages?.set(resolvedSource, installedPath);
 				metadata.baseDir = installedPath;
 				metadata.packageRoot = installedPath;
 				this.collectPackageResources(installedPath, accumulator, filter, metadata);
@@ -1136,14 +1165,15 @@ export class DefaultPackageManager implements PackageManager {
 			const stats = statSync(resolved);
 			if (stats.isFile()) {
 				metadata.baseDir = dirname(resolved);
-				this.addResource(accumulator.extensions, resolved, metadata, true);
+				if (accumulator.types.includes("extensions"))
+					this.addResource(accumulator.extensions, resolved, metadata, true);
 				return;
 			}
 			if (stats.isDirectory()) {
 				metadata.baseDir = resolved;
 				metadata.packageRoot = resolved;
 				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata);
-				if (!resources) {
+				if (!resources && accumulator.types.includes("extensions")) {
 					this.addResource(accumulator.extensions, resolved, metadata, true);
 				}
 			}
@@ -1983,7 +2013,7 @@ export class DefaultPackageManager implements PackageManager {
 		// One manifest read per package enumeration, shared by every resource type.
 		const manifest = readNekManifest(join(packageRoot, "package.json"));
 		if (filter) {
-			for (const resourceType of RESOURCE_TYPES) {
+			for (const resourceType of accumulator.types) {
 				const patterns = filter[resourceType];
 				const target = this.getTargetMap(accumulator, resourceType);
 				if (filter.autoload === false) {
@@ -1998,7 +2028,7 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		if (manifest) {
-			for (const resourceType of RESOURCE_TYPES) {
+			for (const resourceType of accumulator.types) {
 				const entries = manifest[resourceType as keyof NekManifest];
 				this.addManifestEntries(
 					entries,
@@ -2012,7 +2042,7 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		let hasAnyDir = false;
-		for (const resourceType of RESOURCE_TYPES) {
+		for (const resourceType of accumulator.types) {
 			const dir = join(packageRoot, resourceType);
 			if (existsSync(dir)) {
 				// Collect all files from the directory (all enabled by default)
@@ -2023,7 +2053,12 @@ export class DefaultPackageManager implements PackageManager {
 				hasAnyDir = true;
 			}
 		}
-		return hasAnyDir;
+		// A skills-only package is still a package, not a standalone extension entry at its root.
+		return (
+			hasAnyDir ||
+			(accumulator.types.includes("extensions") &&
+				RESOURCE_TYPES.some((type) => !accumulator.types.includes(type) && existsSync(join(packageRoot, type))))
+		);
 	}
 
 	private collectDefaultResources(
@@ -2234,67 +2269,24 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		};
 
-		if (this.settingsManager.isProjectTrusted()) {
-			// Project extensions from .nek/
-			addResources(
-				"extensions",
-				collectAutoExtensionEntries(projectDirs.extensions),
-				projectMetadata,
-				projectOverrides.extensions,
-				projectBaseDir,
-			);
-
-			// Project skills from .nek/
-			addResources(
-				"skills",
-				collectSkillEntries(projectDirs.skills),
-				projectMetadata,
-				projectOverrides.skills,
-				projectBaseDir,
-			);
-
-			addResources(
-				"prompts",
-				collectShallowFiles(projectDirs.prompts, ".md"),
-				projectMetadata,
-				projectOverrides.prompts,
-				projectBaseDir,
-			);
-			addResources(
-				"themes",
-				collectShallowFiles(projectDirs.themes, ".json"),
-				projectMetadata,
-				projectOverrides.themes,
-				projectBaseDir,
-			);
+		const collect = {
+			extensions: collectAutoExtensionEntries,
+			skills: collectSkillEntries,
+			prompts: (dir: string) => collectShallowFiles(dir, ".md"),
+			themes: (dir: string) => collectShallowFiles(dir, ".json"),
+		};
+		for (const type of accumulator.types) {
+			if (this.settingsManager.isProjectTrusted()) {
+				addResources(
+					type,
+					collect[type](projectDirs[type]),
+					projectMetadata,
+					projectOverrides[type],
+					projectBaseDir,
+				);
+			}
+			addResources(type, collect[type](userDirs[type]), userMetadata, userOverrides[type], globalBaseDir);
 		}
-
-		// User extensions from ~/.nek/agent/
-		addResources(
-			"extensions",
-			collectAutoExtensionEntries(userDirs.extensions),
-			userMetadata,
-			userOverrides.extensions,
-			globalBaseDir,
-		);
-
-		// User skills from ~/.nek/agent/
-		addResources("skills", collectSkillEntries(userDirs.skills), userMetadata, userOverrides.skills, globalBaseDir);
-
-		addResources(
-			"prompts",
-			collectShallowFiles(userDirs.prompts, ".md"),
-			userMetadata,
-			userOverrides.prompts,
-			globalBaseDir,
-		);
-		addResources(
-			"themes",
-			collectShallowFiles(userDirs.themes, ".json"),
-			userMetadata,
-			userOverrides.themes,
-			globalBaseDir,
-		);
 	}
 
 	private collectFilesFromPaths(paths: string[], resourceType: ResourceType): string[] {
@@ -2346,8 +2338,9 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
-	private createAccumulator(): ResourceAccumulator {
+	private createAccumulator(types: readonly ResourceType[] = RESOURCE_TYPES): ResourceAccumulator {
 		return {
+			types,
 			extensions: new Map(),
 			skills: new Map(),
 			prompts: new Map(),
