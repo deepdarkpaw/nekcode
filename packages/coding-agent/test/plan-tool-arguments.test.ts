@@ -1,11 +1,11 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type JsonObject, validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { convertResponsesTools } from "../../ai/src/api/openai-responses-shared.ts";
 import type { ExtensionContext } from "../src/core/extensions/types.ts";
-import { planId } from "../src/extensions/nek/services/plan-store.ts";
+import { planId, readPlanBody } from "../src/extensions/nek/services/plan-store.ts";
 import { createCreatePlanToolDefinition } from "../src/extensions/nek/tools/create-plan.ts";
 import { createUpdatePlanToolDefinition } from "../src/extensions/nek/tools/update-plan.ts";
 import type { PlanData } from "../src/extensions/nek/types.ts";
@@ -92,5 +92,35 @@ describe("Plan optional argument transport", () => {
 			'Unknown plan_id "unknown"',
 		);
 		expect(readdirSync(cwd)).toEqual([]);
+	});
+
+	it("reads the plan body as update_plan does, whatever the file's BOM and line endings", async () => {
+		const { create, plans, ctx } = setup();
+		await create.execute("test", argumentsFor(create, body), undefined, undefined, ctx);
+		const path = plans[0]!.plan.path;
+		const lf = readFileSync(path, "utf8");
+		writeFileSync(path, `\ufeff${lf.replaceAll("\n", "\r\n")}`);
+		expect(readPlanBody(plans[0]!.plan)).toBe(body.plan);
+	});
+
+	it("refuses to submit a plan that was replaced while update_plan read the file", async () => {
+		const { create, update, plans, ctx } = setup();
+		await create.execute("test", argumentsFor(create, body), undefined, undefined, ctx);
+		const saved = plans[0]!;
+		const update_ = createUpdatePlanToolDefinition({
+			getMode: () => "plan",
+			// The first lookup sees revision 1; by the time the file has been read, revision 2 is saved.
+			getPlans: (() => {
+				let calls = 0;
+				return () => (calls++ === 0 ? [saved] : [{ ...saved, plan: { ...saved.plan, revision: 2 } }]);
+			})(),
+			getActivePlanId: () => planId(saved.plan),
+			setPlan: () => {
+				throw new Error("must not save");
+			},
+		});
+		await expect(update_.execute("test", argumentsFor(update, {}), undefined, undefined, ctx)).rejects.toThrow(
+			"The plan changed while update_plan read it",
+		);
 	});
 });

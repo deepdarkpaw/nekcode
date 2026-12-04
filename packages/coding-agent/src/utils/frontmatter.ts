@@ -38,3 +38,6 @@ export const parseFrontmatter = <T extends Record<string, unknown> = Record<stri
 };
 
 export const stripFrontmatter = (content: string): string => parseFrontmatter(content).body;
+
+/** The body `parseFrontmatter` returns (BOM stripped, newlines normalized), without parsing the frontmatter YAML. */
+export const frontmatterBody = (content: string): string => extractFrontmatter(content).body;

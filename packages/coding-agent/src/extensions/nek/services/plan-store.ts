@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { stringify } from "yaml";
+import { frontmatterBody } from "../../../utils/frontmatter.ts";
 import type { PlanRecord, Todo } from "../types.ts";
 
 /** Suffix of plan files. */
@@ -74,9 +75,10 @@ export function planTodos(plan: PlanRecord): Todo[] {
 	}));
 }
 
-/** Current plan markdown of a plan file without its frontmatter (the user may have edited it after create_plan). */
+/**
+ * Current plan markdown of a plan file without its frontmatter (the user may have edited it after create_plan), as
+ * update_plan reads it: BOM stripped and newlines normalized, so the same file gives the same body.
+ */
 export function readPlanBody(record: PlanRecord): string {
-	return readFileSync(record.path, "utf-8")
-		.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
-		.trim();
+	return frontmatterBody(readFileSync(record.path, "utf-8")).trim();
 }
