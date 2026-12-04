@@ -20,19 +20,10 @@
 		},
 		"./rpc-entry": {
 			"import": "./dist/bundle/rpc-entry.js"
-		},
-		"./client": {
-			"source": "./src/client/index.ts"
-		},
-		"./experimental/plugin": {
-			"source": "./src/experimental/plugin.ts"
 		}
 	},
 	"files": [
 		"dist",
-		"!dist/client",
-		"!dist/experimental",
-		"!dist/cli/experimental",
 		"docs",
 		"examples",
 		"containerization.md",
