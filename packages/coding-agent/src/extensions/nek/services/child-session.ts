@@ -1,11 +1,13 @@
 import { join } from "node:path";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import type { ExtensionContext, ExtensionFactory } from "../../../core/extensions/types.ts";
 import { splitProviderPrefix } from "../../../core/model-reference.ts";
 import { DefaultResourceLoader } from "../../../core/resource-loader.ts";
 import { createAgentSession } from "../../../core/sdk.ts";
+import { buildSessionContext, type SessionEntry } from "../../../core/session-entries.ts";
+import { readSessionFileEntries } from "../../../core/session-listing.ts";
 import { SessionManager } from "../../../core/session-manager.ts";
 import { FileSettingsStorage, SettingsManager, type SettingsStorage } from "../../../core/settings-manager.ts";
 import type { AgentType } from "../types.ts";
@@ -13,6 +15,17 @@ import { READ_ONLY_TOOL_NAMES } from "./agent-types.ts";
 
 /** Directory of child session files below the parent session directory. */
 export const SUBAGENT_SESSION_DIR = "subagents";
+
+/**
+ * Messages of a saved child session, read from its file without opening the session: the context of its last entry,
+ * as the open session's `messages` hold it.
+ */
+export function readChildTranscript(sessionFile: string): AgentMessage[] {
+	const entries = readSessionFileEntries(sessionFile).filter(
+		(entry): entry is SessionEntry => entry.type !== "session",
+	);
+	return buildSessionContext(entries, entries.at(-1)?.id ?? null).messages;
+}
 
 /** Everything one in-process child session needs; the caller resolves the model first. */
 export interface ChildSessionSpec {

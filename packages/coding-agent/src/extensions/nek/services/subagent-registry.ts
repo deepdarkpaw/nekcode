@@ -56,10 +56,18 @@ export interface AwaitSubagentsResult {
 	interrupted?: boolean;
 }
 
-/** Elements of Map<id, SubagentEntry>. */
+/** Opens the saved session of a child whose session the registry closed, to resume it. */
+export type ReopenSubagentSession = (record: SubagentRecord) => Promise<AgentSession>;
+
+/**
+ * Elements of Map<id, SubagentEntry>. A running or unread child holds its session; a finished, read child with a
+ * session file keeps only its record (`session` undefined) until a resume reopens it.
+ */
 interface SubagentEntry {
 	record: SubagentRecord;
-	session: AgentSession;
+	session: AgentSession | undefined;
+	/** The disposal of a closed session; a reopen waits for it to release the session file. */
+	closed?: Promise<void>;
 	done: Promise<void>;
 	unsubscribe: () => void;
 	/** Progress listener of the foreground subagent call waiting on this entry. */
@@ -113,6 +121,11 @@ export function clampAwaitTimeout(requested: number | undefined, config: Subagen
  * sessions, their run promises, and the "settled" broadcast that `await` listens to. Running subagents are bounded by
  * `maxConcurrent`; retained records by `maxRetained`: finished, observed records are evicted oldest first as soon as
  * there are too many, and finished records nobody has seen yet hold new starts back once they alone fill it.
+ *
+ * Three layers: running children and finished ones the parent has not read yet keep their sessions (the latter wait
+ * as completion notices); a finished child the parent has read keeps only its small record, its session closed, when
+ * it has a session file and the registry can reopen it (`reopenSession`); a resume reopens it. Children without a
+ * session file stay whole: nothing could reopen them.
  */
 export class SubagentRegistry {
 	private readonly config: SubagentConfig;
@@ -125,21 +138,27 @@ export class SubagentRegistry {
 	private pendingStarts = 0;
 	/** Children a resume is preparing; a second resume of the same child must not run it twice. */
 	private readonly resuming = new Set<string>();
-	/** Child sessions being disposed after eviction; shutdown waits for them. */
+	/** Child sessions being disposed after eviction or once read; shutdown waits for them. */
 	private readonly closing = new Set<Promise<void>>();
+	private readonly reopenSession: ReopenSubagentSession | undefined;
+	private readonly readTranscript: ((sessionFile: string) => unknown[]) | undefined;
 
 	/**
 	 * `notify` receives a background record that finished unobserved; `onChange` receives every progress and status
-	 * change (UI refresh), with `activity` set when only the activity line changed.
+	 * change (UI refresh), with `activity` set when only the activity line changed. With `reopenSession` (and
+	 * `readTranscript` for the GUI), finished children the parent has read are closed down to their records.
 	 */
 	constructor(
 		config: SubagentConfig,
 		notify: (record: SubagentRecord) => void,
 		onChange?: (record: SubagentRecord, activity: boolean) => void,
+		closed?: { reopenSession: ReopenSubagentSession; readTranscript: (sessionFile: string) => unknown[] },
 	) {
 		this.config = config;
 		this.notify = notify;
 		this.onChange = onChange ?? (() => {});
+		this.reopenSession = closed?.reopenSession;
+		this.readTranscript = closed?.readTranscript;
 	}
 
 	/** Number of records that are still running. */
@@ -206,7 +225,7 @@ export class SubagentRegistry {
 	 */
 	async reattach(input: ReattachSubagentInput): Promise<SubagentRecord> {
 		const entry = await this.adoptWithSlot(input.createSession, input.description, input.type, input.background);
-		const prompt = lastUserText(entry.session) === input.prompt ? undefined : input.prompt;
+		const prompt = lastUserText(entry.session!) === input.prompt ? undefined : input.prompt;
 		this.launchAfterResumed(entry, prompt, input.signal);
 		return entry.record;
 	}
@@ -220,6 +239,8 @@ export class SubagentRegistry {
 		this.resuming.add(input.id);
 		try {
 			const entry = this.entries.get(input.id) ?? (await this.reopen(input));
+			if (entry.session === undefined) await this.reopenClosed(entry);
+			const session = entry.session!;
 			if (entry.record.status === "running") {
 				if (!input.interrupt) {
 					throw new Error(
@@ -234,9 +255,9 @@ export class SubagentRegistry {
 			this.assertCapacity();
 			this.pendingStarts++;
 			try {
-				if (input.interrupt && entry.session.isStreaming) await entry.session.abort();
+				if (input.interrupt && session.isStreaming) await session.abort();
 				entry.record.background = input.background;
-				entry.record.model ??= sessionModelRef(entry.session);
+				entry.record.model ??= sessionModelRef(session);
 				await input.beforeLaunch?.(entry.record);
 			} finally {
 				this.pendingStarts--;
@@ -245,6 +266,22 @@ export class SubagentRegistry {
 			return entry.record;
 		} finally {
 			this.resuming.delete(input.id);
+		}
+	}
+
+	/** Reopen the session of a retained child the registry closed; waits until its closing released the file. */
+	private async reopenClosed(entry: SubagentEntry): Promise<void> {
+		if (!this.reopenSession) throw new Error(`Subagent ${entry.record.id} cannot be reopened.`);
+		this.assertCapacity();
+		this.pendingStarts++;
+		try {
+			await entry.closed;
+			const session = await this.reopenSession(entry.record);
+			entry.session = session;
+			entry.closed = undefined;
+			entry.unsubscribe = session.subscribe((event) => this.trackProgress(entry, event));
+		} finally {
+			this.pendingStarts--;
 		}
 	}
 
@@ -337,11 +374,15 @@ export class SubagentRegistry {
 		return this.entries.get(id)?.record;
 	}
 
-	/** Current child transcript for the GUI; the registry remains the single owner of child sessions. */
+	/**
+	 * Current child transcript for the GUI; the registry remains the single owner of child sessions. A closed child's
+	 * transcript is read from its session file without opening the session.
+	 */
 	transcript(id: string): unknown[] {
 		const entry = this.entries.get(id);
 		if (!entry) throw new Error(`Unknown subagent ${id}.`);
-		return entry.session.messages.map((message) => structuredClone(message));
+		if (entry.session) return entry.session.messages.map((message) => structuredClone(message));
+		return this.readTranscript!(entry.record.sessionFile!);
 	}
 
 	/** End active waits after a user message without aborting the child sessions. */
@@ -400,7 +441,8 @@ export class SubagentRegistry {
 	}
 
 	private launch(entry: SubagentEntry, prompt: string, signal: AbortSignal | undefined): void {
-		this.begin(entry, signal, () => entry.session.prompt(prompt, { expandPromptTemplates: false }));
+		const session = entry.session!;
+		this.begin(entry, signal, () => session.prompt(prompt, { expandPromptTemplates: false }));
 	}
 
 	/**
@@ -413,13 +455,14 @@ export class SubagentRegistry {
 		signal: AbortSignal | undefined,
 		prepare?: (session: AgentSession) => void,
 	): void {
-		const resumed = entry.session.isStreaming;
+		const session = entry.session!;
+		const resumed = session.isStreaming;
 		this.begin(entry, signal, async () => {
-			if (resumed) await entry.session.waitForIdle();
+			if (resumed) await session.waitForIdle();
 			// An abort of the resumed run cancels the prompt queued behind it; that run's aborted answer is the outcome.
 			if (prompt === undefined || (resumed && entry.abortRequested)) return;
-			prepare?.(entry.session);
-			await entry.session.prompt(prompt, { expandPromptTemplates: false });
+			prepare?.(session);
+			await session.prompt(prompt, { expandPromptTemplates: false });
 		});
 	}
 
@@ -447,7 +490,7 @@ export class SubagentRegistry {
 		}
 		try {
 			await work();
-			finishRecord(entry.record, entry.session, this.config.finalTextMaxBytes);
+			finishRecord(entry.record, entry.session!, this.config.finalTextMaxBytes);
 		} catch (error) {
 			if (entry.abortRequested && error instanceof Error && error.name === "AbortError") {
 				entry.record.status = "aborted";
@@ -512,7 +555,7 @@ export class SubagentRegistry {
 	/** Keep the latest tool call or assistant text, and the input/output token totals. */
 	private trackProgress(entry: SubagentEntry, event: AgentSessionEvent): void {
 		const record = entry.record;
-		if (event.type === "agent_start" && entry.abortRequested) void entry.session.abort();
+		if (event.type === "agent_start" && entry.abortRequested) void entry.session?.abort();
 		if (event.type === "tool_execution_start") {
 			setActivity(record, compactActivity(`${event.toolName} ${summarizeArgs(event.args)}`));
 		} else if (event.type === "message_start" && event.message.role === "assistant") {
@@ -579,10 +622,12 @@ export class SubagentRegistry {
 	}
 
 	/**
-	 * Evict the earliest-finished observed records until the registry fits `maxRetained`. Their sessions close in the
-	 * background; shutdown waits for them. A record a resume is preparing stays.
+	 * Close the sessions of finished children the parent has read, keeping their records, then evict the
+	 * earliest-finished observed records until the registry fits `maxRetained`. Sessions close in the background;
+	 * shutdown waits for them. A record a resume is preparing stays.
 	 */
 	private evictIfNeeded(): void {
+		this.closeRead();
 		if (this.entries.size <= this.config.maxRetained) return;
 		const victims = this.list().filter(
 			(record) => record.status !== "running" && record.observed && !this.resuming.has(record.id),
@@ -594,6 +639,36 @@ export class SubagentRegistry {
 			this.closing.add(closing);
 			void closing.finally(() => this.closing.delete(closing)).catch(() => {});
 		}
+	}
+
+	/**
+	 * Close the session of each finished child the parent has read that its session file can reopen; a foreground wait
+	 * in progress (`onProgress`) and a resume being prepared keep theirs.
+	 */
+	private closeRead(): void {
+		if (!this.reopenSession) return;
+		for (const entry of this.entries.values()) {
+			const { record, session } = entry;
+			if (session === undefined || record.status === "running" || !record.observed) continue;
+			if (record.sessionFile === undefined || entry.onProgress || this.resuming.has(record.id)) continue;
+			this.closeSession(entry, session);
+		}
+	}
+
+	/**
+	 * Close a child's session in the background and keep its record. Nothing the entry keeps may close over the session
+	 * (a closure created next to one that does shares its scope), or the closed session would stay in memory.
+	 */
+	private closeSession(entry: SubagentEntry, session: AgentSession): void {
+		entry.unsubscribe();
+		entry.unsubscribe = noop;
+		clearTimeout(entry.progressTimer);
+		entry.progressTimer = undefined;
+		entry.session = undefined;
+		const closing = session.dispose();
+		entry.closed = closing.catch(noop);
+		this.closing.add(closing);
+		void closing.finally(() => this.closing.delete(closing)).catch(noop);
 	}
 
 	/** Detach a foreground child without stopping its run. */
@@ -613,14 +688,17 @@ export class SubagentRegistry {
 		entry.unsubscribe();
 		clearTimeout(entry.progressTimer);
 		this.entries.delete(id);
-		await entry.session.dispose();
+		if (entry.session) await entry.session.dispose();
+		else await entry.closed;
 	}
 }
 
+function noop(): void {}
+
 /** Abort the child, including preflight; the flag also covers requests before a run exists. */
-function requestAbort(entry: SubagentEntry): Promise<void> {
+async function requestAbort(entry: SubagentEntry): Promise<void> {
 	entry.abortRequested = true;
-	return entry.session.abort();
+	await entry.session?.abort();
 }
 
 function createRecord(session: AgentSession, description: string, type: string, background: boolean): SubagentRecord {

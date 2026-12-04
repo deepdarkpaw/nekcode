@@ -11,14 +11,20 @@ import { type MentionTarget, withMentionCompletions } from "../../modes/interact
 import { createNekExtension, type NekRuntime } from "./index.ts";
 import { completionNotice, SUBAGENTS_SECTION, subagentsSection } from "./prompts/subagent.ts";
 import { rpcString } from "./rpc-params.ts";
-import { BUILTIN_AGENT_TYPES, describeAgentTypes, discoverAgentTypes } from "./services/agent-types.ts";
-import { childToolNames, createChildSession, modelRef } from "./services/child-session.ts";
+import { BUILTIN_AGENT_TYPES, describeAgentTypes, discoverAgentTypes, findAgentType } from "./services/agent-types.ts";
+import { childToolNames, createChildSession, modelRef, readChildTranscript } from "./services/child-session.ts";
 import { SubagentRegistry } from "./services/subagent-registry.ts";
 import { todosAreActive } from "./state/session-state.ts";
 import { findBranchSubagentRecord, toRpcSubagentRecord } from "./state/subagents.ts";
 import { createAwaitToolDefinition } from "./tools/await.ts";
 import { createStopSubagentToolDefinition } from "./tools/stop-subagent.ts";
-import { type BranchSubagent, type ChildSessionRequest, createSubagentToolDefinition } from "./tools/subagent.ts";
+import {
+	type BranchSubagent,
+	type ChildSessionRequest,
+	createSubagentToolDefinition,
+	DEFAULT_AGENT_TYPE,
+	forceReadonlyFor,
+} from "./tools/subagent.ts";
 import type { AgentType, SubagentNoticeData, SubagentRecord } from "./types.ts";
 import { applySubagentWidget, renderSubagentNotice, SUBAGENT_NOTICE_TYPE, showSubagents } from "./ui/subagent-view.ts";
 
@@ -217,8 +223,22 @@ function getRegistry(wiring: SubagentWiring): SubagentRegistry {
 		wiring.nek.config.subagent,
 		() => deliverIdleNotices(wiring),
 		(record, activity) => onSubagentChange(wiring, record, activity),
+		{ reopenSession: (record) => reopenSubagentSession(wiring, record), readTranscript: readChildTranscript },
 	);
 	return wiring.registry;
+}
+
+/**
+ * Reopen the saved session of a child the registry closed once the parent read its result, to resume it. The child
+ * keeps the model it ran with, as its open session would have; the resume restricts its tools to the current mode.
+ */
+function reopenSubagentSession(wiring: SubagentWiring, record: SubagentRecord): Promise<AgentSession> {
+	const ctx = wiring.ctx;
+	if (!ctx || record.sessionFile === undefined) throw new Error(`Subagent ${record.id} cannot be reopened.`);
+	const type = findAgentType(wiring.agentTypes, record.type) ?? findAgentType(wiring.agentTypes, DEFAULT_AGENT_TYPE);
+	if (!type) throw new Error(`Unknown subagent_type "${record.type}".`);
+	const forceReadonly = forceReadonlyFor({ getMode: () => wiring.nek.session.mode }, type);
+	return createSubagentSession(wiring, { type, model: undefined, forceReadonly, resumeFile: record.sessionFile }, ctx);
 }
 
 function createSubagentSession(

@@ -669,3 +669,169 @@ describe("SubagentRegistry", () => {
 		expect(notified).toEqual([]);
 	});
 });
+
+describe("SubagentRegistry layers: live children, unread results, and closed records", () => {
+	/** Child sessions with a session file that answer each prompt at once; `closing` holds disposals back. */
+	function savedChildren() {
+		const sessions: Array<{ prompts: string[]; disposed: boolean }> = [];
+		let closing: Promise<void> | undefined;
+		const create = async (): Promise<AgentSession> => {
+			const messages: AssistantMessage[] = [];
+			const state = { prompts: [] as string[], disposed: false };
+			sessions.push(state);
+			return {
+				sessionId: "saved-child",
+				sessionFile: "saved-child.sqlite",
+				model: undefined,
+				messages,
+				isStreaming: false,
+				subscribe: () => () => {},
+				prompt: async (text: string) => {
+					state.prompts.push(text);
+					messages.push(fauxAssistantMessage(`answer to ${text}`));
+				},
+				abort: async () => {},
+				dispose: async () => {
+					await closing;
+					state.disposed = true;
+				},
+				getLastAssistantText: () =>
+					messages
+						.at(-1)
+						?.content.flatMap((block) => (block.type === "text" ? [block.text] : []))
+						.join(""),
+			} as unknown as AgentSession;
+		};
+		const reopened: SubagentRecord[] = [];
+		const closed = {
+			reopenSession: async (record: SubagentRecord) => {
+				reopened.push({ ...record });
+				return create();
+			},
+			readTranscript: (sessionFile: string) => [{ role: "user", content: `read from ${sessionFile}` }],
+		};
+		return {
+			sessions,
+			reopened,
+			closed,
+			create,
+			holdClosing: (until: Promise<void>) => {
+				closing = until;
+			},
+		};
+	}
+
+	const startSaved = (create: () => Promise<AgentSession>, background: boolean) => ({
+		description: "saved",
+		type: "explorer",
+		prompt: "first",
+		background,
+		createSession: create,
+	});
+
+	it("closes a child once its result is read, keeps the record, and reopens it to resume", async () => {
+		const children = savedChildren();
+		const registry = new SubagentRegistry(config({}), () => {}, undefined, children.closed);
+		const record = await registry.start(startSaved(children.create, false));
+		expect(await registry.wait(record.id)).toMatchObject({ status: "completed", finalText: "answer to first" });
+		await vi.waitFor(() => expect(children.sessions[0]?.disposed).toBe(true));
+		expect(registry.get(record.id)).toMatchObject({
+			status: "completed",
+			observed: true,
+			finalText: "answer to first",
+		});
+		expect(registry.transcript(record.id)).toEqual([{ role: "user", content: "read from saved-child.sqlite" }]);
+
+		await registry.resume({ id: record.id, prompt: "second", interrupt: false, background: false });
+		expect(children.reopened).toMatchObject([{ id: record.id, sessionFile: "saved-child.sqlite" }]);
+		expect(await registry.wait(record.id)).toMatchObject({ status: "completed", finalText: "answer to second" });
+		expect(children.sessions[1]?.prompts).toEqual(["second"]);
+		await vi.waitFor(() => expect(children.sessions[1]?.disposed).toBe(true));
+	});
+
+	it("closes a reattached child once read and reopens it with the registry's factory", async () => {
+		const children = savedChildren();
+		const registry = new SubagentRegistry(config({}), () => {}, undefined, children.closed);
+		const record = await registry.reattach({
+			description: "reattached",
+			type: "explorer",
+			prompt: "first",
+			background: false,
+			createSession: children.create,
+		});
+		expect(await registry.wait(record.id)).toMatchObject({ finalText: "answer to first" });
+		await vi.waitFor(() => expect(children.sessions[0]?.disposed).toBe(true));
+
+		await registry.resume({ id: record.id, prompt: "second", interrupt: false, background: false });
+		expect(children.reopened).toHaveLength(1);
+		expect(await registry.wait(record.id)).toMatchObject({ finalText: "answer to second" });
+	});
+
+	it("keeps unread results and children without a session file open", async () => {
+		const children = savedChildren();
+		const registry = new SubagentRegistry(config({}), () => {}, undefined, children.closed);
+		const background = await registry.start(startSaved(children.create, true));
+		await vi.waitFor(() => expect(registry.get(background.id)?.status).toBe("completed"));
+		// An unread result waits as a notice with its session.
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(children.sessions[0]?.disposed).toBe(false);
+		expect(registry.drainUnobserved().map((done) => done.id)).toEqual([background.id]);
+		await vi.waitFor(() => expect(children.sessions[0]?.disposed).toBe(true));
+
+		const memory = fakeSession([]);
+		const disposed = vi.fn();
+		memory.dispose = disposed;
+		const kept = new SubagentRegistry(config({}), () => {}, undefined, children.closed);
+		const record = await kept.start({ ...startSaved(async () => memory, false), description: "in memory" });
+		await kept.wait(record.id);
+		expect(disposed).not.toHaveBeenCalled();
+		expect(kept.transcript(record.id)).toEqual([]);
+	});
+
+	it("reopens only after the closing session released its file", async () => {
+		const children = savedChildren();
+		let release = () => {};
+		children.holdClosing(
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		);
+		const registry = new SubagentRegistry(config({}), () => {}, undefined, children.closed);
+		const record = await registry.start(startSaved(children.create, false));
+		await registry.wait(record.id);
+
+		const resumed = registry.resume({ id: record.id, prompt: "second", interrupt: false, background: false });
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(children.reopened).toEqual([]);
+		release();
+		await resumed;
+		expect(children.reopened).toHaveLength(1);
+		expect(children.sessions[0]?.disposed).toBe(true);
+	});
+
+	it("aborting a closed child does nothing, and shutdown waits for closing sessions", async () => {
+		const children = savedChildren();
+		let release = () => {};
+		children.holdClosing(
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		);
+		const registry = new SubagentRegistry(config({}), () => {}, undefined, children.closed);
+		const record = await registry.start(startSaved(children.create, false));
+		await registry.wait(record.id);
+		await registry.abort(record.id);
+		expect(registry.get(record.id)?.status).toBe("completed");
+
+		let shutDown = false;
+		const shutdown = registry.disposeAll().then(() => {
+			shutDown = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(shutDown).toBe(false);
+		release();
+		await shutdown;
+		expect(children.sessions[0]?.disposed).toBe(true);
+		expect(registry.list()).toEqual([]);
+	});
+});

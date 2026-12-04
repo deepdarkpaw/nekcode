@@ -9,7 +9,9 @@ import {
 	ALL_SESSION_LIST_PUBLISH_INTERVAL,
 	buildSessionInfo,
 	CURRENT_SESSION_LIST_PUBLISH_INTERVAL,
+	type FileEntry,
 	getSessionHeaderCwd,
+	loadEntriesFromFile,
 	MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
 	MAX_CONCURRENT_SESSION_INFO_LOADS,
 	mapWithConcurrency,
@@ -81,6 +83,12 @@ export function isDatabaseFile(path: string): boolean {
 
 function isDatabasePath(path: string): boolean {
 	return path.endsWith(DATABASE_SUFFIX) || isDatabaseFile(path);
+}
+
+/** Entries of a session file, read without opening it as a session: the header and every pi entry. */
+export function readSessionFileEntries(path: string): FileEntry[] {
+	if (isDatabaseFile(path)) return projectSnapshot(readSessionSnapshot(path)).fileEntries;
+	return loadEntriesFromFile(path, { repair: false });
 }
 
 /** Modification time used to order session files. */
