@@ -23,10 +23,11 @@ import { acquireSessionLock, type SessionLock, sessionLockPath } from "./lock.ts
 import { HookedModels } from "./models.ts";
 import { createSessionDatabase, StaleSessionPlacement, writePlansSync } from "./session-db.ts";
 import type { EntryPlan } from "./session-format.ts";
-import { sidecarFromBuilder, writeSessionSidecar } from "./session-sidecar.ts";
+import { type SidecarText, writeSidecar } from "./session-sidecar.ts";
 import {
 	EMPTY_SNAPSHOT_WATER,
 	Placement,
+	projectSnapshot,
 	readSessionSnapshot,
 	readSnapshotDelta,
 	type SessionSnapshot,
@@ -134,7 +135,10 @@ export class DurableSessionStore {
 	#placement: Placement | undefined;
 	#placementSeq: number | undefined;
 	#projection: SnapshotProjection | undefined;
+	/** Listing summary of the session; it holds only the message texts not yet in the sidecar text file. */
 	#summary: SessionInfoBuilder | undefined;
+	/** What this store wrote to the sidecar text file; undefined until it writes it anew from a rebuilt summary. */
+	#sidecarText: SidecarText | undefined;
 	/** Read-only connection reused for committed-record reads while the store is pinned; closed with the Harness. */
 	#reader: SnapshotReader | undefined;
 	#pins = 0;
@@ -271,6 +275,7 @@ export class DurableSessionStore {
 		this.#placement = undefined;
 		this.#placementSeq = undefined;
 		this.#summary = undefined;
+		this.#sidecarText = undefined;
 		this.#projection = undefined;
 		activeStores.delete(this);
 	}
@@ -313,6 +318,7 @@ export class DurableSessionStore {
 			throw error;
 		}
 		this.#summary = new SessionInfoBuilder();
+		this.#sidecarText = undefined;
 		for (const plan of plans) this.#summary.add(plan.source);
 	}
 
@@ -335,6 +341,7 @@ export class DurableSessionStore {
 		this.#projection = new SnapshotProjection();
 		this.#placement = undefined;
 		this.#summary = new SessionInfoBuilder();
+		this.#sidecarText = undefined;
 		this.#applySnapshot(readSessionSnapshot(path));
 	}
 
@@ -352,7 +359,10 @@ export class DurableSessionStore {
 			this.#placement.headerWritten = committed.headerWritten;
 		}
 		this.#placementSeq = snapshot.nextSeq;
-		this.#summary ??= new SessionInfoBuilder();
+		if (this.#summary === undefined) {
+			this.#summary = new SessionInfoBuilder();
+			this.#sidecarText = undefined;
+		}
 		if (delta.header) this.#summary.add(delta.header);
 		for (const entry of delta.entries) this.#summary.add(entry);
 	}
@@ -448,14 +458,28 @@ export class DurableSessionStore {
 		return harness;
 	}
 
+	/**
+	 * Bring the listing files up to date after a commit: append the message texts committed since the last write (the
+	 * summary keeps only those), or write them anew after the summary was rebuilt from the database.
+	 */
 	#writeSidecar(): void {
-		if (this.path === undefined || this.#summary === undefined) return;
-		const sidecar = sidecarFromBuilder(this.#summary);
-		if (sidecar === undefined) return;
+		const path = this.path;
+		const summary = this.#summary;
+		if (path === undefined || summary === undefined) return;
 		try {
-			writeSessionSidecar(this.path, sidecar);
+			const modified = databaseModifiedMs(path);
+			let text = writeSidecar(path, summary, this.#sidecarText, modified);
+			if (text === undefined && summary.header !== undefined) {
+				// The text file lost what this store wrote, and the summary no longer holds it: start over from the database.
+				const rebuilt = new SessionInfoBuilder();
+				for (const entry of projectSnapshot(readSessionSnapshot(path)).fileEntries) rebuilt.add(entry);
+				this.#summary = rebuilt;
+				text = writeSidecar(path, rebuilt, undefined, modified);
+			}
+			this.#sidecarText = text;
 		} catch (error) {
-			// The sidecar is a listing cache; listing rebuilds it from the database.
+			// A listing cache: listing rebuilds it from the database meanwhile, and the next write continues from what this
+			// store last wrote.
 			this.host.report(error);
 		}
 	}

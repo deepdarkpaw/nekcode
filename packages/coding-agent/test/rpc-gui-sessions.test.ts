@@ -129,12 +129,15 @@ describe("GUI session catalog", () => {
 
 	it("deletes every file of a session", async () => {
 		const file = await createSession("delete me");
-		const sidecar = file.replace(/\.sqlite$/u, ".meta.json");
+		// The sidecar this version writes, and the one an earlier version wrote next to it.
+		const sidecars = [".meta2.json", ".text2", ".meta.json"].map((suffix) => file.replace(/\.sqlite$/u, suffix));
+		writeFileSync(sidecars[2]!, "{}");
+		expect(sidecars.every((sidecar) => existsSync(sidecar))).toBe(true);
 
 		deleteSession(ctx, file);
 
 		expect(existsSync(file)).toBe(false);
-		expect(existsSync(sidecar)).toBe(false);
+		expect(sidecars.filter((sidecar) => existsSync(sidecar))).toEqual([]);
 		expect(await listSessions(ctx, {})).toEqual([]);
 	});
 
