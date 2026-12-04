@@ -1405,14 +1405,18 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	protected applyLineResets(lines: string[]): string[] {
-		const reset = SEGMENT_RESET;
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i];
 			if (!isImageLine(line)) {
-				lines[i] = normalizeTerminalOutput(line) + reset;
+				lines[i] = this.resetLine(line);
 			}
 		}
 		return lines;
+	}
+
+	/** A non-image line as it is written: normalized for the terminal, then closed with a style and hyperlink reset. */
+	protected resetLine(line: string): string {
+		return normalizeTerminalOutput(line) + SEGMENT_RESET;
 	}
 
 	private compositeLineAt(

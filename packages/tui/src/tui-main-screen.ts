@@ -131,6 +131,15 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private hardwareCursorRow = 0;
 	private maxLinesRendered = 0;
 	private previousViewportTop = 0;
+	/**
+	 * Lines of the last frame as components returned them, before `applyLineResets`, and what each became. A line
+	 * that comes back unchanged (components return the same strings) reuses its normalized form, so the diff compares
+	 * the same strings instead of normalizing and comparing every line of the history again.
+	 */
+	private previousRawLines: string[] = [];
+	private previousResetLines: string[] = [];
+	/** Whether the frame being rendered has image lines; without images, kitty bookkeeping is skipped. */
+	private frameHasImages = false;
 
 	captureRenderState(): TuiMainScreenRenderState {
 		return {
@@ -156,6 +165,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	protected override resetRenderState(): void {
+		this.previousRawLines = [];
+		this.previousResetLines = [];
 		this.previousLines = [];
 		this.previousWidth = -1;
 		this.previousHeight = -1;
@@ -175,7 +186,29 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.terminal.write("\r\n");
 	}
 
+	protected override applyLineResets(lines: string[]): string[] {
+		const raw = lines.slice();
+		const previousRaw = this.previousRawLines;
+		const previousReset = this.previousResetLines;
+		let hasImages = false;
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i]!;
+			if (line === previousRaw[i]) {
+				const reset = previousReset[i]!;
+				lines[i] = reset;
+				// Image lines are the only ones left as they are.
+				if (reset === line) hasImages = true;
+			} else if (isImageLine(line)) hasImages = true;
+			else lines[i] = this.resetLine(line);
+		}
+		this.previousRawLines = raw;
+		this.previousResetLines = lines.slice();
+		this.frameHasImages = hasImages;
+		return lines;
+	}
+
 	private collectKittyImageIds(lines: string[]): Set<number> {
+		if (!this.frameHasImages) return new Set();
 		const ids = new Set<number>();
 		for (const line of lines) {
 			for (const id of extractKittyImageIds(line)) {
@@ -381,7 +414,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			}
 			lastChanged = newLines.length - 1;
 		}
-		if (firstChanged !== -1) {
+		if (firstChanged !== -1 && (this.frameHasImages || this.previousKittyImageIds.size > 0)) {
 			const expandedRange = this.expandChangedRangeForKittyImages(firstChanged, lastChanged, newLines);
 			firstChanged = expandedRange.firstChanged;
 			lastChanged = expandedRange.lastChanged;
