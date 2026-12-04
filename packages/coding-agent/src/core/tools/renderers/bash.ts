@@ -79,7 +79,7 @@ function rebuildBashResultRenderComponent(
 					maxVisualLines: BASH_PREVIEW_LINES,
 					keep: "end",
 					formatHint: (hidden) =>
-						theme.fg("muted", `... (${hidden} earlier lines,`) +
+						theme.fg("muted", `... (${hidden} earlier ${hidden === 1 ? "line" : "lines"},`) +
 						` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
 				}),
 			);
