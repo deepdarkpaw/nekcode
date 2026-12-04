@@ -13,6 +13,7 @@ import { APP_NAME, CONFIG_DIR_NAME } from "../../config.ts";
 import { FileAuthStorageBackend } from "../../core/auth-storage.ts";
 import { validateMcpServerConfig } from "../../core/mcp-servers.ts";
 import { ProjectTrustStore } from "../../core/trust-manager.ts";
+import { errorMessage } from "../../utils/errors.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import {
 	addMcpServerConfig,
@@ -105,10 +106,6 @@ interface ServerReport {
 	/** Whether the server offers resources. They are not listed: listing every one can take long. */
 	resources?: true;
 	error?: string;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 function describeTransport(entry: McpServerEntry): string {

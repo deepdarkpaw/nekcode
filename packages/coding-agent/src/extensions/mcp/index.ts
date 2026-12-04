@@ -13,6 +13,7 @@ import type {
 	ToolDefinition,
 } from "../../core/extensions/types.ts";
 import { mcpNamespace } from "../../core/mcp-servers.ts";
+import { errorMessage } from "../../utils/errors.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { registerPendingDeferredSource } from "../tool-search/pending.ts";
 import {
@@ -89,10 +90,6 @@ const EXPOSURE_DESCRIPTIONS: Record<Exclude<McpExposure, "hidden">, string> = {
 	deferred: "not declared until tool_search loads them, then called directly; discoverable on demand",
 	direct: "declared to the model like built-in tools",
 };
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 function firstLine(text: string): string {
 	return text.split("\n", 1)[0] ?? "";
