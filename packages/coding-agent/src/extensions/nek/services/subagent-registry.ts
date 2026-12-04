@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent } from "../../../core/agent-session.ts";
-import { truncateHead } from "../../../core/tools/truncate.ts";
+import { formatSize } from "../../../core/tools/truncate.ts";
 import type { NekConfig } from "../config.ts";
 import type { SubagentRecord, SubagentStatus } from "../types.ts";
 import { modelRef } from "./child-session.ts";
@@ -529,13 +529,33 @@ function sessionModelRef(session: AgentSession): string | undefined {
 	return session.model ? modelRef(session.model) : undefined;
 }
 
+/**
+ * `text` within `maxBytes` UTF-8 bytes. Longer text keeps its start, cut at a character boundary, so a single long
+ * line (JSON, a paragraph without breaks) still shows its beginning; a note with the full size follows and counts
+ * toward the limit. Without room for the note, only the start is kept.
+ */
+export function truncateSubagentText(text: string, maxBytes: number): string {
+	const bytes = Buffer.from(text, "utf8");
+	if (bytes.length <= maxBytes) return text;
+	const note = `\n\n[Truncated to ${formatSize(maxBytes)}; the full text is ${formatSize(bytes.length)}]`;
+	const noteBytes = Buffer.byteLength(note, "utf8");
+	const budget = noteBytes < maxBytes ? maxBytes - noteBytes : Math.max(0, maxBytes);
+	// Continuation bytes (10xxxxxx) do not start a character.
+	let end = budget;
+	while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+	const head = bytes.subarray(0, end).toString("utf8");
+	return budget === maxBytes ? head : `${head}${note}`;
+}
+
 /** Derive the final status from the last assistant message (plan.md section 7.6 step 2). */
 function finishRecord(record: SubagentRecord, session: AgentSession, maxBytes: number): void {
 	const last = lastAssistant(session);
 	const text = session.getLastAssistantText();
-	record.finalText = text ? truncateHead(text, { maxBytes, maxLines: Number.MAX_SAFE_INTEGER }).content : undefined;
+	record.finalText = text ? truncateSubagentText(text, maxBytes) : undefined;
 	record.status = last ? statusFromStopReason(last) : "completed";
-	if (record.status === "errored") record.error = last?.errorMessage ?? "The subagent run failed.";
+	if (record.status === "errored") {
+		record.error = truncateSubagentText(last?.errorMessage ?? "The subagent run failed.", maxBytes);
+	}
 }
 
 function statusFromStopReason(message: AssistantMessage): SubagentStatus {

@@ -117,7 +117,7 @@
 - 查看某个子代理的结果；
 - 取消一个正在运行的子代理。
 
-保留的子代理记录最多 32 条（`subagent.maxRetained`），超出时最早完成且已查看过的记录被移除。子代理返回给父会话的最终文本最多 32KB（`subagent.finalTextMaxBytes`）。
+保留的子代理记录最多 32 条（`subagent.maxRetained`），超出时最早完成且已查看过的记录被移除。子代理返回给父会话的最终文本最多 32KB（`subagent.finalTextMaxBytes`）；超出时保留开头（按字符边界截断，单行的长 JSON 或段落也会保留开头部分），末尾附注截断前的总大小。
 
 ## 自定义类型 {#custom-types}
 

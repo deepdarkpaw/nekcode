@@ -378,6 +378,16 @@ describe("SubagentRegistry", () => {
 		expect(registry.list()).toHaveLength(2);
 	});
 
+	it("keeps the start of a final answer that is one line over the size limit", async () => {
+		const registry = new SubagentRegistry(config({ finalTextMaxBytes: 1024 }), () => {});
+		const answer = JSON.stringify({ rows: Array.from({ length: 400 }, (_, index) => index) });
+		const record = await registry.start(startInput(await child([fauxAssistantMessage(answer)]), "long"));
+		const done = await registry.wait(record.id);
+		expect(done?.status).toBe("completed");
+		expect(done?.finalText?.startsWith('{"rows":[0,1,2,')).toBe(true);
+		expect(Buffer.byteLength(done?.finalText ?? "", "utf8")).toBeLessThanOrEqual(1024);
+	});
+
 	it("await returns the first subagent that finishes and marks it observed", async () => {
 		const slow = createGate();
 		const fast = createGate();
