@@ -25,7 +25,7 @@ import type {
 	ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
 import type { ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
-import { contentText, getCurrentSystemMessage, normalizeContext, type SystemMessage } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessage,
 	AuthResult,
@@ -46,17 +46,27 @@ import {
 	resetApiProviders,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
-import {
-	CompactionEntry,
-	type ContextEdit,
-	type EntryDraft,
-	type EntryId,
-	type Submission,
-} from "@earendil-works/pi-durable";
+import type { Submission } from "@earendil-works/pi-durable";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
-import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
+import {
+	buildBaseSystemPromptOptions,
+	insertProjectInstructions,
+	normalizePromptGuidelines,
+	normalizePromptSnippet,
+	ProjectInstructionsRenderer,
+	projectForcedPrompt,
+	promptSections,
+	runPromptOptionsForTools,
+} from "./agent-session-prompt.ts";
+import {
+	aggregateSessionStats,
+	computeContextUsage,
+	lastAssistantText,
+	type SessionStats,
+	userMessagesForForking,
+} from "./agent-session-stats.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { generateBugReportSummary } from "./bug-report.ts";
@@ -78,20 +88,18 @@ import {
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import { DurableEngine } from "./durable/engine.ts";
-import { agentMessageEntry, type ConvertToLlm } from "./durable/entries.ts";
+import type { ConvertToLlm } from "./durable/entries.ts";
 import type { DurableHostHooks } from "./durable/hooks.ts";
-import { toStrictJson } from "./durable/json.ts";
-import { HookedModels, isCustomStreamFunction } from "./durable/models.ts";
 import {
-	cacheContextIsCurrent,
-	emitProviderResponse,
-	emitProviderStreamEvent,
-	providerRequestSettings,
-	transformProviderHeaders,
-	transformProviderPayload,
-} from "./durable/provider-hooks.ts";
-import type { PromptSection } from "./durable/registry.ts";
-import { derivedEntryId, plannedContextEdit } from "./durable/session-format.ts";
+	applyBoundaryDrafts,
+	durableBoundaryEntries,
+	findAnswerEntryId,
+	previewBoundaryContext,
+} from "./durable/host-boundary.ts";
+import { createExtensionHostHooks } from "./durable/host-hooks.ts";
+import { createHostModels } from "./durable/host-models.ts";
+import type { HookedModels } from "./durable/models.ts";
+import { derivedEntryId } from "./durable/session-format.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
 import {
@@ -131,26 +139,18 @@ import {
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	type SessionEntry,
-	SessionManager,
-	type SessionProjection,
+	type SessionManager,
 } from "./session-manager.ts";
 import type { CacheWarmingMode, SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
-import {
-	buildSystemPrompt,
-	buildSystemPromptSections,
-	type NormalizedBuildSystemPromptOptions,
-	normalizeBuildSystemPromptOptions,
-	renderProjectInstructions,
-} from "./system-prompt.ts";
+import { buildSystemPrompt, type NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions, DEFAULT_ACTIVE_TOOL_NAMES, type ToolsOptions } from "./tools/index.ts";
 import { createReadStateStore, type ReadStateStore } from "./tools/read-state.ts";
 import { restoreReadState } from "./tools/read-state-replay.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
-import { addUsageToTotals, createUsageTotals } from "./usage-totals.ts";
 
 /** Shared summary inputs; lifecycle/continuation policy stays in the manual and automatic callers. */
 interface CompactionRun {
@@ -384,25 +384,7 @@ export interface ModelCycleResult {
 	isScoped: boolean;
 }
 
-/** Session statistics for /session command */
-export interface SessionStats {
-	sessionFile: string | undefined;
-	sessionId: string;
-	userMessages: number;
-	assistantMessages: number;
-	toolCalls: number;
-	toolResults: number;
-	totalMessages: number;
-	tokens: {
-		input: number;
-		output: number;
-		cacheRead: number;
-		cacheWrite: number;
-		total: number;
-	};
-	cost: number;
-	contextUsage?: ContextUsage;
-}
+export type { SessionStats } from "./agent-session-stats.ts";
 
 interface ToolDefinitionEntry {
 	definition: ToolDefinition;
@@ -467,7 +449,7 @@ export class AgentSession {
 	private _knownSessionId = "";
 	private _finalizedContextVersion = -1;
 	/** The last rendered project instructions and the files they were rendered from. */
-	private _projectInstructions?: { files: { path: string; content: string }[]; text: string | undefined };
+	private readonly _projectInstructions = new ProjectInstructionsRenderer();
 	/** The one valid context usage: of which manager, at which tree revision, for which context window. */
 	private _contextUsageCache?: {
 		manager: SessionManager;
@@ -666,43 +648,25 @@ export class AgentSession {
 		};
 		const hooks: DurableHostHooks = {
 			convertToLlm: this._convertToLlm,
-			beforeCompact: async (request) => {
-				const result = await this._extensionRunner.emit({
-					type: "session_before_compact",
-					preparation: request.preparation,
-					branchEntries: this.sessionManager.getBranch(),
-					...(request.customInstructions === undefined ? {} : { customInstructions: request.customInstructions }),
-					reason: request.reason,
-					willRetry: request.reason === "overflow",
-					signal: request.signal,
-				});
-				if (result?.cancel === true) return { cancel: true };
-				return result?.compaction === undefined ? undefined : { compaction: result.compaction };
-			},
+			...createExtensionHostHooks({
+				extensionRunner: () => this._extensionRunner,
+				branch: () => this.sessionManager.getBranch(),
+				imageOptions: () => {
+					const resizeOptions = this.model?.inputLimits?.images?.resize;
+					return {
+						autoResizeImages: this.settingsManager.getImageAutoResize(),
+						...(resizeOptions ? { resizeOptions } : {}),
+					};
+				},
+			}),
 			context: async (messages, signal) => {
 				this._durableSignal = signal;
 				// A boundary hook can commit a compaction before its events are delivered.
 				await this._syncFinalizedContext();
 				const transformed = await this._extensionRunner.emitContext(messages);
-				return this._withProjectInstructions(this._projectForcedPrompt(transformed));
-			},
-			toolCall: async (event) => {
-				if (!this._extensionRunner.hasHandlers("tool_call")) return undefined;
-				return await this._extensionRunner.emitToolCall({ type: "tool_call", ...event });
-			},
-			toolResult: async (event) => {
-				const hookResult = this._extensionRunner.hasHandlers("tool_result")
-					? await this._extensionRunner.emitToolResult({ type: "tool_result", ...event })
-					: undefined;
-				const content = hookResult?.content ?? event.content;
-				// Runs after the extension hook so images injected or replaced by extensions are normalized too.
-				const resizeOptions = this.model?.inputLimits?.images?.resize;
-				const normalizedContent = await normalizeToolResultImages(content, {
-					autoResizeImages: this.settingsManager.getImageAutoResize(),
-					...(resizeOptions ? { resizeOptions } : {}),
-				});
-				if (hookResult === undefined && normalizedContent === content) return undefined;
-				return { ...hookResult, content: normalizedContent };
+				return this._withProjectInstructions(
+					projectForcedPrompt(transformed, this._runSystemPromptOptions?.forceSystemPrompt),
+				);
 			},
 			afterResponse: async ({ message }) => {
 				// May rerun after a crash before the answer commit (the request is resent).
@@ -738,7 +702,7 @@ export class AgentSession {
 				if (boundary.continue && !continues) this._reportInvalidBoundaryContinuation("turn_end");
 				return {
 					...(continues ? { continue: true } : {}),
-					entries: this._durableBoundaryEntries(boundary.entries),
+					entries: durableBoundaryEntries(boundary.entries, this.sessionManager),
 				};
 			},
 			// Pi compacts before a run's next turn when the context passed the threshold.
@@ -764,35 +728,20 @@ export class AgentSession {
 					this._earlyTurnStarts++;
 					await this._emitExtensionTurnStart();
 				}
-				return { entries: this._durableBoundaryEntries(boundary.entries) };
+				return { entries: durableBoundaryEntries(boundary.entries, this.sessionManager) };
 			},
 		};
-		const models = new HookedModels(this._modelRuntime, {
-			transformPayload: (payload) => transformProviderPayload(this._extensionRunner, payload),
-			transformHeaders: (headers, model) =>
-				transformProviderHeaders(this._extensionRunner, this.settingsManager, model, headers),
-			afterResponse: (response) => emitProviderResponse(this._extensionRunner, response),
-			streamEvent: (data, model) => emitProviderStreamEvent(this._extensionRunner, data, model),
-			requestOptions: (_model): ModelsSimpleStreamOptions => ({
-				sessionId: this.sessionId,
-				// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
-				transport: this.agent.transport,
-				...providerRequestSettings(this.settingsManager),
-				...this.settingsManager.getThinkingBudgets(),
-			}),
-			beforeStream: (model, context, options) => {
-				if (this._cacheWarmer?.start === undefined) return;
-				this._cacheWarmer.start(
-					{ model, context, options },
-					cacheContextIsCurrent(() => this.agent.state, model),
-				);
-			},
+		const models = createHostModels({
+			modelRuntime: this._modelRuntime,
+			settingsManager: this.settingsManager,
+			extensionRunner: () => this._extensionRunner,
+			sessionId: () => this.sessionId,
+			transport: () => this.agent.transport,
+			cacheWarmer: () => this._cacheWarmer,
+			agentState: () => this.agent.state,
+			agentStreamFunction: () => this.agent.streamFunction,
+			fallbackModel: this.model,
 		});
-		models.setFallbackModel(this.model);
-		// An Agent built with its own streamFn streamed every request through it in pi; requests keep doing so.
-		models.setStreamFunction(() =>
-			isCustomStreamFunction(this.agent.streamFunction, streamSimple) ? this.agent.streamFunction : undefined,
-		);
 		this._durableModels = models;
 		const store = this.sessionManager.durableStore();
 		await this.sessionManager.refresh();
@@ -960,42 +909,13 @@ export class AgentSession {
 		return this._deferredDrain;
 	}
 
-	private _applyBoundaryDrafts(manager: SessionManager, drafts: readonly SessionBoundaryDraft[]): void {
-		for (const draft of drafts) {
-			switch (draft.type) {
-				case "custom":
-					manager.appendCustomEntry(draft.customType, draft.data);
-					break;
-				case "custom_message":
-					manager.appendCustomMessageEntry(draft.customType, draft.content, draft.display, draft.details);
-					break;
-				case "context_edit":
-					manager.appendContextEdit(draft.targetId, draft.replacement);
-					break;
-				case "compaction": {
-					const projection = manager.buildSessionProjection();
-					const tokensBefore = estimateProjectedContextTokens(projection, manager.getBranch()).tokens;
-					manager.appendCompaction(
-						draft.summary,
-						draft.firstKeptEntryId,
-						tokensBefore,
-						draft.details,
-						true,
-						draft.usage,
-					);
-					break;
-				}
-			}
-		}
-	}
-
 	/**
 	 * Pi dispatches turn_end for a failed or aborted answer too; durable asks no hook for it, so the host runs the
 	 * boundary here and appends its entries after the answer. A continuation is ignored, as in pi's loop.
 	 */
 	private async _dispatchFailedTurnEnd(message: AssistantMessage, outcome: "error" | "aborted"): Promise<void> {
 		if (!this._extensionRunner.hasHandlers("turn_end")) return;
-		const messageEntryId = this._findAnswerEntryId(message);
+		const messageEntryId = findAnswerEntryId(this.sessionManager.getBranch(), message);
 		if (messageEntryId === undefined) {
 			this._extensionRunner.emitError({
 				extensionPath: "<boundary>",
@@ -1016,19 +936,8 @@ export class AgentSession {
 			},
 			(entries) => this._boundaryContext(entries),
 		);
-		this._applyBoundaryDrafts(this.sessionManager, boundary.entries);
+		applyBoundaryDrafts(this.sessionManager, boundary.entries);
 		await this.sessionManager.flush();
-	}
-
-	/** Session entry of a committed answer: the newest assistant message entry with its timestamp. */
-	private _findAnswerEntryId(message: AssistantMessage): string | undefined {
-		const branch = this.sessionManager.getBranch();
-		for (let index = branch.length - 1; index >= 0; index--) {
-			const entry = branch[index]!;
-			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-			if (entry.message.timestamp === message.timestamp) return entry.id;
-		}
-		return undefined;
 	}
 
 	private _reportInvalidBoundaryContinuation(event: "turn_end" | "agent_before_settle"): void {
@@ -1051,7 +960,6 @@ export class AgentSession {
 		entries: SessionBoundaryDraft[] = [],
 		boundary: "turn_end" | "agent_before_settle" = "turn_end",
 	): BoundaryContextPreview {
-		const queuedCustom = this.agent.peekQueuedMessages();
 		// During a run, queued user input waits in durable's inbox; while settling it is held here.
 		const queuedInputs: AgentMessage[] =
 			boundary === "turn_end"
@@ -1064,120 +972,16 @@ export class AgentSession {
 						{ role: "user", content: input.content, timestamp: Date.now() },
 						...input.after,
 					]);
-		const pendingMessages: AgentMessage[] = [...queuedInputs, ...queuedCustom, ...this._pendingCustomMessages];
-		const hasQueued = queuedInputs.length > 0 || queuedCustom.length > 0;
-		const header = this.sessionManager.getHeader();
-		let contextEntries: BoundaryContextPreview["contextEntries"] = [];
-		let contextMessages: AgentMessage[] = this.messages;
-		if (header !== undefined && header !== null) {
-			// Without drafts the preview is the current branch itself: no temporary manager is needed.
-			let projection: SessionProjection;
-			if (entries.length === 0) projection = this.sessionManager.buildSessionProjection();
-			else {
-				const preview = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
-				this._applyBoundaryDrafts(preview, entries);
-				projection = preview.buildSessionProjection();
-			}
-			contextEntries = projection.entries;
-			contextMessages = projection.messages;
-		}
-		const llmMessages = convertToLlm(contextMessages);
-		const finalRole = llmMessages.at(-1)?.role;
-		const hasNonSystemContext = llmMessages.some((message) => message.role !== "system");
-		const contextCanContinue = hasNonSystemContext && finalRole !== "assistant";
-		return {
-			contextEntries,
-			contextMessages,
-			llmMessages,
-			pendingMessages,
-			canContinue:
-				contextCanContinue ||
-				this._pendingCustomMessages.length > 0 ||
-				(boundary === "turn_end" ? hasQueued : finalRole === "assistant" && hasQueued),
-		};
-	}
-
-	private _durableBoundaryEntries(drafts: readonly SessionBoundaryDraft[]): EntryDraft[] {
-		return drafts.flatMap((draft): EntryDraft[] => {
-			if (draft.type === "custom") {
-				return [
-					{
-						kind: "nek.custom",
-						data: { customType: draft.customType, data: toStrictJson(draft.data) },
-					},
-				];
-			}
-			if (draft.type === "custom_message") {
-				const message: AgentMessage = {
-					role: "custom",
-					customType: draft.customType,
-					content: draft.content,
-					display: draft.display,
-					details: draft.details,
-					timestamp: Date.now(),
-				};
-				return [agentMessageEntry(message, convertToLlm)];
-			}
-			if (draft.type === "context_edit") {
-				const edit = this._durableContextEdit(draft.targetId, draft.replacement);
-				return [
-					{
-						kind: "nek.context_edit",
-						data: { targetId: draft.targetId, replacement: toStrictJson(draft.replacement) },
-						...(edit === undefined ? {} : { edits: [edit] }),
-					},
-				];
-			}
-			const summaryMessage = {
-				role: "user" as const,
-				content: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${draft.summary}\n</summary>`,
-				timestamp: Date.now(),
-			};
-			// As a pi compaction: the path from the first kept entry on, minus its system messages; nothing when that entry
-			// is not on the path.
-			const path = this.sessionManager.getBranch();
-			const firstKept =
-				draft.firstKeptEntryId === null ? -1 : path.findIndex((e) => e.id === draft.firstKeptEntryId);
-			const head = firstKept < 0 ? undefined : this.sessionManager.durableIdOf(path[firstKept]!.id);
-			const edits: ContextEdit[] = (head === undefined ? [] : path.slice(firstKept)).flatMap((entry) => {
-				if (entry.type !== "message" || entry.message.role !== "system") return [];
-				const target = this.sessionManager.durableIdOf(entry.id);
-				return target === undefined ? [] : [{ target: target as EntryId, action: "omit" as const }];
-			});
-			return [
-				{
-					kind: CompactionEntry.kind,
-					model: convertToLlm([summaryMessage]),
-					data: {
-						reason: "manual",
-						...(draft.details === undefined ? {} : { details: toStrictJson(draft.details) }),
-					},
-					head: head === undefined ? "self" : (head as EntryId),
-					...(edits.length === 0 ? {} : { edits }),
-				},
-			];
+		return previewBoundaryContext({
+			sessionManager: this.sessionManager,
+			cwd: this._cwd,
+			messages: this.messages,
+			queuedInputs,
+			queuedCustom: this.agent.peekQueuedMessages(),
+			pendingCustom: this._pendingCustomMessages,
+			drafts: entries,
+			boundary,
 		});
-	}
-
-	/** The durable edit of a boundary context edit, its target resolved to its durable entry; none when unknown. */
-	private _durableContextEdit(
-		targetId: string,
-		replacement: ContextEditEntry["replacement"],
-	): ContextEdit | undefined {
-		const entry: ContextEditEntry = {
-			type: "context_edit",
-			id: "",
-			parentId: null,
-			timestamp: new Date().toISOString(),
-			targetId,
-			replacement,
-		};
-		const edit = plannedContextEdit(entry, this.sessionManager, convertToLlm);
-		const target = this.sessionManager.durableIdOf(targetId);
-		if (edit === undefined || target === undefined) return undefined;
-		return edit.action === "omit"
-			? { target: target as EntryId, action: "omit" }
-			: { target: target as EntryId, action: "replace", messages: edit.messages };
 	}
 
 	private async _handleDurableEvent(event: AgentSessionEvent): Promise<void> {
@@ -1415,7 +1219,7 @@ export class AgentSession {
 		}
 		if (engine !== undefined) {
 			try {
-				const entries = this._durableBoundaryEntries(drafts);
+				const entries = durableBoundaryEntries(drafts, this.sessionManager);
 				const trigger = continuing ? entries.findLastIndex((entry) => (entry.model?.length ?? 0) > 0) : -1;
 				if (continuing && (trigger !== -1 || this._hasHeldWork())) {
 					// The settlement stays pending through the continuation run, which settles it.
@@ -1458,7 +1262,7 @@ export class AgentSession {
 		drafts: readonly SessionBoundaryDraft[],
 		trigger: number,
 	): Promise<void> {
-		for (const [index, entry] of this._durableBoundaryEntries(drafts).entries()) {
+		for (const [index, entry] of durableBoundaryEntries(drafts, this.sessionManager).entries()) {
 			await engine.writeEntry(entry, index === trigger ? { trigger: true } : {});
 		}
 	}
@@ -1934,12 +1738,6 @@ export class AgentSession {
 		await this._emitExtensionTurnStart();
 	}
 
-	/** Pi's structured prompt sections for `options`, in order; a forced prompt is one opaque section. */
-	/** The structured prompt sections the transcript records; a forced prompt only shapes requests. */
-	private _promptSections(options: NormalizedBuildSystemPromptOptions): PromptSection[] {
-		return Object.entries(buildSystemPromptSections(options)).map(([key, value]) => ({ key, value }));
-	}
-
 	/** The active tools, in order. */
 	private _activeAgentTools(): AgentTool[] {
 		return [...this.agent.state.tools];
@@ -1955,15 +1753,10 @@ export class AgentSession {
 		engine.setTools(this._activeAgentTools());
 		const runOptions = this._runSystemPromptOptions;
 		if (!this._isAgentRunActive || runOptions === undefined) return;
-		const options = normalizeBuildSystemPromptOptions({
-			...runOptions,
-			selectedTools: this.getActiveToolNames(),
-			toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
-			toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
-		});
+		const options = runPromptOptionsForTools(runOptions, this._baseSystemPromptOptions, this.getActiveToolNames());
 		// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 		this._runSystemPromptOptions = options;
-		this._trackDelivery(engine.setPrompt(this._promptSections(options)), "set_active_tools");
+		this._trackDelivery(engine.setPrompt(promptSections(options)), "set_active_tools");
 	}
 
 	/** Whether compaction or branch summarization is currently running */
@@ -2020,117 +1813,27 @@ export class AgentSession {
 		return this._resourceLoader.getPrompts().prompts;
 	}
 
-	private _normalizePromptSnippet(text: string | undefined): string | undefined {
-		if (!text) return undefined;
-		const oneLine = text
-			.replace(/[\r\n]+/g, " ")
-			.replace(/\s+/g, " ")
-			.trim();
-		return oneLine.length > 0 ? oneLine : undefined;
-	}
-
-	private _normalizePromptGuidelines(guidelines: string[] | undefined): string[] {
-		if (!guidelines || guidelines.length === 0) {
-			return [];
-		}
-
-		const unique = new Set<string>();
-		for (const guideline of guidelines) {
-			const normalized = guideline.trim();
-			if (normalized.length > 0) {
-				unique.add(normalized);
-			}
-		}
-		return Array.from(unique);
-	}
-
 	private _rebuildSystemPrompt(toolNames: string[]): void {
-		const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
-		const toolSnippets: Record<string, string> = {};
-		for (const name of this._toolRegistry.keys()) {
-			const snippet = this._toolPromptSnippets.get(name);
-			if (snippet) toolSnippets[name] = snippet;
-		}
-
-		const loaderSystemPrompt = this._resourceLoader.getSystemPrompt();
-		const loaderAppendSystemPrompt = this._resourceLoader.getAppendSystemPrompt();
-		const appendSystemPrompt = loaderAppendSystemPrompt.length > 0 ? loaderAppendSystemPrompt.join("\n\n") : "";
-		const loadedSkills = this._resourceLoader.getSkills().skills;
-		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
-
-		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
+		this._baseSystemPromptOptions = buildBaseSystemPromptOptions({
 			cwd: this._cwd,
-			skills: loadedSkills,
-			contextFiles: loadedContextFiles,
-			customPrompt: loaderSystemPrompt,
-			appendSystemPrompt,
-			selectedTools: validToolNames,
-			toolSnippets,
-			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
+			toolNames,
+			registeredToolNames: this._toolRegistry.keys(),
+			isRegistered: (name) => this._toolRegistry.has(name),
+			toolPromptSnippets: this._toolPromptSnippets,
+			toolPromptGuidelines: this._toolPromptGuidelines,
+			resourceLoader: this._resourceLoader,
 		});
 	}
 
 	/**
-	 * Send a forced prompt as the provider's leading system prompt without recording it.
-	 *
-	 * A `before_agent_start` handler that returns `systemPrompt` needs that exact text at the
-	 * head of the request; a mid-conversation system message would leave the original prompt
-	 * in place. The forced text is a rendering of the current prompt, so the transcript keeps
-	 * its structured sections and the request is projected instead: the system messages
-	 * collapse into one head holding the forced text and the current tools. Runs after the
-	 * `context` extension handlers.
-	 */
-	/**
-	 * Insert the `<project_instructions>` message (AGENTS.md files) right after the leading system message of one
-	 * request. It is request-only, never persisted, and identical across the session's requests, so it extends the
-	 * cached prefix. A forced prompt replaces the whole prompt, project instructions included.
+	 * Insert the `<project_instructions>` message (AGENTS.md files) into one request. A forced prompt replaces the
+	 * whole prompt, project instructions included.
 	 */
 	private _withProjectInstructions(messages: AgentMessage[]): AgentMessage[] {
 		const options = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
 		if (options.forceSystemPrompt !== undefined) return messages;
-		const text = this._renderProjectInstructions(options.contextFiles);
-		if (text === undefined) return messages;
-		const index = messages[0]?.role === "system" ? 1 : 0;
-		const instructions: AgentMessage = {
-			role: "user",
-			content: [{ type: "text", text }],
-			timestamp: messages[0]?.timestamp ?? 0,
-		};
-		return [...messages.slice(0, index), instructions, ...messages.slice(index)];
-	}
-
-	/**
-	 * The project instructions message text, rendered again only when the files changed: every request of a run sends
-	 * the same files. Compared by path and content, since prompt options are shared with extensions and mutable.
-	 */
-	private _renderProjectInstructions(
-		contextFiles: ReadonlyArray<{ path: string; content: string }>,
-	): string | undefined {
-		const cached = this._projectInstructions;
-		if (
-			cached !== undefined &&
-			cached.files.length === contextFiles.length &&
-			cached.files.every(
-				(file, index) => file.path === contextFiles[index]!.path && file.content === contextFiles[index]!.content,
-			)
-		)
-			return cached.text;
-		const text = renderProjectInstructions(contextFiles);
-		this._projectInstructions = { files: contextFiles.map(({ path, content }) => ({ path, content })), text };
-		return text;
-	}
-
-	private _projectForcedPrompt(messages: AgentMessage[]): AgentMessage[] {
-		const forced = this._runSystemPromptOptions?.forceSystemPrompt;
-		if (forced === undefined) return messages;
-		const current = getCurrentSystemMessage(messages);
-		const head: SystemMessage = {
-			role: "system",
-			content: forced,
-			...(current?.toolsAdded ? { toolsAdded: current.toolsAdded } : {}),
-			timestamp: current?.timestamp ?? Date.now(),
-		};
-		return [head, ...messages.filter((message) => message.role !== "system")];
+		const text = this._projectInstructions.render(options.contextFiles);
+		return text === undefined ? messages : insertProjectInstructions(messages, text);
 	}
 
 	/** Restore the active tool loadout declared by the session transcript, if it declares one. */
@@ -2405,7 +2108,7 @@ export class AgentSession {
 			await this._emitRunStartEarly();
 			await this._alignEngineBranch(engine);
 			engine.setTools(this._activeAgentTools());
-			await engine.setPrompt(this._promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions));
+			await engine.setPrompt(promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions));
 			after.push(...this._takeStartingRunMessages());
 			submission = await engine.appendMessage(message, { trigger: true, after });
 		} catch (error) {
@@ -2573,7 +2276,7 @@ export class AgentSession {
 			await this._alignEngineBranch(engine);
 			messages.push(...this._takeStartingRunMessages());
 			submission = await engine.prompt(content, {
-				systemPrompt: this._promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
+				systemPrompt: promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
 				tools: this._activeAgentTools(),
 				messages,
 				whenBusy: "reject",
@@ -4038,7 +3741,7 @@ export class AgentSession {
 		this._toolPromptSnippets = new Map(
 			Array.from(definitionRegistry.values())
 				.map(({ definition }) => {
-					const snippet = this._normalizePromptSnippet(definition.promptSnippet);
+					const snippet = normalizePromptSnippet(definition.promptSnippet);
 					return snippet ? ([definition.name, snippet] as const) : undefined;
 				})
 				.filter((entry): entry is readonly [string, string] => entry !== undefined),
@@ -4046,7 +3749,7 @@ export class AgentSession {
 		this._toolPromptGuidelines = new Map(
 			Array.from(definitionRegistry.values())
 				.map(({ definition }) => {
-					const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
+					const guidelines = normalizePromptGuidelines(definition.promptGuidelines);
 					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
 				})
 				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
@@ -4621,20 +4324,7 @@ export class AgentSession {
 	 * Get all user messages from session for fork selector.
 	 */
 	getUserMessagesForForking(): Array<{ entryId: string; text: string }> {
-		const entries = this.sessionManager.getEntries();
-		const result: Array<{ entryId: string; text: string }> = [];
-
-		for (const entry of entries) {
-			if (entry.type !== "message") continue;
-			if (entry.message.role !== "user") continue;
-
-			const text = contentText(entry.message.content, "");
-			if (text) {
-				result.push({ entryId: entry.id, text });
-			}
-		}
-
-		return result;
+		return userMessagesForForking(this.sessionManager.getEntries());
 	}
 
 	/**
@@ -4643,55 +4333,10 @@ export class AgentSession {
 	 * actually billed across the session.
 	 */
 	getSessionStats(): SessionStats {
-		let userMessages = 0;
-		let assistantMessages = 0;
-		let toolResults = 0;
-		let totalMessages = 0;
-		let toolCalls = 0;
-		const usageTotals = createUsageTotals();
-
-		for (const entry of this.sessionManager.getEntries()) {
-			if (entry.type === "usage") {
-				addUsageToTotals(usageTotals, entry.usage);
-			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-				addUsageToTotals(usageTotals, entry.usage);
-			}
-			if (entry.type !== "message") continue;
-			totalMessages++;
-			const message = entry.message;
-			if (message.role === "user") {
-				userMessages++;
-			} else if (message.role === "toolResult") {
-				toolResults++;
-				if (message.usage) {
-					addUsageToTotals(usageTotals, message.usage);
-				}
-			} else if (message.role === "assistant") {
-				assistantMessages++;
-				const assistantMsg = message as AssistantMessage;
-				if (Array.isArray(assistantMsg.content)) {
-					toolCalls += assistantMsg.content.filter((c) => c.type === "toolCall").length;
-				}
-				addUsageToTotals(usageTotals, assistantMsg.usage);
-			}
-		}
-
 		return {
 			sessionFile: this.sessionFile,
 			sessionId: this.sessionId,
-			userMessages,
-			assistantMessages,
-			toolCalls,
-			toolResults,
-			totalMessages,
-			tokens: {
-				input: usageTotals.input,
-				output: usageTotals.output,
-				cacheRead: usageTotals.cacheRead,
-				cacheWrite: usageTotals.cacheWrite,
-				total: usageTotals.input + usageTotals.output + usageTotals.cacheRead + usageTotals.cacheWrite,
-			},
-			cost: usageTotals.cost,
+			...aggregateSessionStats(this.sessionManager.getEntries()),
 			contextUsage: this.getContextUsage(),
 		};
 	}
@@ -4709,48 +4354,9 @@ export class AgentSession {
 		const cached = this._contextUsageCache;
 		if (cached?.manager === manager && cached.revision === revision && cached.contextWindow === contextWindow)
 			return { ...cached.usage };
-		const usage = this._computeContextUsage(contextWindow);
+		const usage = computeContextUsage(manager, contextWindow);
 		this._contextUsageCache = { manager, revision, contextWindow, usage };
 		return { ...usage };
-	}
-
-	private _computeContextUsage(contextWindow: number): ContextUsage {
-		// After compaction, the last assistant usage reflects pre-compaction context size.
-		// We can only trust usage from an assistant that responded after the latest compaction.
-		// If no such assistant exists, context token count is unknown until the next LLM response.
-		const projection = this.sessionManager.buildSessionProjection();
-		const branch = this.sessionManager.getBranch();
-		const latestCompaction = getLatestCompactionEntry(branch);
-
-		if (latestCompaction) {
-			const projectedAssistants = new Set(
-				projection.entries.flatMap((entry) =>
-					entry.messages.some(
-						(message) =>
-							message.role === "assistant" &&
-							message.stopReason !== "aborted" &&
-							message.stopReason !== "error" &&
-							calculateContextTokens(message.usage) > 0,
-					)
-						? [entry.sourceEntry.id]
-						: [],
-				),
-			);
-			const compactionIndex = branch.findIndex((entry) => entry.id === latestCompaction.id);
-			const hasPostCompactionUsage = branch
-				.slice(compactionIndex + 1)
-				.some((entry) => projectedAssistants.has(entry.id));
-			if (!hasPostCompactionUsage) return { tokens: null, contextWindow, percent: null };
-		}
-
-		const estimate = estimateProjectedContextTokens(projection, branch);
-		const percent = (estimate.tokens / contextWindow) * 100;
-
-		return {
-			tokens: estimate.tokens,
-			contextWindow,
-			percent,
-		};
 	}
 
 	/**
@@ -4823,27 +4429,7 @@ export class AgentSession {
 	 * @returns Text content, or undefined if no assistant message exists
 	 */
 	getLastAssistantText(): string | undefined {
-		const lastAssistant = this.messages
-			.slice()
-			.reverse()
-			.find((m) => {
-				if (m.role !== "assistant") return false;
-				const msg = m as AssistantMessage;
-				// Skip aborted messages with no content
-				if (msg.stopReason === "aborted" && msg.content.length === 0) return false;
-				return true;
-			});
-
-		if (!lastAssistant) return undefined;
-
-		let text = "";
-		for (const content of (lastAssistant as AssistantMessage).content) {
-			if (content.type === "text") {
-				text += content.text;
-			}
-		}
-
-		return text.trim() || undefined;
+		return lastAssistantText(this.messages);
 	}
 
 	// =========================================================================

@@ -5,13 +5,29 @@
  * configurable keybindings; never match literal keys here.
  */
 
-import { copyCommand } from "./copy.ts";
+import { copyToClipboard } from "@earendil-works/pi-coding-agent/utils/clipboard";
+import type { ModeContext } from "../mode/mode-context.ts";
 import { forkCommand } from "./fork.ts";
 import { modelCommand } from "./model.ts";
 import { newCommand } from "./new.ts";
 import type { CommandDefinition, CommandInvocation, KeyActionDefinition } from "./registry.ts";
 import { resumeCommand } from "./resume.ts";
 import { treeCommand } from "./tree.ts";
+
+/** The copy key: the last assistant message, confirmed with a flash (as the built-in TUI's key action). */
+async function copyLastAssistantMessage(ctx: ModeContext): Promise<void> {
+	const text = ctx.session.getLastAssistantText();
+	if (!text) {
+		ctx.showError("No agent messages to copy yet.");
+		return;
+	}
+	try {
+		await copyToClipboard(text);
+		ctx.flash("Copied!");
+	} catch (error) {
+		ctx.showError(error instanceof Error ? error.message : String(error));
+	}
+}
 
 function invocationOf(command: CommandDefinition): CommandInvocation {
 	return { name: command.name, args: undefined, text: `/${command.name}` };
@@ -52,7 +68,7 @@ export const BUILTIN_KEY_ACTIONS: readonly KeyActionDefinition[] = [
 	{ id: "app.model.cycleForward", run: (ctx) => cycleModel(ctx, "forward") },
 	{ id: "app.model.cycleBackward", run: (ctx) => cycleModel(ctx, "backward") },
 	{ id: "app.model.select", run: runCommand(modelCommand) },
-	{ id: "app.message.copy", run: runCommand(copyCommand) },
+	{ id: "app.message.copy", run: copyLastAssistantMessage },
 	{ id: "app.session.new", run: runCommand(newCommand) },
 	{ id: "app.session.tree", run: runCommand(treeCommand) },
 	{ id: "app.session.fork", run: runCommand(forkCommand) },

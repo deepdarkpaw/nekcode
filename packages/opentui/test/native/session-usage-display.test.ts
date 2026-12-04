@@ -1,8 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { stripVTControlCharacters } from "node:util";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
-import { sessionCommand } from "../../src/commands/session.ts";
-import type { ModeContext } from "../../src/mode/mode-context.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
+import { sessionCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/info";
+import type { Component } from "@earendil-works/pi-tui";
+
+beforeAll(() => initTheme("dark", false));
 
 function entries(count: number): SessionEntry[] {
 	return Array.from({ length: count }, (_, index) => ({
@@ -26,10 +31,11 @@ function entries(count: number): SessionEntry[] {
 	}));
 }
 
-describe("OpenTUI session cost groups", () => {
+// /session is shared with the built-in TUI, which lists per-model costs only when there is more than one group.
+describe("/session cost groups", () => {
 	for (const count of [1, 2])
-		test(`does not drop the first of ${count} cost groups`, async () => {
-			let markdown = "";
+		test(`lists every cost group when there are several (${count})`, async () => {
+			const chat: Component[] = [];
 			const ctx = {
 				session: {
 					getSessionStats: () => ({
@@ -44,15 +50,19 @@ describe("OpenTUI session cost groups", () => {
 					}),
 					modelRuntime: { getModel: () => undefined },
 				},
-				sessionManager: { getSessionName: () => undefined, getEntries: () => entries(count) },
 				settingsManager: { getCacheWarmingMode: () => "off" },
-				transcript: {
-					appendMarkdown: (value: string) => {
-						markdown = value;
-					},
-				},
-			} as unknown as ModeContext;
-			await sessionCommand.run(ctx, { name: "session", args: "", text: "/session" });
-			for (let index = 0; index < count; index++) expect(markdown).toContain(`faux/model-${index}: $2.000`);
+				chat: { addChild: (component: Component) => chat.push(component) },
+				requestRender: () => {},
+			} as unknown as CommandContext;
+			Object.assign(ctx.session, {
+				sessionManager: { getSessionName: () => undefined, getEntries: () => entries(count) },
+			});
+			await sessionCommand.run(ctx, { args: undefined, text: "/session" });
+			const text = stripVTControlCharacters(chat.flatMap((component) => component.render(120)).join(" "));
+			expect(text).toContain(`Total: $${(2 * count).toFixed(3)}`);
+			for (let index = 0; index < count; index++) {
+				if (count > 1) expect(text).toContain(`faux/model-${index}: $2.000`);
+				else expect(text).not.toContain("faux/model-0:");
+			}
 		});
 });

@@ -10,7 +10,7 @@ import {
 function host(calls: string[]): InteractiveCommandHost {
 	return new Proxy({} as InteractiveCommandHost, {
 		get: (_target, key: string) =>
-			key === "handleExportCommand" || key === "handleCompactCommand"
+			key === "handleExportCommand" || key === "handleLoginCommand"
 				? async (arg: unknown) => {
 						calls.push(`${key}:${String(arg)}`);
 					}
@@ -37,11 +37,11 @@ describe("built-in TUI command table", () => {
 
 	test("clears the editor before or after the handler like the former inline dispatch", async () => {
 		const calls: string[] = [];
-		await runInteractiveCommand(host(calls), matchInteractiveCommand("/compact keep tests")!);
+		await runInteractiveCommand(host(calls), matchInteractiveCommand("/login openai")!);
 		await runInteractiveCommand(host(calls), matchInteractiveCommand("/export out.html")!);
 		expect(calls).toEqual([
 			"clearEditor",
-			"handleCompactCommand:keep tests",
+			"handleLoginCommand:openai",
 			"handleExportCommand:/export out.html",
 			"clearEditor",
 		]);

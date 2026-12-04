@@ -17,6 +17,7 @@ import type { ProjectTrustContext } from "@earendil-works/pi-coding-agent/core/e
 import type { KeybindingsManager } from "@earendil-works/pi-coding-agent/core/keybindings";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
 import type { CompactionStatusReason } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
+import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
 import type { Component, TuiMode } from "@earendil-works/pi-tui";
 import type { Renderable } from "@opentui/core";
 import type { ComponentHostRenderable } from "../bridge/component-host.ts";
@@ -237,4 +238,6 @@ export interface ModeContext extends UiEnvironment {
 	runExternal<T>(task: () => Promise<T>): Promise<T>;
 	/** Warn once when Anthropic subscription auth is used for `model` (default: the current model). */
 	maybeWarnAboutAnthropicSubscriptionAuth(model?: Model<Api>): Promise<void>;
+	/** Context for the built-in commands shared with the built-in TUI (`modes/shared/commands`). */
+	commandContext(): CommandContext;
 }

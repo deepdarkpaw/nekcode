@@ -9,7 +9,7 @@ Every item names its source, owner, and how it is verified.
 - `H:<spec>` means a harness run in a real ConPTY (`conpty_probe.py`, exact output bytes, screens replayed with `@xterm/headless`); the spec names are listed in the acceptance report.
 - `[x]` means the item is implemented and verified.
 
-Shared logic: pure derivations used by both frontends live in `packages/coding-agent/src/modes/interactive/` and OpenTUI imports them one way: `resource-display.ts` (resource groups, paths, diagnostics), `session-statistics.ts` (`/session` totals, provider count), `pending-input.ts` (queue collect/restore, compaction queue), `session-events.ts` (render items, streaming tool sync, compaction rebuild plans, finish errors), and `session-notices.ts` (notice thresholds and text). Containers, focus, theme, layout, and render side effects stay in each mode. The `*-parity.test.ts` files in `test/native/` drive both modes with the same input and compare the results.
+Shared logic: pure derivations used by both frontends live in `packages/coding-agent/src/modes/interactive/` and OpenTUI imports them one way: `resource-display.ts` (resource groups, paths, diagnostics), `session-statistics.ts` (`/session` totals, provider count), `pending-input.ts` (queue collect/restore, compaction queue), `session-events.ts` (render items, streaming tool sync, compaction rebuild plans, finish errors), and `session-notices.ts` (notice thresholds and text). Built-in commands implemented once live in `packages/coding-agent/src/modes/shared/commands/` (`/name`, `/session`, `/changelog`, `/hotkeys`, `/copy`, `/compact`, `/quit`, easter eggs) and run against `CommandContext` in both frontends; their output is the built-in TUI's. Containers, focus, theme, layout, and render side effects stay in each mode. The `*-parity.test.ts` files in `test/native/` drive both modes with the same input and compare the results.
 
 Source abbreviations (coding-agent paths are relative to `packages/coding-agent/src/`):
 
@@ -191,7 +191,7 @@ Source abbreviations (coding-agent paths are relative to `packages/coding-agent/
 | [ ] | `/share` | `im:6218` | commands | open: creates a real GitHub gist (needs `gh` auth and network); not run |
 | [ ] | `/copy` | `im:2922` | commands | open: `T:/copy without a reply reports it; ...`; copying a reply writes the system clipboard, not run in tests |
 | [x] | `/name [name]` | `im:6260` | commands | `T:/copy without a reply reports it; /name sets the session name; /session shows stats` |
-| [x] | `/session` | `im:6284`, `session-statistics.ts` | commands | `T:/copy without a reply reports it; /name sets the session name; /session shows stats`, `T:does not drop the first of * cost groups` |
+| [x] | `/session` | `im:6284`, `session-statistics.ts` | commands | `T:/copy without a reply reports it; /name sets the session name; /session shows stats`, `T:lists every cost group when there are several (*)` |
 | [x] | `/changelog` | `im:6357` | commands | `T:/changelog renders the What's New block` |
 | [x] | `/hotkeys` (from configured keybindings) | `im:6392` | commands | `T:matches the interactive mode's table, including extension shortcuts` |
 | [x] | `/fork` | `im:5208`, `c/user-message-selector.ts` | commands | `T:/fork puts the selected message in the editor of a new session`, `T:/fork routes keys to the message list` |
