@@ -224,6 +224,30 @@ async function startOrReattach(
 		: startSubagent(options, params, signal, ctx, remember, warn);
 }
 
+/** Children run read-only when their type says so, and always while the parent is in plan mode. */
+function forceReadonlyFor(options: SubagentToolOptions, type: AgentType): boolean {
+	return type.readonly || options.getMode() === "plan";
+}
+
+/**
+ * The request that reopens a saved child from its session file. Its model follows the type's preset only (the call's
+ * model applies to new children); a type without a preset keeps the child's saved model.
+ */
+function reopenRequest(
+	type: AgentType,
+	forceReadonly: boolean,
+	sessionFile: string,
+	ctx: ExtensionContext,
+	warn: (message: string) => void,
+): ChildSessionRequest {
+	return {
+		type,
+		model: type.model !== undefined ? selectSubagentModel(type, undefined, ctx, warn) : undefined,
+		forceReadonly,
+		resumeFile: sessionFile,
+	};
+}
+
 async function reattachSubagent(
 	options: SubagentToolOptions,
 	previous: SubagentCallMemo,
@@ -232,7 +256,7 @@ async function reattachSubagent(
 	warn: (message: string) => void,
 ): Promise<SubagentRecord> {
 	const type = findAgentType(options.agentTypes, previous.type) ?? resolveAgentType(options, undefined);
-	const forceReadonly = type.readonly || options.getMode() === "plan";
+	const forceReadonly = forceReadonlyFor(options, type);
 	return options.getRegistry().reattach({
 		description: previous.description,
 		type: previous.type,
@@ -240,15 +264,7 @@ async function reattachSubagent(
 		background: previous.background,
 		signal: previous.background ? undefined : signal,
 		createSession: () =>
-			options.createSession(
-				{
-					type,
-					model: type.model !== undefined ? selectSubagentModel(type, undefined, ctx, warn) : undefined,
-					forceReadonly,
-					resumeFile: previous.sessionFile,
-				},
-				ctx,
-			),
+			options.createSession(reopenRequest(type, forceReadonly, previous.sessionFile, ctx, warn), ctx),
 	});
 }
 
@@ -270,7 +286,7 @@ async function startSubagent(
 ): Promise<SubagentRecord> {
 	const type = resolveAgentType(options, params.subagent_type);
 	const model = selectSubagentModel(type, params.model, ctx, warn);
-	const forceReadonly = type.readonly || options.getMode() === "plan";
+	const forceReadonly = forceReadonlyFor(options, type);
 	const background = params.run_in_background ?? type.background;
 	return options.getRegistry().start({
 		description: params.description,
@@ -301,7 +317,7 @@ async function resumeSubagent(
 	const typeName = retained?.type ?? branchSubagent?.type;
 	if (!typeName) throw new Error(`Unknown subagent ${id}.`);
 	const type = findAgentType(options.agentTypes, typeName) ?? resolveAgentType(options, undefined);
-	const forceReadonly = type.readonly || options.getMode() === "plan";
+	const forceReadonly = forceReadonlyFor(options, type);
 	const background = params.run_in_background ?? retained?.background ?? type.background;
 	return registry.resume({
 		id,
@@ -315,15 +331,7 @@ async function resumeSubagent(
 			description: params.description,
 			type: branchSubagent.type,
 			createSession: () =>
-				options.createSession(
-					{
-						type,
-						model: type.model !== undefined ? selectSubagentModel(type, undefined, ctx, warn) : undefined,
-						forceReadonly,
-						resumeFile: branchSubagent.sessionFile,
-					},
-					ctx,
-				),
+				options.createSession(reopenRequest(type, forceReadonly, branchSubagent.sessionFile, ctx, warn), ctx),
 		},
 	});
 }

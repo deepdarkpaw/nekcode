@@ -102,7 +102,15 @@ export function registerSubagents(pi: ExtensionAPI, nek: NekRuntime): void {
 			if (!(error instanceof Error) || !error.message.startsWith("This extension ctx is stale")) throw error;
 		}
 	};
-	registerSubagentTools(wiring);
+	registerSubagentTool(wiring);
+	// await and stop_subagent do not depend on the agent types: registered once.
+	pi.registerTool(
+		createAwaitToolDefinition({
+			getRegistry: () => getRegistry(wiring),
+			findBranchSubagent: (id, ctx) => findBranchSubagentRecord(ctx.sessionManager.getBranch(), id),
+		}),
+	);
+	pi.registerTool(createStopSubagentToolDefinition({ getRegistry: () => getRegistry(wiring) }));
 	registerSubagentRpcHandlers(wiring);
 	pi.registerMessageRenderer<SubagentNoticeData>(SUBAGENT_NOTICE_TYPE, renderSubagentNotice);
 	pi.registerCommand("subagents", {
@@ -172,7 +180,7 @@ function onSessionStart(wiring: SubagentWiring, ctx: ExtensionContext): void {
 	}
 	wiring.models = ctx.scopedModels.map((scoped) => modelRef(scoped.model));
 	wiring.section = undefined;
-	registerSubagentTools(wiring);
+	registerSubagentTool(wiring);
 	// The UI drops extension autocomplete wrappers whenever the session is replaced or reloaded, so add it per session.
 	ctx.ui.addAutocompleteProvider((current) =>
 		withMentionCompletions(current, () => agentMentionTargets(wiring.agentTypes)),
@@ -184,8 +192,8 @@ function agentMentionTargets(types: readonly AgentType[]): MentionTarget[] {
 	return types.map((type) => ({ kind: "agent", name: type.name, description: type.description }));
 }
 
-/** (Re)register subagent, await, and stop_subagent; re-registering subagent validates against the current types. */
-function registerSubagentTools(wiring: SubagentWiring): void {
+/** (Re)register the subagent tool; re-registering it validates against the current types. */
+function registerSubagentTool(wiring: SubagentWiring): void {
 	const { pi, nek } = wiring;
 	pi.registerTool(
 		createSubagentToolDefinition({
@@ -202,13 +210,6 @@ function registerSubagentTools(wiring: SubagentWiring): void {
 				session.setActiveToolsByName(childToolNames(type, forceReadonly)),
 		}),
 	);
-	pi.registerTool(
-		createAwaitToolDefinition({
-			getRegistry: () => getRegistry(wiring),
-			findBranchSubagent: (id, ctx) => findBranchSubagentRecord(ctx.sessionManager.getBranch(), id),
-		}),
-	);
-	pi.registerTool(createStopSubagentToolDefinition({ getRegistry: () => getRegistry(wiring) }));
 }
 
 function getRegistry(wiring: SubagentWiring): SubagentRegistry {
