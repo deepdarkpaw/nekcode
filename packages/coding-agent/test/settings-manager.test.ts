@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.ts";
-import { type Settings, SettingsManager } from "../src/core/settings-manager.ts";
+import { FileSettingsStorage, type Settings, SettingsManager } from "../src/core/settings-manager.ts";
 
 describe("SettingsManager", () => {
 	const testDir = join(process.cwd(), "test-settings-tmp");
@@ -23,6 +23,40 @@ describe("SettingsManager", () => {
 	afterEach(() => {
 		if (existsSync(testDir)) {
 			rmSync(testDir, { recursive: true });
+		}
+	});
+
+	it("reads each unchanged file once across startup, without sharing mutable settings or crossing project trust", async () => {
+		const path = join(projectDir, CONFIG_DIR_NAME, "settings.json");
+		writeFileSync(path, JSON.stringify({ defaultModel: "project" }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultModel: "global" }));
+		const readCache = {};
+		const locked = vi.spyOn(FileSettingsStorage.prototype, "withLock");
+		const scopes = () => locked.mock.calls.map(([scope]) => scope);
+		try {
+			const bootstrap = SettingsManager.create(projectDir, agentDir, { projectTrusted: false, readCache });
+			expect(bootstrap.getDefaultModel()).toBe("global");
+			expect(scopes()).toEqual(["global"]);
+			const startup = SettingsManager.create(projectDir, agentDir, { readCache });
+			startup.applyOverrides({ defaultModel: "temporary" });
+			const runtime = SettingsManager.create(projectDir, agentDir, { readCache });
+			await runtime.reload();
+			expect(runtime.getDefaultModel()).toBe("project");
+			expect(scopes()).toEqual(["global", "project"]);
+			runtime.setProjectTrusted(false);
+			writeFileSync(path, JSON.stringify({ defaultModel: "changed on disk" }));
+			await runtime.reload();
+			expect(runtime.getDefaultModel()).toBe("global");
+			expect(scopes()).toEqual(["global", "project"]);
+			runtime.setProjectTrusted(true);
+			expect(runtime.getDefaultModel()).toBe("changed on disk");
+			await runtime.reload();
+			expect(scopes()).toEqual(["global", "project", "project"]);
+			const other = SettingsManager.create(join(testDir, "other"), agentDir, { readCache });
+			expect(other.getDefaultModel()).toBe("global");
+			expect(scopes()).toEqual(["global", "project", "project", "project"]);
+		} finally {
+			locked.mockRestore();
 		}
 	});
 
