@@ -30,6 +30,7 @@ import {
 	InMemorySettingsStorage,
 	migrateSettings,
 	parseSettingsContent,
+	type SettingsReadCache,
 	type SettingsScope,
 	type SettingsStorage,
 } from "./settings-storage.ts";
@@ -61,6 +62,7 @@ export {
 export {
 	FileSettingsStorage,
 	InMemorySettingsStorage,
+	type SettingsReadCache,
 	type SettingsScope,
 	type SettingsStorage,
 } from "./settings-storage.ts";
@@ -106,6 +108,8 @@ function parseTimeoutSetting(value: unknown, settingName: string): number | unde
 
 export interface SettingsManagerCreateOptions {
 	projectTrusted?: boolean;
+	/** @internal Share file revisions among bootstrap, selector and runtime managers, not their mutable settings. */
+	readCache?: SettingsReadCache;
 }
 
 export interface SettingsError {
@@ -169,7 +173,7 @@ export class SettingsManager {
 	): SettingsManager {
 		const resolvedCwd = resolvePath(cwd);
 		const resolvedAgentDir = resolvePath(agentDir);
-		const storage = new FileSettingsStorage(resolvedCwd, resolvedAgentDir);
+		const storage = new FileSettingsStorage(resolvedCwd, resolvedAgentDir, options.readCache);
 		return SettingsManager.fromStorageWithPaths(storage, options, {
 			global: join(resolvedAgentDir, "settings.json"),
 			project: join(resolvedCwd, CONFIG_DIR_NAME, "settings.json"),
@@ -223,6 +227,7 @@ export class SettingsManager {
 			return {};
 		}
 
+		if (storage.readSettings) return storage.readSettings(scope);
 		let content: string | undefined;
 		storage.withLock(scope, (current) => {
 			content = current;

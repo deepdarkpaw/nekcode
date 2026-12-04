@@ -3,7 +3,7 @@
  * of stored content, including the BOM strip and the migration of old settings formats.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME } from "../config.ts";
@@ -13,19 +13,47 @@ import type { Settings } from "./settings-schema.ts";
 
 export type SettingsScope = "global" | "project";
 
+/** At most one successfully parsed file revision per scope, shared only within one startup. */
+export type SettingsReadCache = Partial<Record<SettingsScope, { path: string; revision: string; settings: Settings }>>;
+
+function fileRevision(path: string): string {
+	const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+	return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "missing";
+}
+
 export interface SettingsStorage {
+	/** Load an independent settings snapshot, if the backend can identify and reuse unchanged revisions. */
+	readSettings?(scope: SettingsScope): Settings;
 	withLock(scope: SettingsScope, fn: (current: string | undefined) => string | undefined): void;
 }
 
 export class FileSettingsStorage implements SettingsStorage {
 	private globalSettingsPath: string;
 	private projectSettingsPath: string;
+	private readonly readCache: SettingsReadCache;
 
-	constructor(cwd: string, agentDir: string) {
+	constructor(cwd: string, agentDir: string, readCache: SettingsReadCache = {}) {
+		this.readCache = readCache;
 		const resolvedCwd = resolvePath(cwd);
 		const resolvedAgentDir = resolvePath(agentDir);
 		this.globalSettingsPath = join(resolvedAgentDir, "settings.json");
 		this.projectSettingsPath = join(resolvedCwd, CONFIG_DIR_NAME, "settings.json");
+	}
+
+	readSettings(scope: SettingsScope): Settings {
+		const path = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
+		const revision = fileRevision(path);
+		const cached = this.readCache[scope];
+		if (cached?.path === path && cached.revision === revision) return structuredClone(cached.settings);
+		let settings: Settings = {};
+		this.withLock(scope, (raw) => {
+			if (raw) settings = parseSettingsContent(raw);
+			return undefined;
+		});
+		// Never associate an old snapshot with the revision of a simultaneous edit or replacement.
+		if (fileRevision(path) === revision)
+			this.readCache[scope] = { path, revision, settings: structuredClone(settings) };
+		return settings;
 	}
 
 	private acquireLockSyncWithRetry(path: string): () => void {
@@ -78,7 +106,10 @@ export class FileSettingsStorage implements SettingsStorage {
 					// Another process may have created the file before we acquired the lock.
 					if (existsSync(path)) next = fn(readFileSync(path, "utf-8"));
 				}
-				if (next !== undefined) writeFileSync(path, next, "utf-8");
+				if (next !== undefined) {
+					writeFileSync(path, next, "utf-8");
+					delete this.readCache[scope];
+				}
 			}
 		} finally {
 			if (release) {

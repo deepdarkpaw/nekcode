@@ -87,6 +87,7 @@ function createChildSessionManager(spec: ChildSessionSpec): SessionManager {
 function readOnlySettingsStorage(cwd: string, agentDir: string): SettingsStorage {
 	const file = new FileSettingsStorage(cwd, agentDir);
 	return {
+		readSettings: (scope) => file.readSettings(scope),
 		withLock: (scope, fn) =>
 			file.withLock(scope, (current) => {
 				fn(current);
