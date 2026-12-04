@@ -50,7 +50,6 @@ import type { Submission } from "@earendil-works/pi-durable";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
-import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import {
 	buildBaseSystemPromptOptions,
 	insertProjectInstructions,
@@ -97,15 +96,9 @@ import {
 	findAnswerEntryId,
 	previewBoundaryContext,
 } from "./durable/host-boundary.ts";
-import { HookedModels, isCustomStreamFunction } from "./durable/models.ts";
-import {
-	cacheContextIsCurrent,
-	emitProviderResponse,
-	emitProviderStreamEvent,
-	providerRequestSettings,
-	transformProviderHeaders,
-	transformProviderPayload,
-} from "./durable/provider-hooks.ts";
+import { createExtensionHostHooks } from "./durable/host-hooks.ts";
+import { createHostModels } from "./durable/host-models.ts";
+import type { HookedModels } from "./durable/models.ts";
 import { derivedEntryId } from "./durable/session-format.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
@@ -655,19 +648,17 @@ export class AgentSession {
 		};
 		const hooks: DurableHostHooks = {
 			convertToLlm: this._convertToLlm,
-			beforeCompact: async (request) => {
-				const result = await this._extensionRunner.emit({
-					type: "session_before_compact",
-					preparation: request.preparation,
-					branchEntries: this.sessionManager.getBranch(),
-					...(request.customInstructions === undefined ? {} : { customInstructions: request.customInstructions }),
-					reason: request.reason,
-					willRetry: request.reason === "overflow",
-					signal: request.signal,
-				});
-				if (result?.cancel === true) return { cancel: true };
-				return result?.compaction === undefined ? undefined : { compaction: result.compaction };
-			},
+			...createExtensionHostHooks({
+				extensionRunner: () => this._extensionRunner,
+				branch: () => this.sessionManager.getBranch(),
+				imageOptions: () => {
+					const resizeOptions = this.model?.inputLimits?.images?.resize;
+					return {
+						autoResizeImages: this.settingsManager.getImageAutoResize(),
+						...(resizeOptions ? { resizeOptions } : {}),
+					};
+				},
+			}),
 			context: async (messages, signal) => {
 				this._durableSignal = signal;
 				// A boundary hook can commit a compaction before its events are delivered.
@@ -676,24 +667,6 @@ export class AgentSession {
 				return this._withProjectInstructions(
 					projectForcedPrompt(transformed, this._runSystemPromptOptions?.forceSystemPrompt),
 				);
-			},
-			toolCall: async (event) => {
-				if (!this._extensionRunner.hasHandlers("tool_call")) return undefined;
-				return await this._extensionRunner.emitToolCall({ type: "tool_call", ...event });
-			},
-			toolResult: async (event) => {
-				const hookResult = this._extensionRunner.hasHandlers("tool_result")
-					? await this._extensionRunner.emitToolResult({ type: "tool_result", ...event })
-					: undefined;
-				const content = hookResult?.content ?? event.content;
-				// Runs after the extension hook so images injected or replaced by extensions are normalized too.
-				const resizeOptions = this.model?.inputLimits?.images?.resize;
-				const normalizedContent = await normalizeToolResultImages(content, {
-					autoResizeImages: this.settingsManager.getImageAutoResize(),
-					...(resizeOptions ? { resizeOptions } : {}),
-				});
-				if (hookResult === undefined && normalizedContent === content) return undefined;
-				return { ...hookResult, content: normalizedContent };
 			},
 			afterResponse: async ({ message }) => {
 				// May rerun after a crash before the answer commit (the request is resent).
@@ -758,32 +731,17 @@ export class AgentSession {
 				return { entries: durableBoundaryEntries(boundary.entries, this.sessionManager) };
 			},
 		};
-		const models = new HookedModels(this._modelRuntime, {
-			transformPayload: (payload) => transformProviderPayload(this._extensionRunner, payload),
-			transformHeaders: (headers, model) =>
-				transformProviderHeaders(this._extensionRunner, this.settingsManager, model, headers),
-			afterResponse: (response) => emitProviderResponse(this._extensionRunner, response),
-			streamEvent: (data, model) => emitProviderStreamEvent(this._extensionRunner, data, model),
-			requestOptions: (_model): ModelsSimpleStreamOptions => ({
-				sessionId: this.sessionId,
-				// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
-				transport: this.agent.transport,
-				...providerRequestSettings(this.settingsManager),
-				...this.settingsManager.getThinkingBudgets(),
-			}),
-			beforeStream: (model, context, options) => {
-				if (this._cacheWarmer?.start === undefined) return;
-				this._cacheWarmer.start(
-					{ model, context, options },
-					cacheContextIsCurrent(() => this.agent.state, model),
-				);
-			},
+		const models = createHostModels({
+			modelRuntime: this._modelRuntime,
+			settingsManager: this.settingsManager,
+			extensionRunner: () => this._extensionRunner,
+			sessionId: () => this.sessionId,
+			transport: () => this.agent.transport,
+			cacheWarmer: () => this._cacheWarmer,
+			agentState: () => this.agent.state,
+			agentStreamFunction: () => this.agent.streamFunction,
+			fallbackModel: this.model,
 		});
-		models.setFallbackModel(this.model);
-		// An Agent built with its own streamFn streamed every request through it in pi; requests keep doing so.
-		models.setStreamFunction(() =>
-			isCustomStreamFunction(this.agent.streamFunction, streamSimple) ? this.agent.streamFunction : undefined,
-		);
 		this._durableModels = models;
 		const store = this.sessionManager.durableStore();
 		await this.sessionManager.refresh();
