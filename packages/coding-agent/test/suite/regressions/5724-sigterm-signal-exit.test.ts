@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import type { AgentSession } from "../../../src/core/agent-session.ts";
+import { ProcessLifecycle } from "../../../src/modes/shared/process-lifecycle.ts";
 
 // Regression for https://github.com/earendil-works/pi/issues/5724
 //
@@ -7,21 +8,6 @@ import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode
 // SIGTERM/SIGHUP when it observes no other process listeners during the same
 // signal dispatch. InteractiveMode must therefore keep its signal handlers
 // registered until async terminal cleanup has completed.
-
-type ShutdownThis = {
-	isShuttingDown: boolean;
-	unregisterSignalHandlers: () => void;
-	runtimeHost: { dispose: () => Promise<void> };
-	ui: { terminal: { drainInput: (ms: number) => Promise<void> } };
-	themeController: { disableAutoSync: () => void };
-	stop: () => void;
-};
-
-type InteractiveModePrototypeWithShutdown = {
-	shutdown(this: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void>;
-};
-
-const interactiveModePrototype = InteractiveMode.prototype as unknown;
 
 class ProcessExitError extends Error {}
 
@@ -36,9 +22,9 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 	};
 }
 
-async function callShutdown(context: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void> {
+async function callShutdown(lifecycle: ProcessLifecycle, options?: { fromSignal?: boolean }): Promise<void> {
 	try {
-		await (interactiveModePrototype as InteractiveModePrototypeWithShutdown).shutdown.call(context, options);
+		await lifecycle.shutdown(options);
 	} catch (error) {
 		if (!(error instanceof ProcessExitError)) throw error;
 	}
@@ -56,35 +42,34 @@ describe("InteractiveMode SIGTERM shutdown with signal-exit (#5724)", () => {
 
 		const order: string[] = [];
 		const dispose = deferred();
-		const context: ShutdownThis = {
-			isShuttingDown: false,
-			unregisterSignalHandlers: vi.fn(() => {
-				order.push("unregister");
+		const lifecycle = new ProcessLifecycle({
+			disposeRuntime: vi.fn(() => {
+				order.push("dispose");
+				return dispose.promise;
 			}),
-			runtimeHost: {
-				dispose: vi.fn(() => {
-					order.push("dispose");
-					return dispose.promise;
-				}),
-			},
-			ui: {
-				terminal: {
-					drainInput: vi.fn(async () => {
-						order.push("drainInput");
-					}),
-				},
-			},
-			themeController: { disableAutoSync: vi.fn() },
+			session: () => ({}) as AgentSession,
+			disableThemeSync: vi.fn(),
+			drainInput: vi.fn(async () => {
+				order.push("drainInput");
+			}),
 			stop: vi.fn(() => {
 				order.push("stop");
 			}),
-		};
+			stopAfterFatalError: vi.fn(),
+			restoreTerminalOnCrash: vi.fn(),
+			dimResumeLabel: (text) => text,
+			showError: vi.fn(),
+			addFatalNote: vi.fn(),
+		});
+		const unregister = vi.spyOn(lifecycle, "unregister").mockImplementation(() => {
+			order.push("unregister");
+		});
 
-		const shutdownPromise = callShutdown(context, { fromSignal: true });
+		const shutdownPromise = callShutdown(lifecycle, { fromSignal: true });
 		await Promise.resolve();
 
 		expect(order).toEqual(["dispose"]);
-		expect(context.unregisterSignalHandlers).not.toHaveBeenCalled();
+		expect(unregister).not.toHaveBeenCalled();
 
 		dispose.resolve();
 		await shutdownPromise;

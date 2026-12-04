@@ -44,7 +44,6 @@ import {
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
-import { DynamicBorder } from "@earendil-works/pi-coding-agent/modes/interactive/components/dynamic-border";
 import { FooterComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/footer";
 import {
 	formatKeyText,
@@ -64,10 +63,7 @@ import {
 	WorkingStatusIndicator,
 } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
 import { editInExternalEditor } from "@earendil-works/pi-coding-agent/modes/interactive/external-editor";
-import {
-	formatResumeCommand,
-	type InteractiveModeOptions,
-} from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
+import type { InteractiveModeOptions } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import type { InteractiveModeLike } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode-factory";
 import * as PendingInput from "@earendil-works/pi-coding-agent/modes/interactive/pending-input";
 import {
@@ -119,16 +115,9 @@ import {
 	setExtensionWidget,
 	type TerminalInputSubscription,
 } from "@earendil-works/pi-coding-agent/modes/shared/extension-ui";
-import {
-	crashExtensionHint,
-	crashReportInstructions,
-	exitForDeadTerminal,
-	exitForUncaughtException,
-	recordCrashSafely,
-	registerProcessLifecycleHandlers,
-	suspendToBackground,
-} from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
+import { suspendToBackground } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
 import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/shared/loaded-resources";
+import { ProcessLifecycle } from "@earendil-works/pi-coding-agent/modes/shared/process-lifecycle";
 import {
 	createPromptInputState,
 	flushCompactionQueue,
@@ -140,6 +129,7 @@ import {
 	submitFollowUp,
 	submitPrompt,
 } from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
+import { reloadSession } from "@earendil-works/pi-coding-agent/modes/shared/reload";
 import { createStartupHeader } from "@earendil-works/pi-coding-agent/modes/shared/startup-header";
 import {
 	createTranscriptState,
@@ -320,13 +310,26 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private unsubscribe: (() => void) | undefined;
 	private initialized = false;
 	private stopped = false;
-	private isShuttingDown = false;
-	private shutdownRequested = false;
 	private anthropicSubscriptionWarningShown = false;
 	private autoTrustOnReloadCwd: string | undefined;
 	private progressInterval: ReturnType<typeof setInterval> | undefined;
 	private hardwareCursorShown = false;
-	private signalCleanupHandlers: Array<() => void> = [];
+	/** Shutdown, signals, crashes and the fatal-error exit (shared with the built-in TUI). */
+	private readonly lifecycle = new ProcessLifecycle({
+		disposeRuntime: () => this.runtimeHost.dispose(),
+		session: () => this.session,
+		disableThemeSync: () => this.themeController.disableAutoSync(),
+		drainInput: async () => {},
+		stop: () => this.stop(),
+		stopAfterFatalError: () => this.stop("transcript"),
+		restoreTerminalOnCrash: () => this.rendererHost.destroy(),
+		afterInteractiveDispose: () => stopThemeWatcher(),
+		dimResumeLabel: (text) => theme.fg("dim", text),
+		showError: (message) => this.showError(message),
+		addFatalNote: (text) => {
+			if (this.ui) this.transcript.chat.addChild(new Text(text, this.outputPad, 0));
+		},
+	});
 	private readonly keyHandler = (key: KeyEvent): void => this.handleGlobalKey(key);
 
 	constructor(runtimeHost: AgentSessionRuntime, options: InteractiveModeOptions, rendererHost: RendererHost) {
@@ -463,7 +466,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	async init(): Promise<void> {
 		if (this.initialized) return;
 		this.initialized = true;
-		this.registerSignalHandlers();
+		this.lifecycle.register();
 		const renderer = await this.rendererHost.get();
 		const shell = new Shell(renderer, this.currentUiTheme);
 		renderer.root.add(shell.root);
@@ -666,94 +669,16 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.themeController.dispose();
 		this.tui.stop();
 		this.rendererHost.destroy();
-		this.unregisterSignalHandlers();
+		this.lifecycle.unregister();
 		if (exitLines.length > 0) process.stdout.write(`${exitLines.join("\n")}\n`);
 	}
 
 	async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
-		if (this.isShuttingDown) return;
-		this.isShuttingDown = true;
-		if (options?.fromSignal) {
-			// Emit extension cleanup (session_shutdown) before touching the terminal.
-			await this.runtimeHost.dispose();
-			this.themeController.disableAutoSync();
-			this.stop();
-			process.exit(0);
-		}
-		this.themeController.disableAutoSync();
-		this.stop();
-		await this.runtimeHost.dispose();
-		stopThemeWatcher();
-		const resumeCommand = formatResumeCommand(this.sessionManager);
-		if (resumeCommand) process.stdout.write(`${theme.fg("dim", "To resume this session:")} ${resumeCommand}\n`);
-		process.exit(0);
+		await this.lifecycle.shutdown(options);
 	}
 
-	async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
-		this.showError(`${prefix}: ${errorText(error)}`);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint && this.ui) {
-			this.transcript.chat.addChild(new Text(theme.fg("warning", extensionHint), this.outputPad, 0));
-		}
-		if (this.recordCrash("fatal_error", error) && this.ui) {
-			this.transcript.chat.addChild(new Text(theme.fg("muted", this.crashReportInstructions()), this.outputPad, 0));
-		}
-		stopThemeWatcher();
-		this.stop("transcript");
-		process.exit(1);
-	}
-
-	private getCrashExtensionHint(error: unknown): string | undefined {
-		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
-	}
-
-	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		return recordCrashSafely(kind, error, () => ({
-			sessionFile: this.session.sessionFile,
-			cwd: this.sessionManager.getCwd(),
-		}));
-	}
-
-	private crashReportInstructions(): string {
-		return crashReportInstructions(this.session.sessionFile);
-	}
-
-	private registerSignalHandlers(): void {
-		this.unregisterSignalHandlers();
-		this.signalCleanupHandlers.push(
-			registerProcessLifecycleHandlers({
-				onSignal: () => void this.shutdown({ fromSignal: true }),
-				onDeadTerminal: () => this.emergencyTerminalExit(),
-				onUncaughtException: (error) => this.uncaughtCrash(error),
-			}),
-		);
-	}
-
-	private unregisterSignalHandlers(): void {
-		for (const cleanup of this.signalCleanupHandlers) cleanup();
-		this.signalCleanupHandlers = [];
-	}
-
-	private emergencyTerminalExit(): never {
-		this.isShuttingDown = true;
-		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
-	}
-
-	/** Restore the terminal before the process dies on an uncaught throw. */
-	private uncaughtCrash(error: Error): never {
-		if (this.isShuttingDown) process.exit(1);
-		this.isShuttingDown = true;
-		return exitForUncaughtException(error, {
-			unregister: () => this.unregisterSignalHandlers(),
-			restoreTerminal: () => this.rendererHost.destroy(),
-			extensionHint: (cause) => this.getCrashExtensionHint(cause),
-			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
-			crashReportInstructions: () => this.crashReportInstructions(),
-		});
-	}
-
-	private async checkShutdownRequested(): Promise<void> {
-		if (this.shutdownRequested) await this.shutdown();
+	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
+		return this.lifecycle.handleFatalRuntimeError(prefix, error);
 	}
 
 	private async runStartupFlows(phase: ModeStartupPhase): Promise<void> {
@@ -846,7 +771,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 				reload: () => this.reload(),
 			},
 			shutdownHandler: () => {
-				this.shutdownRequested = true;
+				this.lifecycle.shutdownRequested = true;
 				if (this.session.isIdle) void this.shutdown();
 			},
 			onError: (error) => this.showExtensionError(error.extensionPath, error.error, error.stack),
@@ -983,7 +908,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 					createUI: () => this.createExtensionUIContext(),
 					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
 					requestShutdown: () => {
-						this.shutdownRequested = true;
+						this.lifecycle.shutdownRequested = true;
 					},
 				}),
 			(message) => this.showError(message),
@@ -1419,7 +1344,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
 			updateTerminalTitle: () => mode.updateTerminalTitle(),
 			updateEditorBorderColor: () => mode.updateEditorBorderColor(),
-			checkShutdownRequested: () => mode.checkShutdownRequested(),
+			checkShutdownRequested: () => mode.lifecycle.checkShutdownRequested(),
 			flushCompactionQueue: (options) => mode.flushCompactionQueue(options),
 			showStatus: (message) => mode.showStatus(message),
 			showError: (message) => mode.showError(message),
@@ -1546,6 +1471,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			getHideThinkingBlock: () => this.getHideThinkingBlock(),
 			getTuiMode: () => this.getTuiMode(),
 			switchTuiMode: (mode) => this.switchTuiMode(mode),
+			openDialog: (component, onCancel) => this.openCommandDialog(component, onCancel),
 			applySettingsChange: (effect) => {
 				if (effect === "hideThinkingBlock") this.setHideThinkingBlock(this.settingsManager.getHideThinkingBlock());
 				// Every other setting is read back by applySettings / the autocomplete and chrome refresh.
@@ -1932,69 +1858,41 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	// --- ModeContext: session lifecycle ----------------------------------------------------------
 
-	/** `/reload`: shows a progress box in the editor slot while resources reload. */
+	/** `/reload` (shared orchestration; the steps below are this frontend's). */
 	async reload(): Promise<void> {
-		if (this.session.isStreaming) {
-			this.showWarning("Wait for the current response to finish before reloading.");
-			return;
-		}
-		if (this.session.isCompacting) {
-			this.showWarning("Wait for compaction to finish before reloading.");
-			return;
-		}
-		this.resetExtensionUI();
-		const reloadBox = new Container();
-		const borderColor = (text: string) => theme.fg("border", text);
-		reloadBox.addChild(new DynamicBorder(borderColor));
-		reloadBox.addChild(new Spacer(1));
-		reloadBox.addChild(
-			new Text(
-				theme.fg("muted", "Reloading keybindings, extensions, skills, prompts, themes, and context files..."),
-				1,
-				0,
-			),
-		);
-		reloadBox.addChild(new Spacer(1));
-		reloadBox.addChild(new DynamicBorder(borderColor));
-		const previousEditor = this.currentEditor;
-		this.setEditorSlot(reloadBox);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		let chatRestored = false;
-		const restoreChatBeforeSessionStart = () => {
-			if (chatRestored) return;
-			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
-			this.outputPad = this.settingsManager.getOutputPad();
-			this.transcript.clear();
-			this.renderSessionEntries(this.sessionManager.buildContextEntries());
-			chatRestored = true;
-		};
-		let reloadBoxDismissed = false;
-		try {
-			await this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
-			restoreChatBeforeSessionStart();
-			this.keybindings.reload();
-			const activeHeader = this.customHeader ?? this.builtInHeader;
-			if (isExpandable(activeHeader)) activeHeader.setExpanded(this.toolOutputExpanded);
-			setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
-			this.applySettings();
-			await this.themeController.applyFromSettings();
-			this.setupAutocompleteProvider();
-			this.setupExtensionShortcuts(this.session.extensionRunner);
-			this.showLoadedResources();
-			const savedImplicitProjectTrust = this.maybeSaveImplicitProjectTrustAfterReload();
-			const modelsJsonError = this.session.modelRuntime.getError();
-			if (modelsJsonError) this.showError(`models.json error: ${modelsJsonError}`);
-			this.showStatus(
-				savedImplicitProjectTrust
-					? "Reloaded keybindings, extensions, skills, prompts, themes, and context files; saved project trust"
-					: "Reloaded keybindings, extensions, skills, prompts, themes, and context files",
-			);
-			this.restoreEditorSlot();
-			reloadBoxDismissed = true;
-		} catch (error) {
-			if (!reloadBoxDismissed) this.setEditorSlot(previousEditor);
-			this.showError(`Reload failed: ${errorText(error)}`);
-		}
+		await reloadSession({
+			session: this.session,
+			keybindings: this.keybindings,
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			resetExtensionUI: () => this.resetExtensionUI(),
+			showReloadBox: async (box) => {
+				const previousEditor = this.currentEditor;
+				this.setEditorSlot(box);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				return {
+					restoreCurrentEditor: () => this.restoreEditorSlot(),
+					restorePreviousEditor: () => this.setEditorSlot(previousEditor),
+				};
+			},
+			rebuildTranscript: () => {
+				this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+				this.outputPad = this.settingsManager.getOutputPad();
+				this.transcript.clear();
+				this.renderSessionEntries(this.sessionManager.buildContextEntries());
+			},
+			syncHeaderExpansion: () => {
+				const activeHeader = this.customHeader ?? this.builtInHeader;
+				if (isExpandable(activeHeader)) activeHeader.setExpanded(this.toolOutputExpanded);
+			},
+			applySettings: () => this.applySettings(),
+			applyThemeFromSettings: () => this.themeController.applyFromSettings(),
+			setupAutocomplete: () => this.setupAutocompleteProvider(),
+			setupExtensionShortcuts: () => this.setupExtensionShortcuts(this.session.extensionRunner),
+			showLoadedResources: () => this.showLoadedResources(),
+			saveImplicitProjectTrust: () => this.maybeSaveImplicitProjectTrustAfterReload(),
+		});
 	}
 
 	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
@@ -2286,8 +2184,43 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		});
 	}
 
+	/** Command dialogs (login) that are open, with what cancels them on a UI reset. */
+	private readonly openCommandDialogs = new Set<() => void>();
+
+	/**
+	 * `CommandContext.openDialog`: an overlay holding `component` (focused) until closed. Overlays stack, so
+	 * closing the top one returns focus to the one below.
+	 */
+	private openCommandDialog(component: Component, onCancel?: () => void): { close(): void } {
+		let closeOverlay = () => {};
+		let open = true;
+		void this.showComponent<void>(
+			(done) => {
+				closeOverlay = () => done(undefined);
+				// The caller owns the component: closing the overlay does not dispose it.
+				return { component, focus: component, dispose: () => {} };
+			},
+			{ layout: { width: "90%", maxHeight: "90%" } },
+		);
+		const cancel = () => {
+			onCancel?.();
+			handle.close();
+		};
+		const handle = {
+			close: () => {
+				if (!open) return;
+				open = false;
+				this.openCommandDialogs.delete(cancel);
+				closeOverlay();
+			},
+		};
+		this.openCommandDialogs.add(cancel);
+		return handle;
+	}
+
 	/** Undo extension UI before the session is replaced or reloaded. */
 	private resetExtensionUI(): void {
+		for (const cancel of [...this.openCommandDialogs]) cancel();
 		this.ui?.piOverlays.closeAll();
 		this.clearExtensionTerminalInputListeners();
 		this.setExtensionFooter(undefined);

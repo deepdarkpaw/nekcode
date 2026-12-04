@@ -2,8 +2,8 @@ import { setKeybindings } from "@earendil-works/pi-tui";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { OAuthSelectorComponent } from "../src/modes/interactive/components/oauth-selector.ts";
-import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { loginProviderOptions } from "../src/modes/shared/commands/auth-commands.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 describe("OAuthSelectorComponent", () => {
@@ -16,16 +16,10 @@ describe("OAuthSelectorComponent", () => {
 	});
 
 	it("projects provider-owned auth options without provider-specific filtering", () => {
-		const getLoginProviderOptions = (
-			InteractiveMode as unknown as {
-				prototype: {
-					getLoginProviderOptions(
-						this: object,
-						authType?: "oauth" | "api_key",
-					): Array<{ id: string; name: string; authType: string; method?: { name: string; login?: unknown } }>;
-				};
-			}
-		).prototype.getLoginProviderOptions;
+		const getLoginProviderOptions = {
+			call: (context: object, authType?: "oauth" | "api_key") =>
+				loginProviderOptions(context as Parameters<typeof loginProviderOptions>[0], authType),
+		};
 		const providers = [
 			{
 				id: "anthropic",

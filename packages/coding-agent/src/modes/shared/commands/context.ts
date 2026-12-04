@@ -33,7 +33,7 @@ export interface CommandSessionContext {
 	/** Trust prompts for a session that switches to another project directory. */
 	createProjectTrustContext(cwd: string): ProjectTrustContext;
 	/** Warn once per run when an Anthropic model uses subscription auth (unless disabled). */
-	maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api>): Promise<void>;
+	maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api> | undefined): Promise<void>;
 	shutdown(): Promise<void>;
 	/** Report a fatal runtime error, record the crash, restore the terminal and exit. */
 	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
@@ -73,6 +73,19 @@ export interface CommandDialogContext {
 	showSelector(create: (done: () => void) => SelectorHosting): void;
 	/** A cancellable loader in place of the editor until closed. */
 	showEditorLoader(message: string): ShareLoader;
+	/**
+	 * Show `component` in front of the editor, focused, until `close()`. Dialogs stack (the built-in
+	 * TUI's editor slot stack, OpenTUI's overlays): closing the top one shows and focuses the one below,
+	 * closing a hidden one changes nothing visible. `onCancel` runs when the UI is reset meanwhile
+	 * (session switch, reload); the dialog is closed after it.
+	 */
+	openDialog(component: Component, onCancel?: () => void): DialogHandle;
+}
+
+/** An open dialog from `openDialog`. */
+export interface DialogHandle {
+	/** Close the dialog; later calls do nothing. */
+	close(): void;
 }
 
 /** The prompt editor, its queues and the interrupt key. */

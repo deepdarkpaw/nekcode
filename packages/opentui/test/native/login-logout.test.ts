@@ -1,141 +1,209 @@
 /**
- * Characterization of OpenTUI's /login and /logout with a fake model runtime and fake dialogs (no
- * OAuth, no network). Locks the current flow before the commands are shared with the built-in TUI.
+ * /login and /logout in OpenTUI (the shared built-in TUI flow) with a fake model runtime: no
+ * OAuth, no network. Covers the login dialog hosted in an overlay, a select prompt stacked over
+ * it, Escape in either, and returning focus to the dialog.
  */
-import { describe, expect, mock, test } from "bun:test";
-import { loginCommand } from "../../src/commands/login.ts";
-import { logoutCommand } from "../../src/commands/logout.ts";
-import type { ModeContext } from "../../src/mode/mode-context.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
+import { createFixture, frame, type ModeFixture, waitForFrame } from "./mode-fixture.ts";
+
+let fixture: ModeFixture | undefined;
+
+afterEach(async () => {
+	await fixture?.cleanup();
+	fixture = undefined;
+});
+
+type LoginOptions = {
+	signal: AbortSignal;
+	prompt(request: AuthPrompt): Promise<string>;
+	notify(event: AuthEvent): void;
+};
 
 const providers = [
-	{ id: "acme", name: "Acme", auth: { oauth: { loginLabel: "Sign in with Acme" }, apiKey: {} } },
-	{ id: "beta", name: "Beta", auth: { apiKey: {} } },
+	{ id: "acme", name: "Acme", auth: { oauth: { name: "Acme account" } } },
+	{ id: "beta", name: "Beta", auth: { apiKey: { name: "Beta key", login: true } } },
 ];
 
-type SelectOptions = { title: string; items: Array<{ value: unknown; label: string }> };
-
-function fakeContext(runtime: Record<string, unknown> = {}, answers: { select?: number; input?: string } = {}) {
-	const selects: SelectOptions[] = [];
-	const modelRuntime = {
+/** Replace the auth parts of the fixture's model runtime with fakes. */
+function fakeAuth(
+	f: ModeFixture,
+	login: (providerId: string, method: string, options: LoginOptions) => Promise<void>,
+	credentials: Array<{ providerId: string; type: "oauth" | "api_key" }> = [],
+) {
+	const calls = { logout: [] as string[], refresh: 0 };
+	Object.assign(f.runtime.session.modelRuntime, {
 		getProviders: () => providers,
-		getProviderAuthStatus: (id: string) =>
-			id === "acme" ? { configured: true, source: "auth.json", label: "stored" } : { configured: false },
-		isUsingOAuth: (id: string) => id === "acme",
+		getProviderAuthStatus: () => ({ configured: false }),
+		isUsingOAuth: () => false,
 		getProvider: (id: string) => providers.find((provider) => provider.id === id),
-		login: mock(async () => {}),
-		logout: mock(async () => {}),
-		listCredentials: mock(async () => [{ providerId: "acme", type: "oauth" as const }]),
-		refresh: mock(async () => ({ aborted: false, errors: new Map() })),
-		getAvailableSnapshot: () => [],
-		...runtime,
-	};
-	const ctx = {
-		session: { modelRuntime, model: { provider: "acme", id: "acme-1" } },
-		dialogs: {
-			select: mock(async (options: SelectOptions) => {
-				selects.push(options);
-				return answers.select === undefined ? undefined : options.items[answers.select]?.value;
-			}),
-			input: mock(async () => answers.input),
+		login,
+		listCredentials: async () => credentials,
+		logout: async (id: string) => {
+			calls.logout.push(id);
 		},
-		pushEscapeHandler: mock(() => () => {}),
-		showStatus: mock(() => {}),
-		showError: mock(() => {}),
-		refreshChrome: mock(() => {}),
-	};
-	return { ctx: ctx as unknown as ModeContext, raw: ctx, modelRuntime, selects };
+		refresh: async () => {
+			calls.refresh++;
+			return { aborted: false, errors: new Map() };
+		},
+	});
+	return calls;
 }
 
-const invocation = (name: string, args?: string) => ({ name, args, text: args ? `/${name} ${args}` : `/${name}` });
+async function command(f: ModeFixture, text: string): Promise<void> {
+	f.mode.editor.setText(text);
+	f.setup.mockInput.pressEnter();
+	await frame(f);
+}
 
-describe("OpenTUI /login (characterization)", () => {
-	test("without a provider lists every login method in one filtered selector", async () => {
-		const { ctx, selects } = fakeContext();
-		await loginCommand.run(ctx, invocation("login"));
-		expect(selects).toHaveLength(1);
-		expect(selects[0]!.title).toBe("Select provider to configure");
-		expect(selects[0]!.items.map((item) => item.label)).toEqual([
-			"Acme [subscription] · configured",
-			"Acme [API key] · configured",
-			"Beta [API key]",
-		]);
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+const untilAborted = (signal: AbortSignal) =>
+	new Promise<never>((_resolve, reject) => {
+		signal.addEventListener("abort", () => reject(new Error("Login cancelled")), { once: true });
 	});
 
-	test("with a provider that has one method logs in at once and reports it", async () => {
-		const { ctx, raw, modelRuntime } = fakeContext();
-		await loginCommand.run(ctx, invocation("login", "beta"));
-		expect(modelRuntime.login).toHaveBeenCalledTimes(1);
-		expect((modelRuntime.login.mock.calls[0] as unknown[])[0]).toBe("beta");
-		expect((modelRuntime.login.mock.calls[0] as unknown[])[1]).toBe("api_key");
-		expect(raw.showStatus).toHaveBeenCalledWith("Saved API key for Beta");
-		expect(modelRuntime.refresh).toHaveBeenCalledTimes(1);
-		expect(raw.refreshChrome).toHaveBeenCalledTimes(1);
-	});
+const orgPrompt = (options: Array<{ id: string; label: string }>) =>
+	({ type: "select", message: "Pick an organization", options }) as AuthPrompt;
 
-	test("prompts go through input dialogs; a cancelled prompt is silent", async () => {
-		const { ctx, raw } = fakeContext({
-			login: mock(async (_id: string, _type: string, options: { prompt(request: unknown): Promise<string> }) => {
-				await options.prompt({ type: "text", message: "API key" });
-			}),
+describe("OpenTUI /login", () => {
+	test("hosts the login dialog, stacks a select prompt over it and returns to the dialog", async () => {
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		const finish = deferred();
+		let chosen: string | undefined;
+		const calls = fakeAuth(f, async (_id, _method, options) => {
+			options.notify({
+				type: "device_code",
+				userCode: "ABCD-1234",
+				verificationUri: "https://example.test/device",
+			} as AuthEvent);
+			chosen = await options.prompt(
+				orgPrompt([
+					{ id: "one", label: "Org One" },
+					{ id: "two", label: "Org Two" },
+				]),
+			);
+			await finish.promise;
 		});
-		await loginCommand.run(ctx, invocation("login", "beta"));
-		expect(raw.dialogs.input).toHaveBeenCalledTimes(1);
-		expect(raw.showError).not.toHaveBeenCalled();
-		expect(raw.showStatus).not.toHaveBeenCalled();
+		await command(f, "/login acme");
+		let text = await waitForFrame(f, (value) => value.includes("Pick an organization"));
+		expect(f.mode.overlays.size).toBe(2);
+		expect(text).toContain("Org Two");
+		f.setup.mockInput.pressArrow("down");
+		f.setup.mockInput.pressEnter();
+		text = await waitForFrame(f, (value) => !value.includes("Pick an organization"));
+		expect(chosen).toBe("two");
+		expect(f.mode.overlays.size).toBe(1);
+		expect(text).toContain("Login to Acme");
+		expect(text).toContain("Enter code: ABCD-1234");
+		finish.resolve();
+		text = await waitForFrame(f, (value) => value.includes("Logged in to Acme"));
+		expect(f.mode.overlays.size).toBe(0);
+		expect(text).toContain("Credentials saved to");
+		expect(calls.refresh).toBe(1);
+	});
+
+	test("Escape in the stacked select prompt cancels the login quietly", async () => {
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		fakeAuth(f, async (_id, _method, options) => {
+			await options.prompt(orgPrompt([{ id: "one", label: "Org One" }]));
+		});
+		await command(f, "/login acme");
+		await waitForFrame(f, (value) => value.includes("Pick an organization"));
+		f.setup.mockInput.pressEscape();
+		const text = await waitForFrame(f, () => f.mode.overlays.size === 0);
+		expect(text).not.toContain("Failed to login");
+		expect(text).not.toContain("Logged in to Acme");
+	});
+
+	test("focus returns to the dialog after a stacked prompt: Escape there aborts the login", async () => {
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		fakeAuth(f, async (_id, _method, options) => {
+			await options.prompt(orgPrompt([{ id: "one", label: "Org One" }]));
+			options.notify({ type: "progress", message: "Waiting for the browser" } as AuthEvent);
+			await untilAborted(options.signal);
+		});
+		await command(f, "/login acme");
+		await waitForFrame(f, (value) => value.includes("Pick an organization"));
+		f.setup.mockInput.pressEnter();
+		await waitForFrame(f, (value) => value.includes("Waiting for the browser"));
+		expect(f.mode.overlays.size).toBe(1);
+		f.setup.mockInput.pressEscape();
+		const text = await waitForFrame(f, () => f.mode.overlays.size === 0);
+		expect(text).not.toContain("Failed to login");
+	});
+
+	test("API key providers prompt inside the dialog", async () => {
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		let key: string | undefined;
+		let usedMethod: string | undefined;
+		fakeAuth(f, async (_id, method, options) => {
+			usedMethod = method;
+			key = await options.prompt({ type: "text", message: "Enter your Beta key" } as AuthPrompt);
+		});
+		await command(f, "/login beta");
+		await waitForFrame(f, (value) => value.includes("Enter your Beta key"));
+		await f.setup.mockInput.typeText("sk-test");
+		f.setup.mockInput.pressEnter();
+		const text = await waitForFrame(f, (value) => value.includes("Saved API key for Beta"));
+		expect(usedMethod).toBe("api_key");
+		expect(key).toBe("sk-test");
+		expect(f.mode.overlays.size).toBe(0);
+		expect(text).toContain("Credentials saved to");
 	});
 
 	test("reports a failed login", async () => {
-		const { ctx, raw } = fakeContext({
-			login: mock(async () => {
-				throw new Error("denied");
-			}),
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		fakeAuth(f, async () => {
+			throw new Error("denied");
 		});
-		await loginCommand.run(ctx, invocation("login", "beta"));
-		expect(raw.showError).toHaveBeenCalledWith("Failed to login to Beta: denied");
+		await command(f, "/login acme");
+		await waitForFrame(f, (value) => value.includes("Failed to login to Acme: denied"));
+		expect(f.mode.overlays.size).toBe(0);
 	});
 
-	test("with no providers says so", async () => {
-		const { ctx, raw } = fakeContext({ getProviders: () => [] });
-		await loginCommand.run(ctx, invocation("login"));
-		expect(raw.showStatus).toHaveBeenCalledWith("No login providers available.");
+	test("without a provider asks for the authentication method", async () => {
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		fakeAuth(f, async () => {});
+		await command(f, "/login");
+		const text = await waitForFrame(f, (value) => value.includes("Select authentication method:"));
+		expect(text).toContain("Sign in with an account");
+		expect(text).toContain("Sign in with an API key");
+		f.setup.mockInput.pressEscape();
+		await waitForFrame(f, () => f.mode.overlays.size === 0);
 	});
 });
 
-describe("OpenTUI /logout (characterization)", () => {
+describe("OpenTUI /logout", () => {
 	test("lists stored credentials and logs out of the selected provider", async () => {
-		const { ctx, raw, modelRuntime, selects } = fakeContext({}, { select: 0 });
-		await logoutCommand.run(ctx, invocation("logout"));
-		expect(selects[0]!.title).toBe("Select provider to logout");
-		expect(selects[0]!.items.map((item) => item.label)).toEqual(["Acme [subscription] · configured"]);
-		expect((modelRuntime.logout.mock.calls[0] as unknown[])[0]).toBe("acme");
-		expect(raw.showStatus).toHaveBeenCalledWith("Logged out of Acme");
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		const calls = fakeAuth(f, async () => {}, [{ providerId: "acme", type: "oauth" }]);
+		await command(f, "/logout");
+		await waitForFrame(f, () => f.mode.overlays.size === 1);
+		f.setup.mockInput.pressEnter();
+		await waitForFrame(f, (value) => value.includes("Logged out of Acme"));
+		expect(calls.logout).toEqual(["acme"]);
 	});
 
-	test("opens an empty selector when no credentials are stored", async () => {
-		const { ctx, raw, selects } = fakeContext({ listCredentials: mock(async () => []) });
-		await logoutCommand.run(ctx, invocation("logout"));
-		expect(selects[0]!.items).toEqual([]);
-		expect(raw.showStatus).not.toHaveBeenCalled();
-	});
-
-	test("reports unreadable credentials and failed logouts", async () => {
-		const unreadable = fakeContext({
-			listCredentials: mock(async () => {
-				throw new Error("locked");
-			}),
-		});
-		await logoutCommand.run(unreadable.ctx, invocation("logout"));
-		expect(unreadable.raw.showError).toHaveBeenCalledWith("Could not read stored credentials: locked");
-
-		const failing = fakeContext(
-			{
-				logout: mock(async () => {
-					throw new Error("denied");
-				}),
-			},
-			{ select: 0 },
-		);
-		await logoutCommand.run(failing.ctx, invocation("logout"));
-		expect(failing.raw.showError).toHaveBeenCalledWith("Logout failed: denied");
+	test("explains that there is nothing to remove when no credentials are stored", async () => {
+		fixture = await createFixture({ height: 40 });
+		const f = fixture;
+		fakeAuth(f, async () => {});
+		await command(f, "/logout");
+		await waitForFrame(f, (value) => value.includes("No stored credentials to remove."));
+		expect(f.mode.overlays.size).toBe(0);
 	});
 });

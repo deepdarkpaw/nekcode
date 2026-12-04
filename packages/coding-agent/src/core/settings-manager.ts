@@ -26,6 +26,14 @@ import {
 	type WebSearchSettings,
 } from "./settings-schema.ts";
 import {
+	clearDirty,
+	createDirtyFields,
+	type DirtyFields,
+	markDirty,
+	mergeDirtyFieldsIntoContent,
+	snapshotDirty,
+} from "./settings-scope-writer.ts";
+import {
 	FileSettingsStorage,
 	InMemorySettingsStorage,
 	migrateSettings,
@@ -134,10 +142,8 @@ export class SettingsManager {
 	private projectSettings: Settings;
 	private settings: Settings;
 	private projectTrusted: boolean;
-	private modifiedFields = new Set<keyof Settings>(); // Track global fields modified during session
-	private modifiedNestedFields = new Map<keyof Settings, Set<string>>(); // Track global nested field modifications
-	private modifiedProjectFields = new Set<keyof Settings>(); // Track project fields modified during session
-	private modifiedProjectNestedFields = new Map<keyof Settings, Set<string>>(); // Track project nested field modifications
+	/** Fields of each scope changed in this process and not yet written. */
+	private dirty: Record<SettingsScope, DirtyFields> = { global: createDirtyFields(), project: createDirtyFields() };
 	private globalSettingsLoadError: Error | null = null; // Track if global settings file had parse errors
 	private projectSettingsLoadError: Error | null = null; // Track if project settings file had parse errors
 	private writeQueue: Promise<void> = Promise.resolve();
@@ -270,8 +276,7 @@ export class SettingsManager {
 		}
 
 		this.projectTrusted = trusted;
-		this.modifiedProjectFields.clear();
-		this.modifiedProjectNestedFields.clear();
+		clearDirty(this.dirty.project);
 
 		if (!trusted) {
 			this.projectSettings = {};
@@ -300,10 +305,8 @@ export class SettingsManager {
 			this.recordError("global", globalLoad.error);
 		}
 
-		this.modifiedFields.clear();
-		this.modifiedNestedFields.clear();
-		this.modifiedProjectFields.clear();
-		this.modifiedProjectNestedFields.clear();
+		clearDirty(this.dirty.global);
+		clearDirty(this.dirty.project);
 
 		const projectLoad = SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted);
 		if (!projectLoad.error) {
@@ -324,24 +327,7 @@ export class SettingsManager {
 
 	/** Mark a global field as modified during this session */
 	private markModified(field: keyof Settings, nestedKey?: string): void {
-		this.modifiedFields.add(field);
-		if (nestedKey) {
-			if (!this.modifiedNestedFields.has(field)) {
-				this.modifiedNestedFields.set(field, new Set());
-			}
-			this.modifiedNestedFields.get(field)!.add(nestedKey);
-		}
-	}
-
-	/** Mark a project field as modified during this session */
-	private markProjectModified(field: keyof Settings, nestedKey?: string): void {
-		this.modifiedProjectFields.add(field);
-		if (nestedKey) {
-			if (!this.modifiedProjectNestedFields.has(field)) {
-				this.modifiedProjectNestedFields.set(field, new Set());
-			}
-			this.modifiedProjectNestedFields.get(field)!.add(nestedKey);
-		}
+		markDirty(this.dirty.global, field, nestedKey);
 	}
 
 	private assertProjectTrustedForWrite(): void {
@@ -354,17 +340,6 @@ export class SettingsManager {
 		this.errors.push(toSettingsError(scope, error, this.settingsPaths[scope]));
 	}
 
-	private clearModifiedScope(scope: SettingsScope): void {
-		if (scope === "global") {
-			this.modifiedFields.clear();
-			this.modifiedNestedFields.clear();
-			return;
-		}
-
-		this.modifiedProjectFields.clear();
-		this.modifiedProjectNestedFields.clear();
-	}
-
 	private enqueueWrite(scope: SettingsScope, task: () => void): void {
 		this.writeQueue = this.writeQueue
 			.then(() => {
@@ -372,91 +347,42 @@ export class SettingsManager {
 					this.assertProjectTrustedForWrite();
 				}
 				task();
-				this.clearModifiedScope(scope);
+				clearDirty(this.dirty[scope]);
 			})
 			.catch((error) => {
 				this.recordError(scope, error);
 			});
 	}
 
-	private cloneModifiedNestedFields(source: Map<keyof Settings, Set<string>>): Map<keyof Settings, Set<string>> {
-		const snapshot = new Map<keyof Settings, Set<string>>();
-		for (const [key, value] of source.entries()) {
-			snapshot.set(key, new Set(value));
-		}
-		return snapshot;
-	}
-
-	private persistScopedSettings(
-		scope: SettingsScope,
-		snapshotSettings: Settings,
-		modifiedFields: Set<keyof Settings>,
-		modifiedNestedFields: Map<keyof Settings, Set<string>>,
-	): void {
-		this.storage.withLock(scope, (current) => {
-			const currentFileSettings = current
-				? migrateSettings(JSON.parse(stripBom(current)) as Record<string, unknown>)
-				: {};
-			const mergedSettings: Settings = { ...currentFileSettings };
-			for (const field of modifiedFields) {
-				const value = snapshotSettings[field];
-				if (modifiedNestedFields.has(field) && typeof value === "object" && value !== null) {
-					const nestedModified = modifiedNestedFields.get(field)!;
-					const baseNested = (currentFileSettings[field] as Record<string, unknown>) ?? {};
-					const inMemoryNested = value as Record<string, unknown>;
-					const mergedNested = { ...baseNested };
-					for (const nestedKey of nestedModified) {
-						mergedNested[nestedKey] = inMemoryNested[nestedKey];
-					}
-					(mergedSettings as Record<string, unknown>)[field] = mergedNested;
-				} else {
-					(mergedSettings as Record<string, unknown>)[field] = value;
-				}
-			}
-
-			return JSON.stringify(mergedSettings, null, 2);
+	/**
+	 * Queue a write of the scope's dirty fields. The settings and the dirty set are snapshotted now;
+	 * the file is merged under its lock when the write runs. Nothing is written while the scope's
+	 * file failed to load, so a broken file is never overwritten.
+	 */
+	private writeScope(scope: SettingsScope): void {
+		const loadError = scope === "global" ? this.globalSettingsLoadError : this.projectSettingsLoadError;
+		if (loadError) return;
+		const snapshot = structuredClone(scope === "global" ? this.globalSettings : this.projectSettings);
+		const dirty = snapshotDirty(this.dirty[scope]);
+		this.enqueueWrite(scope, () => {
+			this.storage.withLock(scope, (current) => mergeDirtyFieldsIntoContent(current, snapshot, dirty));
 		});
 	}
 
 	private save(): void {
 		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
-
-		if (this.globalSettingsLoadError) {
-			return;
-		}
-
-		const snapshotGlobalSettings = structuredClone(this.globalSettings);
-		const modifiedFields = new Set(this.modifiedFields);
-		const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedNestedFields);
-
-		this.enqueueWrite("global", () => {
-			this.persistScopedSettings("global", snapshotGlobalSettings, modifiedFields, modifiedNestedFields);
-		});
+		this.writeScope("global");
 	}
 
-	private saveProjectSettings(settings: Settings): void {
-		this.assertProjectTrustedForWrite();
-		this.projectSettings = structuredClone(settings);
-		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
-
-		if (this.projectSettingsLoadError) {
-			return;
-		}
-
-		const snapshotProjectSettings = structuredClone(this.projectSettings);
-		const modifiedFields = new Set(this.modifiedProjectFields);
-		const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedProjectNestedFields);
-		this.enqueueWrite("project", () => {
-			this.persistScopedSettings("project", snapshotProjectSettings, modifiedFields, modifiedNestedFields);
-		});
-	}
-
+	/** Change one project field on a copy of the project settings, then adopt and write it. */
 	private updateProjectSettings(field: keyof Settings, update: (settings: Settings) => void): void {
 		this.assertProjectTrustedForWrite();
 		const projectSettings = structuredClone(this.projectSettings);
 		update(projectSettings);
-		this.markProjectModified(field);
-		this.saveProjectSettings(projectSettings);
+		markDirty(this.dirty.project, field);
+		this.projectSettings = projectSettings;
+		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+		this.writeScope("project");
 	}
 
 	async flush(): Promise<void> {

@@ -7,15 +7,12 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import type { ImageContent, Model } from "@earendil-works/pi-ai/compat";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
 	EditorComponent,
 	MarkdownTheme,
-	OverlayHandle,
-	OverlayOptions,
 	SlashCommand,
 	TuiMainScreenRenderState,
 } from "@earendil-works/pi-tui";
@@ -36,16 +33,7 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { spawn } from "child_process";
-import {
-	APP_NAME,
-	APP_TITLE,
-	CONFIG_DIR_NAME,
-	getAgentDir,
-	getAuthPath,
-	getDocsPath,
-	NEK_VERSION,
-	VERSION,
-} from "../../config.ts";
+import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, getAgentDir, NEK_VERSION, VERSION } from "../../config.ts";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
@@ -54,20 +42,13 @@ import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
 	ExtensionRunner,
-	ExtensionUIContext,
-	ExtensionUIDialogOptions,
-	ExtensionWidgetOptions,
 	MarkdownTransformer,
-	ProjectTrustContext,
-	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
-import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
+import { FooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
-import { defaultModelPerProvider } from "../../core/model-resolver.ts";
-import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
-import type { SessionEntry, SessionManager } from "../../core/session-manager.ts";
+import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -77,6 +58,7 @@ import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipb
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { createAutocompleteProvider, wrapAutocompleteProvider } from "../shared/autocomplete.ts";
+import { loginArgumentCompletions } from "../shared/commands/auth-commands.ts";
 import { showForkSelector } from "../shared/commands/branch-commands.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
 import { showModelSelector } from "../shared/commands/model-commands.ts";
@@ -90,36 +72,11 @@ import {
 	builtInCommandConflictDiagnostics,
 	createShortcutContext,
 } from "../shared/extension-shortcuts.ts";
-import {
-	addTerminalInputListener,
-	adoptExtensionEditor,
-	cancelPendingDialogs,
-	clearExtensionWidgets,
-	clearTerminalInputListeners,
-	createExtensionUIContext,
-	createExtensionWidgetSlots,
-	openPendingDialog,
-	type PendingDialogStack,
-	pushPendingDialog,
-	rebindTerminalInputListeners,
-	removePendingDialog,
-	renderExtensionWidgets,
-	replaceFooter,
-	replaceHeader,
-	setExtensionWidget,
-	type TerminalInputSubscription,
-} from "../shared/extension-ui.ts";
-import {
-	crashExtensionHint,
-	crashReportInstructions,
-	exitForDeadTerminal,
-	exitForUncaughtException,
-	recordCrashSafely,
-	registerProcessLifecycleHandlers,
-	suspendToBackground,
-} from "../shared/lifecycle.ts";
+import { adoptExtensionEditor } from "../shared/extension-ui.ts";
+import { suspendToBackground } from "../shared/lifecycle.ts";
 import { renderLoadedResources } from "../shared/loaded-resources.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
+import { ProcessLifecycle } from "../shared/process-lifecycle.ts";
 import {
 	createPromptInputState,
 	flushCompactionQueue,
@@ -131,6 +88,7 @@ import {
 	submitFollowUp,
 	submitPrompt,
 } from "../shared/prompt-input.ts";
+import { reloadSession } from "../shared/reload.ts";
 import { createStartupHeader } from "../shared/startup-header.ts";
 import {
 	containerSink,
@@ -146,107 +104,35 @@ import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
-import { ExtensionEditorComponent } from "./components/extension-editor.ts";
-import { ExtensionInputComponent } from "./components/extension-input.ts";
-import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FooterComponent } from "./components/footer.ts";
-import { formatKeyText, keyDisplayText, keyText } from "./components/keybinding-hints.ts";
-import { LoginDialogComponent } from "./components/login-dialog.ts";
+import { formatKeyText, keyDisplayText } from "./components/keybinding-hints.ts";
 import { type MentionLinks, sessionMentionLinks } from "./components/mention-style.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
-import {
-	type AuthSelectorProvider,
-	formatAuthSelectorProviderType,
-	OAuthSelectorComponent,
-} from "./components/oauth-selector.ts";
-import {
-	BranchSummaryStatusIndicator,
-	IdleStatus,
-	type StatusIndicator,
-	WorkingStatusIndicator,
-} from "./components/status-indicator.ts";
+import { BranchSummaryStatusIndicator } from "./components/status-indicator.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
+import { InteractiveExtensionUI } from "./extension-ui-host.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { getModelSearchText } from "./model-search.ts";
 import * as PendingInput from "./pending-input.ts";
 import { ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, isAnthropicSubscriptionAuthKey } from "./session-notices.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
+import { StatusSlot } from "./status-slot.ts";
 import {
 	getAvailableThemes,
 	getEditorTheme,
 	getMarkdownTheme,
 	onThemeChange,
 	setRegisteredThemes,
-	stopThemeWatcher,
-	type Theme,
 	theme,
 } from "./theme/theme.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
-export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
-
-interface WorkingStatusEditor extends EditorComponent {
-	readonly embedWorkingStatus: boolean;
-	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void;
-}
-
-function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatusEditor {
-	return (
-		"embedWorkingStatus" in editor &&
-		editor.embedWorkingStatus === true &&
-		"setWorkingStatusIndicator" in editor &&
-		typeof editor.setWorkingStatusIndicator === "function"
-	);
-}
-
 export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
-
-function isUnknownModel(model: Model<any> | undefined): boolean {
-	return !!model && model.provider === "unknown" && model.id === "unknown" && model.api === "unknown";
-}
-
-function quoteIfNeeded(value: string): string {
-	if (value.length > 0 && !/[^a-zA-Z0-9_\-./~:@]/.test(value)) {
-		return value;
-	}
-	return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-export function formatResumeCommand(sessionManager: SessionManager): string | undefined {
-	if (!process.stdout.isTTY) return undefined;
-	if (!sessionManager.isPersisted()) return undefined;
-
-	const sessionFile = sessionManager.getSessionFile();
-	if (!sessionFile || !fs.existsSync(sessionFile)) return undefined;
-
-	const args = [APP_NAME];
-	if (!sessionManager.usesDefaultSessionDir()) {
-		args.push("--session-dir", quoteIfNeeded(sessionManager.getSessionDir()));
-	}
-	args.push("--session", sessionManager.getSessionId());
-	return args.join(" ");
-}
-
-function hasDefaultModelProvider(providerId: string): providerId is keyof typeof defaultModelPerProvider {
-	return providerId in defaultModelPerProvider;
-}
-
-function llamaCppPostLoginGuidance(actionLabel: string, loadedModelCount: number): string {
-	return loadedModelCount === 0
-		? `${actionLabel}. No llama.cpp models are loaded. Load a model on the llama.cpp server, then use /model to select it.`
-		: `${actionLabel}. Use /model to select a loaded llama.cpp model.`;
-}
-
-type LoginProviderCompletionOption = {
-	id: string;
-	name: string;
-	authTypes: AuthSelectorProvider["authType"][];
-};
-
-const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
+export { formatResumeCommand } from "../shared/process-lifecycle.ts";
+export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
 function createFuzzyAutocompleteItems<T>(
 	items: T[],
@@ -257,40 +143,6 @@ function createFuzzyAutocompleteItems<T>(
 	const filtered = fuzzyFilter(items, prefix, getSearchText);
 	if (filtered.length === 0) return null;
 	return filtered.map(toAutocompleteItem);
-}
-
-function getLoginProviderCompletionOptions(
-	providerOptions: readonly AuthSelectorProvider[],
-): LoginProviderCompletionOption[] {
-	const byId = new Map<string, LoginProviderCompletionOption>();
-	for (const provider of providerOptions) {
-		const existing = byId.get(provider.id);
-		if (existing) {
-			if (!existing.authTypes.includes(provider.authType)) {
-				existing.authTypes.push(provider.authType);
-				existing.authTypes.sort((a, b) => AUTH_TYPE_ORDER[a] - AUTH_TYPE_ORDER[b]);
-			}
-			continue;
-		}
-		byId.set(provider.id, {
-			id: provider.id,
-			name: provider.name,
-			authTypes: [provider.authType],
-		});
-	}
-	return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function getLoginProviderSearchText(provider: LoginProviderCompletionOption): string {
-	const authTypes = provider.authTypes
-		.map((authType) => `${authType} ${formatAuthSelectorProviderType(authType)}`)
-		.join(" ");
-	return `${provider.id} ${provider.name} ${authTypes}`;
-}
-
-function formatLoginProviderCompletionDescription(provider: LoginProviderCompletionOption): string {
-	const authTypes = provider.authTypes.map(formatAuthSelectorProviderType).join("/");
-	return provider.name === provider.id ? authTypes : `${provider.name} · ${authTypes}`;
 }
 
 /**
@@ -351,15 +203,7 @@ export class InteractiveMode {
 	private isInitialized = false;
 	private onInputCallback?: (text: string) => void;
 	private pendingUserInputs: string[] = [];
-	private activeStatusIndicator: StatusIndicator | undefined = undefined;
-	private activeWorkingIndicatorEmbedded = false;
-	private readonly idleStatus = new IdleStatus();
-	private workingMessage: string | undefined = undefined;
-	private workingVisible = true;
-	private workingIndicatorOptions: WorkingIndicatorOptions | undefined = undefined;
-	private readonly defaultWorkingMessage = "Working";
-	private readonly defaultHiddenThinkingLabel = "Thinking...";
-	private hiddenThinkingLabel = this.defaultHiddenThinkingLabel;
+	private readonly status: StatusSlot;
 
 	private lastSigintTime = 0;
 	private lastEscapeTime = 0;
@@ -392,7 +236,6 @@ export class InteractiveMode {
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
-	private signalCleanupHandlers: Array<() => void> = [];
 
 	// Track if editor is in bash mode (text starts with !)
 	private isBashMode = false;
@@ -412,29 +255,20 @@ export class InteractiveMode {
 
 	// Messages queued while compaction is running
 
-	// Shutdown state
-	private shutdownRequested = false;
+	/** Shutdown, signals, crashes and the fatal-error exit. */
+	private readonly lifecycle: ProcessLifecycle;
 
-	// Extension UI state
-	private extensionDialogs: PendingDialogStack = [];
-	private extensionTerminalInputSubscriptions = new Set<TerminalInputSubscription>();
-
+	/** Extension dialogs, widgets, header/footer replacements and the extension UI context. */
+	private readonly extensionUI: InteractiveExtensionUI;
 	// Extension widgets (components rendered above/below the editor)
-	private extensionWidgets = createExtensionWidgetSlots();
-	private widgetContainerAbove!: Container;
-	private widgetContainerBelow!: Container;
-
-	// Custom footer from extension (undefined = use built-in footer)
-	private customFooter: (Component & { dispose?(): void }) | undefined = undefined;
+	private widgetContainerAbove: Container;
+	private widgetContainerBelow: Container;
 
 	// Header container that holds the built-in or custom header
 	private headerContainer: Container;
 
 	// Built-in header (logo + keybinding hints + changelog)
 	private builtInHeader: Component | undefined = undefined;
-
-	// Custom header from extension (undefined = use built-in header)
-	private customHeader: (Component & { dispose?(): void }) | undefined = undefined;
 
 	private options: InteractiveModeOptions;
 	private readonly onRightClickPaste = (): void => {
@@ -504,6 +338,17 @@ export class InteractiveMode {
 		this.editor = this.defaultEditor;
 		this.editorContainer = new Container();
 		this.editorContainer.addChild(this.editor as Component);
+		this.status = new StatusSlot({
+			ui: this.ui,
+			statusContainer: this.statusContainer,
+			chat: this.chatContainer,
+			defaultEditor: this.defaultEditor,
+			transcriptState: this.transcriptState,
+			editor: () => this.editor,
+			session: () => this.session,
+			isRegularMode: () => this.options.tuiMode === "regular",
+			showTerminalProgress: () => this.settingsManager.getShowTerminalProgress(),
+		});
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = new FooterComponent(this.session, this.footerDataProvider);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
@@ -521,6 +366,48 @@ export class InteractiveMode {
 			showError: (message) => this.showError(message),
 			onChanged: () => this.updateEditorBorderColor(),
 			initialThemeSetting: options.initialThemeSetting,
+		});
+		this.lifecycle = new ProcessLifecycle({
+			disposeRuntime: () => this.runtimeHost.dispose(),
+			session: () => this.session,
+			disableThemeSync: () => this.themeController.disableAutoSync(),
+			drainInput: () => this.ui.terminal.drainInput(1000),
+			stop: () => this.stop(),
+			stopAfterFatalError: () => this.stop("transcript"),
+			restoreTerminalOnCrash: () => this.ui.stop(),
+			dimResumeLabel: (text) => chalk.dim(text),
+			showError: (message) => this.showError(message),
+			addFatalNote: (text) => this.chatContainer.addChild(new Text(text, this.outputPad, 0)),
+		});
+		this.extensionUI = new InteractiveExtensionUI({
+			ui: this.ui,
+			keybindings: this.keybindings,
+			themeController: this.themeController,
+			status: this.status,
+			editorContainer: this.editorContainer,
+			chat: this.chatContainer,
+			headerContainer: this.headerContainer,
+			footerContainer: this.footerContainer,
+			footer: this.footer,
+			footerDataProvider: this.footerDataProvider,
+			widgetsAbove: this.widgetContainerAbove,
+			widgetsBelow: this.widgetContainerBelow,
+			settingsManager: () => this.settingsManager,
+			editor: () => this.editor,
+			builtInHeader: () => this.builtInHeader,
+			toolsExpanded: () => this.toolOutputExpanded,
+			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
+			disposeActiveSelector: () => this.disposeActiveSelector(),
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			setStatus: (key, text) => this.setExtensionStatus(key, text),
+			addAutocompleteProvider: (factory) => {
+				this.autocompleteProviderWrappers.push(factory);
+				this.setupAutocompleteProvider();
+			},
+			setEditorComponent: (factory) => this.setCustomEditorComponent(factory),
+			getEditorComponent: () => this.editorComponentFactory,
 		});
 	}
 
@@ -579,14 +466,8 @@ export class InteractiveMode {
 
 		const loginCommand = slashCommands.find((command) => command.name === "login");
 		if (loginCommand) {
-			loginCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null => {
-				const providers = getLoginProviderCompletionOptions(this.getLoginProviderOptions());
-				return createFuzzyAutocompleteItems(providers, prefix, getLoginProviderSearchText, (provider) => ({
-					value: provider.id,
-					label: provider.id,
-					description: formatLoginProviderCompletionDescription(provider),
-				}));
-			};
+			loginCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
+				loginArgumentCompletions({ session: this.session }, prefix);
 		}
 
 		return createAutocompleteProvider({
@@ -699,7 +580,7 @@ export class InteractiveMode {
 		if (!startRenderer) return true;
 		nextUi.start();
 		this.themeController.rebindTui();
-		this.rebindExtensionTerminalInputListeners();
+		this.extensionUI.rebindTerminalInputListeners();
 		if (
 			restoreProgress &&
 			this.settingsManager.getShowTerminalProgress() &&
@@ -713,7 +594,7 @@ export class InteractiveMode {
 	async init(): Promise<void> {
 		if (this.isInitialized) return;
 
-		this.registerSignalHandlers();
+		this.lifecycle.register();
 
 		// Load changelog (only show new entries, skip for resumed sessions)
 		this.changelogMarkdown = this.getChangelogForDisplay();
@@ -734,7 +615,7 @@ export class InteractiveMode {
 		}
 
 		// Keep one component tree and remount it when changing renderers.
-		this.renderWidgets(); // Initialize with default spacer
+		this.extensionUI.renderWidgets(); // Initialize with default spacer
 		const viewport = createChatViewport({
 			document: this.documentContainer,
 			pendingMessages: this.pendingMessagesContainer,
@@ -1042,7 +923,7 @@ export class InteractiveMode {
 	 * Initialize the extension system with TUI-based UI context.
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
-		const uiContext = this.createExtensionUIContext();
+		const uiContext = this.extensionUI.createContext();
 		await this.session.bindExtensions({
 			uiContext,
 			mode: "tui",
@@ -1052,11 +933,11 @@ export class InteractiveMode {
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
 				newSession: async (options) => {
-					this.clearStatusIndicator();
+					this.status.clear();
 					try {
 						return await this.runtimeHost.newSession(options);
 					} catch (error: unknown) {
-						return this.handleFatalRuntimeError("Failed to create session", error);
+						return this.lifecycle.handleFatalRuntimeError("Failed to create session", error);
 					}
 				},
 				fork: async (entryId, options) => {
@@ -1068,7 +949,7 @@ export class InteractiveMode {
 						}
 						return { cancelled: result.cancelled };
 					} catch (error: unknown) {
-						return this.handleFatalRuntimeError("Failed to fork session", error);
+						return this.lifecycle.handleFatalRuntimeError("Failed to fork session", error);
 					}
 				},
 				navigateTree: async (targetId, options) => {
@@ -1099,13 +980,13 @@ export class InteractiveMode {
 				},
 			},
 			shutdownHandler: () => {
-				this.shutdownRequested = true;
+				this.lifecycle.shutdownRequested = true;
 				if (this.session.isIdle) {
-					void this.shutdown();
+					void this.lifecycle.shutdown();
 				}
 			},
 			onError: (error) => {
-				this.showExtensionError(error.extensionPath, error.error, error.stack);
+				this.extensionUI.showExtensionError(error.extensionPath, error.error, error.stack);
 			},
 		});
 
@@ -1137,9 +1018,7 @@ export class InteractiveMode {
 		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
 		const clearOnShrink = this.settingsManager.getClearOnShrink();
 		this.ui.setClearOnShrink(clearOnShrink);
-		if (!clearOnShrink && !this.activeStatusIndicator) {
-			this.statusContainer.clear();
-		}
+		if (!clearOnShrink) this.status.clearIdle();
 		const editorPaddingX = this.settingsManager.getEditorPaddingX();
 		const autocompleteMaxVisible = this.settingsManager.getAutocompleteMaxVisible();
 		this.defaultEditor.setPaddingX(editorPaddingX);
@@ -1171,41 +1050,11 @@ export class InteractiveMode {
 		if (!options.renderBeforeBind) {
 			this.subscribeToAgent();
 		}
-		this.showResumedRunStatus();
+		this.status.showResumedRun();
 
 		await this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
-	}
-
-	private async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
-		const message = error instanceof Error ? error.message : String(error);
-		this.showError(`${prefix}: ${message}`);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint) {
-			this.chatContainer.addChild(new Text(theme.fg("warning", extensionHint), this.outputPad, 0));
-		}
-		if (this.recordCrash("fatal_error", error)) {
-			this.chatContainer.addChild(new Text(theme.fg("muted", this.crashReportInstructions()), this.outputPad, 0));
-		}
-		stopThemeWatcher();
-		this.stop("transcript");
-		process.exit(1);
-	}
-
-	private getCrashExtensionHint(error: unknown): string | undefined {
-		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
-	}
-
-	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		return recordCrashSafely(kind, error, () => ({
-			sessionFile: this.session.sessionFile,
-			cwd: this.session.sessionManager.getCwd(),
-		}));
-	}
-
-	private crashReportInstructions(): string {
-		return crashReportInstructions(this.session.sessionFile);
 	}
 
 	private renderCurrentSessionState(): void {
@@ -1241,10 +1090,10 @@ export class InteractiveMode {
 					session: this.session,
 					sessionManager: this.sessionManager,
 					settingsManager: this.settingsManager,
-					createUI: () => this.createExtensionUIContext(),
+					createUI: () => this.extensionUI.createContext(),
 					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
 					requestShutdown: () => {
-						this.shutdownRequested = true;
+						this.lifecycle.shutdownRequested = true;
 					},
 				}),
 			(message) => this.showError(message),
@@ -1266,133 +1115,8 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private setEditorWorkingStatusIndicator(indicator: StatusIndicator | undefined): boolean {
-		this.defaultEditor.setWorkingStatusIndicator(undefined);
-		if (!isWorkingStatusEditor(this.editor)) return false;
-		this.editor.setWorkingStatusIndicator(indicator);
-		return true;
-	}
-
-	private showStatusIndicator(indicator: StatusIndicator): void {
-		this.activeStatusIndicator?.dispose();
-		this.activeStatusIndicator = indicator;
-		this.activeWorkingIndicatorEmbedded = false;
-		this.statusContainer.clear();
-		this.setEditorWorkingStatusIndicator(undefined);
-		if (this.setEditorWorkingStatusIndicator(indicator)) {
-			this.activeWorkingIndicatorEmbedded = true;
-			return;
-		}
-		this.statusContainer.addChild(indicator);
-	}
-
-	private clearStatusIndicator(kind?: StatusIndicator["kind"]): void {
-		if (kind && this.activeStatusIndicator?.kind !== kind) {
-			return;
-		}
-		const clearedIndicator = this.activeStatusIndicator;
-		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
-		clearedIndicator?.dispose();
-		this.activeStatusIndicator = undefined;
-		this.activeWorkingIndicatorEmbedded = false;
-		this.statusContainer.clear();
-		this.setEditorWorkingStatusIndicator(undefined);
-		if (
-			clearedIndicator &&
-			!clearedIndicatorWasEmbedded &&
-			this.options.tuiMode === "regular" &&
-			this.ui.getClearOnShrink()
-		) {
-			this.statusContainer.addChild(this.idleStatus);
-		}
-	}
-
-	private showWorkingStatusIndicator(): void {
-		const colorFn = isWorkingStatusEditor(this.editor)
-			? (text: string) =>
-					(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(text)
-			: undefined;
-		this.showStatusIndicator(
-			new WorkingStatusIndicator(
-				this.ui,
-				this.workingMessage ?? this.defaultWorkingMessage,
-				this.workingIndicatorOptions,
-				colorFn,
-			),
-		);
-	}
-
-	/**
-	 * A run resumed from the session database (the process stopped mid-run) is already in progress when the session
-	 * is bound, so no `turn_start` announces it; show the status of a running turn, as `turn_start` would.
-	 */
-	private showResumedRunStatus(): void {
-		if (!this.session.isStreaming) return;
-		if (this.settingsManager.getShowTerminalProgress()) {
-			this.ui.terminal.setProgress(true);
-		}
-		if (this.workingVisible && this.activeStatusIndicator?.kind !== "working") {
-			this.showWorkingStatusIndicator();
-		}
-		this.ui.requestRender();
-	}
-
-	private setWorkingVisible(visible: boolean): void {
-		this.workingVisible = visible;
-		if (!visible) {
-			this.clearStatusIndicator("working");
-			this.ui.requestRender();
-			return;
-		}
-		if (this.session.isStreaming && this.activeStatusIndicator?.kind !== "working") {
-			this.showWorkingStatusIndicator();
-		}
-		this.ui.requestRender();
-	}
-
-	private setWorkingIndicator(options?: WorkingIndicatorOptions): void {
-		this.workingIndicatorOptions = options;
-		if (this.activeStatusIndicator?.kind === "working") {
-			this.activeStatusIndicator.setIndicator(options);
-		}
-		this.ui.requestRender();
-	}
-
-	private setHiddenThinkingLabel(label?: string): void {
-		this.hiddenThinkingLabel = label ?? this.defaultHiddenThinkingLabel;
-		for (const child of this.chatContainer.children) {
-			if (child instanceof AssistantMessageComponent) {
-				child.setHiddenThinkingLabel(this.hiddenThinkingLabel);
-			}
-		}
-		if (this.transcriptState.streamingComponent) {
-			this.transcriptState.streamingComponent.setHiddenThinkingLabel(this.hiddenThinkingLabel);
-		}
-		this.ui.requestRender();
-	}
-
-	/** Set an extension widget (string array or custom component). */
-	private setExtensionWidget(
-		key: string,
-		content: string[] | ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined,
-		options?: ExtensionWidgetOptions,
-	): void {
-		setExtensionWidget(this.extensionWidgets, key, content, options?.placement, this.ui);
-		this.renderWidgets();
-	}
-
-	private clearExtensionWidgets(): void {
-		clearExtensionWidgets(this.extensionWidgets);
-		this.renderWidgets();
-	}
-
 	private resetExtensionUI(): void {
-		cancelPendingDialogs(this.extensionDialogs);
-		this.ui.hideOverlay();
-		this.clearExtensionTerminalInputListeners();
-		this.setExtensionFooter(undefined);
-		this.setExtensionHeader(undefined);
-		this.clearExtensionWidgets();
+		this.extensionUI.reset();
 		this.footerDataProvider.clearExtensionStatuses();
 		this.isPlanMode = false;
 		this.updateEditorBorderColor();
@@ -1401,233 +1125,7 @@ export class InteractiveMode {
 		this.setupAutocompleteProvider();
 		this.defaultEditor.onExtensionShortcut = undefined;
 		this.updateTerminalTitle();
-		this.workingMessage = undefined;
-		this.workingVisible = true;
-		this.setWorkingIndicator();
-		if (this.activeStatusIndicator?.kind === "working") {
-			this.activeStatusIndicator.setMessage(
-				`${this.defaultWorkingMessage} (${keyText("app.interrupt")} to interrupt)`,
-			);
-		}
-		this.setHiddenThinkingLabel();
-	}
-
-	/** Render all extension widgets to the widget containers. */
-	private renderWidgets(): void {
-		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
-		renderExtensionWidgets(this.extensionWidgets, this.widgetContainerAbove, this.widgetContainerBelow);
-		this.ui.requestRender();
-	}
-
-	/** Set a custom footer component, or restore the built-in footer. */
-	private setExtensionFooter(
-		factory:
-			| ((tui: TUI, thm: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void })
-			| undefined,
-	): void {
-		const custom = factory?.(this.ui, theme, this.footerDataProvider);
-		this.customFooter = replaceFooter(this.footerContainer, this.footer, this.customFooter, custom);
-		this.ui.requestRender();
-	}
-
-	/** Set a custom header component, or restore the built-in header. */
-	private setExtensionHeader(factory: ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined): void {
-		// Header may not be initialized yet if called during early initialization
-		if (!this.builtInHeader) {
-			return;
-		}
-		const custom = factory?.(this.ui, theme);
-		this.customHeader = replaceHeader(
-			this.headerContainer,
-			this.builtInHeader,
-			this.customHeader,
-			custom,
-			this.toolOutputExpanded,
-		);
-		this.ui.requestRender();
-	}
-
-	private addExtensionTerminalInputListener(
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
-	): () => void {
-		return addTerminalInputListener(
-			this.extensionTerminalInputSubscriptions,
-			(listener) => this.ui.addInputListener(listener),
-			handler,
-		);
-	}
-
-	/** Move extension terminal input listeners to the current TUI (after a TUI mode switch). */
-	private rebindExtensionTerminalInputListeners(): void {
-		rebindTerminalInputListeners(this.extensionTerminalInputSubscriptions, (listener) =>
-			this.ui.addInputListener(listener),
-		);
-	}
-
-	private clearExtensionTerminalInputListeners(): void {
-		clearTerminalInputListeners(this.extensionTerminalInputSubscriptions);
-	}
-
-	/**
-	 * Create the ExtensionUIContext for extensions.
-	 */
-	private createProjectTrustContext(cwd: string): ProjectTrustContext {
-		const ui = this.createExtensionUIContext();
-		return {
-			cwd,
-			mode: "tui",
-			hasUI: true,
-			ui: {
-				select: ui.select,
-				confirm: ui.confirm,
-				input: ui.input,
-				notify: ui.notify,
-			},
-		};
-	}
-
-	private createExtensionUIContext(): ExtensionUIContext {
-		return createExtensionUIContext({
-			settingsManager: this.settingsManager,
-			themeSwitcher: this.themeController,
-			select: (title, options, opts) => this.showExtensionSelector(title, options, opts),
-			confirm: (title, message, opts) => this.showExtensionConfirm(title, message, opts),
-			input: (title, placeholder, opts) => this.showExtensionInput(title, placeholder, opts),
-			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
-			custom: (factory, options) => this.showExtensionCustom(factory, options),
-			showStatus: (message) => this.showStatus(message),
-			showWarning: (message) => this.showWarning(message),
-			showError: (message) => this.showError(message),
-			addTerminalInputListener: (handler) => this.addExtensionTerminalInputListener(handler),
-			setStatus: (key, text) => this.setExtensionStatus(key, text),
-			setWorkingMessage: (message) => {
-				this.workingMessage = message;
-				if (this.activeStatusIndicator?.kind === "working") {
-					this.activeStatusIndicator.setMessage(message ?? this.defaultWorkingMessage);
-				}
-			},
-			setWorkingVisible: (visible) => this.setWorkingVisible(visible),
-			setWorkingIndicator: (options) => this.setWorkingIndicator(options),
-			setHiddenThinkingLabel: (label) => this.setHiddenThinkingLabel(label),
-			setWidget: (key: string, content: unknown, options?: ExtensionWidgetOptions) =>
-				this.setExtensionWidget(key, content as Parameters<InteractiveMode["setExtensionWidget"]>[1], options),
-			setFooter: (factory) => this.setExtensionFooter(factory),
-			setHeader: (factory) => this.setExtensionHeader(factory),
-			setTitle: (title) => this.ui.terminal.setTitle(title),
-			currentEditor: () => this.editor,
-			addAutocompleteProvider: (factory) => {
-				this.autocompleteProviderWrappers.push(factory);
-				this.setupAutocompleteProvider();
-			},
-			setEditorComponent: (factory) => this.setCustomEditorComponent(factory),
-			getEditorComponent: () => this.editorComponentFactory,
-			getToolsExpanded: () => this.toolOutputExpanded,
-			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
-		});
-	}
-
-	/** Each dialog owns its completion; closing a hidden one never dismisses the visible sibling. */
-	/** Each dialog owns its completion; closing a hidden one never dismisses the visible sibling. */
-	private pushExtensionDialog(component: Component & { dispose?(): void }, cancel: () => void): void {
-		pushPendingDialog(
-			this.extensionDialogs,
-			{ component, cancel },
-			() => this.showTopExtensionDialog(),
-			() => this.disposeActiveSelector(),
-		);
-	}
-
-	private removeExtensionDialog(component: Component): void {
-		removePendingDialog(this.extensionDialogs, component, () => this.showTopExtensionDialog());
-	}
-
-	private showTopExtensionDialog(): void {
-		const component = this.extensionDialogs.at(-1)?.component ?? this.editor;
-		this.editorContainer.clear();
-		this.editorContainer.addChild(component);
-		this.ui.setFocus(component);
-		this.ui.requestRender();
-	}
-
-	private showExtensionDialog<T>(
-		create: (finish: (value: T | undefined) => void) => Component & { dispose?(): void },
-		signal?: AbortSignal,
-	): Promise<T | undefined> {
-		return openPendingDialog<T>(
-			this.extensionDialogs,
-			create,
-			() => this.showTopExtensionDialog(),
-			signal,
-			() => this.disposeActiveSelector(),
-		);
-	}
-
-	/**
-	 * Show a selector for extensions.
-	 */
-	private showExtensionSelector(
-		title: string,
-		options: string[],
-		opts?: ExtensionUIDialogOptions,
-	): Promise<string | undefined> {
-		return this.showExtensionDialog<string>(
-			(finish) =>
-				new ExtensionSelectorComponent(title, options, finish, () => finish(undefined), {
-					tui: this.ui,
-					timeout: opts?.timeout,
-					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
-				}),
-			opts?.signal,
-		);
-	}
-
-	/**
-	 * Show a confirmation dialog for extensions.
-	 */
-	private async showExtensionConfirm(
-		title: string,
-		message: string,
-		opts?: ExtensionUIDialogOptions,
-	): Promise<boolean> {
-		const result = await this.showExtensionSelector(`${title}\n${message}`, ["Yes", "No"], opts);
-		return result === "Yes";
-	}
-
-	/**
-	 * Show a text input for extensions.
-	 */
-	private showExtensionInput(
-		title: string,
-		placeholder?: string,
-		opts?: ExtensionUIDialogOptions,
-	): Promise<string | undefined> {
-		return this.showExtensionDialog<string>(
-			(finish) =>
-				new ExtensionInputComponent(title, placeholder, finish, () => finish(undefined), {
-					tui: this.ui,
-					timeout: opts?.timeout,
-				}),
-			opts?.signal,
-		);
-	}
-
-	/**
-	 * Show a multi-line editor for extensions (with Ctrl+G support).
-	 */
-	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
-		return this.showExtensionDialog<string>(
-			(finish) =>
-				new ExtensionEditorComponent(
-					this.ui,
-					this.keybindings,
-					title,
-					prefill,
-					finish,
-					() => finish(undefined),
-					undefined,
-					this.settingsManager.getExternalEditorCommand(),
-				),
-		);
+		this.status.resetExtensionSettings();
 	}
 
 	/**
@@ -1639,7 +1137,7 @@ export class InteractiveMode {
 
 		// Save text from current editor before switching
 		const currentText = this.editor.getText();
-		const dialogOpen = this.extensionDialogs.length > 0;
+		const dialogOpen = this.extensionUI.dialogs.length > 0;
 		if (!dialogOpen) {
 			this.disposeActiveSelector();
 			this.editorContainer.clear();
@@ -1659,112 +1157,8 @@ export class InteractiveMode {
 
 		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
 		this.updateEditorBorderColor();
-		if (this.activeStatusIndicator) {
-			this.statusContainer.clear();
-			this.activeWorkingIndicatorEmbedded = this.setEditorWorkingStatusIndicator(this.activeStatusIndicator);
-			if (!this.activeWorkingIndicatorEmbedded) {
-				this.statusContainer.addChild(this.activeStatusIndicator);
-			}
-		}
+		this.status.reattach();
 		if (!dialogOpen) this.ui.setFocus(this.editor as Component);
-		this.ui.requestRender();
-	}
-
-	/** Show a custom component with keyboard focus. Overlay mode renders on top of existing content. */
-	private async showExtensionCustom<T>(
-		factory: (
-			tui: TUI,
-			theme: Theme,
-			keybindings: KeybindingsManager,
-			done: (result: T) => void,
-		) => (Component & { dispose?(): void }) | Promise<Component & { dispose?(): void }>,
-		options?: {
-			overlay?: boolean;
-			overlayOptions?: OverlayOptions | (() => OverlayOptions);
-			onHandle?: (handle: OverlayHandle) => void;
-		},
-	): Promise<T> {
-		const savedText = this.editor.getText();
-		const isOverlay = options?.overlay ?? false;
-
-		let component: (Component & { dispose?(): void }) | undefined;
-		const restoreEditor = () => {
-			if (component) this.removeExtensionDialog(component);
-			this.editor.setText(savedText);
-			this.ui.requestRender();
-		};
-
-		return new Promise((resolve, reject) => {
-			let closed = false;
-
-			const close = (result: T) => {
-				if (closed) return;
-				closed = true;
-				if (isOverlay) this.ui.hideOverlay();
-				else restoreEditor();
-				// Note: both branches above already call requestRender
-				resolve(result);
-				try {
-					component?.dispose?.();
-				} catch {
-					/* ignore dispose errors */
-				}
-			};
-
-			Promise.resolve(factory(this.ui, theme, this.keybindings, close))
-				.then((c) => {
-					if (closed) {
-						c.dispose?.();
-						return;
-					}
-					component = c;
-					if (isOverlay) {
-						// Resolve overlay options - can be static or dynamic function
-						const resolveOptions = (): OverlayOptions | undefined => {
-							if (options?.overlayOptions) {
-								const opts =
-									typeof options.overlayOptions === "function"
-										? options.overlayOptions()
-										: options.overlayOptions;
-								return opts;
-							}
-							// Fallback: use component's width property if available
-							const w = (component as { width?: number }).width;
-							return w ? { width: w } : undefined;
-						};
-						const handle = this.ui.showOverlay(component, resolveOptions());
-						// Expose handle to caller for visibility control
-						options?.onHandle?.(handle);
-					} else {
-						this.pushExtensionDialog(c, () => close(undefined as T));
-					}
-				})
-				.catch((err) => {
-					if (closed) return;
-					if (!isOverlay) restoreEditor();
-					reject(err);
-				});
-		});
-	}
-
-	/**
-	 * Show an extension error in the UI.
-	 */
-	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
-		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
-		const errorText = new Text(theme.fg("error", errorMsg), 1, 0);
-		this.chatContainer.addChild(errorText);
-		if (stack) {
-			// Show stack trace in dim color, indented
-			const stackLines = stack
-				.split("\n")
-				.slice(1) // Skip first line (duplicates error message)
-				.map((line) => theme.fg("dim", `  ${line.trim()}`))
-				.join("\n");
-			if (stackLines) {
-				this.chatContainer.addChild(new Text(stackLines, 1, 0));
-			}
-		}
 		this.ui.requestRender();
 	}
 
@@ -1903,13 +1297,13 @@ export class InteractiveMode {
 			showStatus: (message) => this.showStatus(message),
 			showWarning: (message) => this.showWarning(message),
 			showError: (message) => this.showError(message),
-			clearStatusIndicator: (kind) => this.clearStatusIndicator(kind),
-			shutdown: () => this.shutdown(),
+			clearStatusIndicator: (kind) => this.status.clear(kind),
+			shutdown: () => this.lifecycle.shutdown(),
 			runtimeHost: this.runtimeHost,
-			confirm: (title, message) => this.showExtensionConfirm(title, message),
+			confirm: (title, message) => this.extensionUI.confirm(title, message),
 			showEditorLoader: (message) =>
 				showLoaderInEditorSlot(this.ui, this.editorContainer, () => this.editor, message),
-			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+			handleFatalRuntimeError: (prefix, error) => this.lifecycle.handleFatalRuntimeError(prefix, error),
 			debugSnapshot: () => {
 				const width = this.ui.terminal.columns;
 				return { width, height: this.ui.terminal.rows, lines: this.ui.render(width) };
@@ -1921,13 +1315,13 @@ export class InteractiveMode {
 				this.updateEditorBorderColor();
 			},
 			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
-			createProjectTrustContext: (cwd) => this.createProjectTrustContext(cwd),
-			select: (title, options) => this.showExtensionSelector(title, options),
-			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
+			createProjectTrustContext: (cwd) => this.extensionUI.createProjectTrustContext(cwd),
+			select: (title, options) => this.extensionUI.select(title, options),
+			editor: (title, prefill) => this.extensionUI.editor(title, prefill),
 			pushEscapeHandler: (handler) => this.escapeStack.push(handler),
 			showBranchSummaryIndicator: () => {
 				this.chatContainer.addChild(new Spacer(1));
-				this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
+				this.status.show(new BranchSummaryStatusIndicator(this.ui));
 				this.ui.requestRender();
 			},
 			restoreQueuedMessagesToEditor: () => this.restoreQueuedMessagesToEditor(),
@@ -1949,6 +1343,19 @@ export class InteractiveMode {
 			getTuiMode: () => this.ui.mode,
 			switchTuiMode: (mode) => this.switchTuiMode(mode),
 			applySettingsChange: (effect) => this.applySettingsChange(effect),
+			openDialog: (component, onCancel) => {
+				let open = true;
+				const close = () => {
+					if (!open) return;
+					open = false;
+					this.extensionUI.removeDialog(component);
+				};
+				this.extensionUI.pushDialog(component, () => {
+					onCancel?.();
+					close();
+				});
+				return { close };
+			},
 		};
 	}
 
@@ -1957,8 +1364,6 @@ export class InteractiveMode {
 		return {
 			clearEditor: () => this.editor.setText(""),
 			commandContext: () => this.createSharedCommandContext(),
-			handleLoginCommand: (providerRef) => this.handleLoginCommand(providerRef),
-			showLogoutSelector: () => this.showOAuthSelector("logout"),
 			handleReloadCommand: () => this.handleReloadCommand(),
 		};
 	}
@@ -2020,7 +1425,7 @@ export class InteractiveMode {
 				return mode.settingsManager;
 			},
 			hideThinkingBlock: () => mode.hideThinkingBlock,
-			hiddenThinkingLabel: () => mode.hiddenThinkingLabel,
+			hiddenThinkingLabel: () => mode.status.hiddenThinkingLabel,
 			outputPad: () => mode.outputPad,
 			toolsExpanded: () => mode.toolOutputExpanded,
 			markdownTheme: () => mode.getMarkdownThemeWithSettings(),
@@ -2028,16 +1433,16 @@ export class InteractiveMode {
 			mentionLinks: () => mode.getMentionLinks(),
 			clearTranscript: () => mode.chatContainer.clear(),
 			pushEscapeHandler: (handler) => mode.escapeStack.push(handler),
-			showStatusIndicator: (indicator) => mode.showStatusIndicator(indicator),
-			clearStatusIndicator: (kind) => mode.clearStatusIndicator(kind),
-			activeStatusIndicatorKind: () => mode.activeStatusIndicator?.kind,
-			workingVisible: () => mode.workingVisible,
-			showWorkingStatusIndicator: () => mode.showWorkingStatusIndicator(),
+			showStatusIndicator: (indicator) => mode.status.show(indicator),
+			clearStatusIndicator: (kind) => mode.status.clear(kind),
+			activeStatusIndicatorKind: () => mode.status.activeKind,
+			workingVisible: () => mode.status.workingVisible,
+			showWorkingStatusIndicator: () => mode.status.showWorking(),
 			setTerminalProgress: (active) => mode.ui.terminal.setProgress(active),
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
 			updateTerminalTitle: () => mode.updateTerminalTitle(),
 			updateEditorBorderColor: () => mode.updateEditorBorderColor(),
-			checkShutdownRequested: () => mode.checkShutdownRequested(),
+			checkShutdownRequested: () => mode.lifecycle.checkShutdownRequested(),
 			flushCompactionQueue: (options) => mode.flushCompactionQueue(options),
 			showStatus: (message) => mode.showStatus(message),
 			showError: (message) => mode.showError(message),
@@ -2157,7 +1562,7 @@ export class InteractiveMode {
 	private handleCtrlC(): void {
 		const now = Date.now();
 		if (now - this.lastSigintTime < 500) {
-			void this.shutdown();
+			void this.lifecycle.shutdown();
 		} else {
 			this.clearEditor();
 			this.lastSigintTime = now;
@@ -2166,111 +1571,7 @@ export class InteractiveMode {
 
 	private handleCtrlD(): void {
 		// Only called when editor is empty (enforced by CustomEditor)
-		void this.shutdown();
-	}
-
-	/**
-	 * Gracefully shutdown the agent.
-	 * Stops the TUI before emitting shutdown events so extension UI cleanup cannot
-	 * repaint the final frame while the process is exiting.
-	 */
-	private isShuttingDown = false;
-
-	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
-		if (this.isShuttingDown) return;
-		this.isShuttingDown = true;
-		// Keep signal handlers registered until terminal cleanup has completed.
-		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
-		// dispatch and re-sends the signal if only its own listeners remain.
-
-		if (options?.fromSignal) {
-			// Signal-triggered shutdown (SIGTERM/SIGHUP). Emit extension cleanup
-			// (session_shutdown) BEFORE touching the terminal. Extension teardown
-			// such as removing sockets does not write to the tty, so it must not be
-			// skipped if a later terminal-restore write fails on a dead or stalled
-			// terminal. If the terminal is gone, the restore writes below emit EIO,
-			// which the stdout/stderr error handler turns into emergencyTerminalExit;
-			// the render loop is already idle, so this cannot hot-spin (see #4144).
-			await this.runtimeHost.dispose();
-			this.themeController.disableAutoSync();
-			await this.ui.terminal.drainInput(1000);
-			this.stop();
-			process.exit(0);
-		}
-
-		// Interactive quit (Ctrl+D, Ctrl+C, /quit, extension shutdown()). Stop the
-		// TUI before emitting shutdown events so extension UI cleanup cannot repaint
-		// the final frame while the process is exiting.
-		// Drain any in-flight Kitty key release events before stopping.
-		// This prevents escape sequences from leaking to the parent shell over slow SSH.
-		this.themeController.disableAutoSync();
-		await this.ui.terminal.drainInput(1000);
-
-		this.stop();
-		await this.runtimeHost.dispose();
-
-		const resumeCommand = formatResumeCommand(this.sessionManager);
-		if (resumeCommand) {
-			process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
-		}
-
-		process.exit(0);
-	}
-
-	private emergencyTerminalExit(): never {
-		this.isShuttingDown = true;
-		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
-	}
-
-	/**
-	 * Last-resort handler for uncaught exceptions. The TUI puts stdin into raw
-	 * mode and hides the cursor; without this handler, an uncaught throw from
-	 * anywhere (e.g. an extension's async `ChildProcess.on("exit")` callback)
-	 * tears down the process while leaving the terminal in raw mode with no
-	 * cursor, requiring `stty sane && reset` to recover.
-	 *
-	 * Unlike emergencyTerminalExit, the terminal is still alive here, so we
-	 * call ui.stop() to restore cooked mode, the cursor, and disable bracketed
-	 * paste / Kitty / modifyOtherKeys sequences.
-	 */
-	private uncaughtCrash(error: Error): never {
-		if (this.isShuttingDown) {
-			process.exit(1);
-		}
-		this.isShuttingDown = true;
-		return exitForUncaughtException(error, {
-			unregister: () => this.unregisterSignalHandlers(),
-			restoreTerminal: () => this.ui.stop(),
-			extensionHint: (cause) => this.getCrashExtensionHint(cause),
-			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
-			crashReportInstructions: () => this.crashReportInstructions(),
-		});
-	}
-
-	/**
-	 * Check if shutdown was requested and perform shutdown if so.
-	 */
-	private async checkShutdownRequested(): Promise<void> {
-		if (!this.shutdownRequested) return;
-		await this.shutdown();
-	}
-
-	private registerSignalHandlers(): void {
-		this.unregisterSignalHandlers();
-		this.signalCleanupHandlers.push(
-			registerProcessLifecycleHandlers({
-				onSignal: () => void this.shutdown({ fromSignal: true }),
-				onDeadTerminal: () => this.emergencyTerminalExit(),
-				onUncaughtException: (error) => this.uncaughtCrash(error),
-			}),
-		);
-	}
-
-	private unregisterSignalHandlers(): void {
-		for (const cleanup of this.signalCleanupHandlers) {
-			cleanup();
-		}
-		this.signalCleanupHandlers = [];
+		void this.lifecycle.shutdown();
 	}
 
 	private handleCtrlZ(): void {
@@ -2355,7 +1656,7 @@ export class InteractiveMode {
 				: theme.getThinkingBorderColor(this.session.thinkingLevel || "off");
 		this.defaultEditor.borderColor = color;
 		this.editor.borderColor = color;
-		this.activeStatusIndicator?.invalidate();
+		this.status.invalidate();
 		this.ui.requestRender();
 	}
 
@@ -2395,7 +1696,7 @@ export class InteractiveMode {
 		if (expanded === this.toolOutputExpanded) return;
 
 		this.toolOutputExpanded = expanded;
-		const activeHeader = this.customHeader ?? this.builtInHeader;
+		const activeHeader = this.extensionUI.activeHeader();
 		if (isExpandable(activeHeader)) {
 			activeHeader.setExpanded(expanded);
 		}
@@ -2530,7 +1831,7 @@ export class InteractiveMode {
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
 			// Restore whatever owns the editor slot: an open extension dialog, else the editor.
-			this.showTopExtensionDialog();
+			this.extensionUI.showTopDialog();
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -2619,11 +1920,11 @@ export class InteractiveMode {
 			case "clearOnShrink": {
 				const enabled = settings.getClearOnShrink();
 				this.ui.setClearOnShrink(enabled);
-				if (!enabled && !this.activeStatusIndicator) this.statusContainer.clear();
+				if (!enabled) this.status.clearIdle();
 				break;
 			}
 			case "tuiMode":
-				if (!this.activeStatusIndicator) this.statusContainer.clear();
+				this.status.clearIdle();
 				break;
 			case "fullscreenScrollbar":
 				this.applyFullscreenScrollbarSetting();
@@ -2705,629 +2006,56 @@ export class InteractiveMode {
 		showForkSelector(this.createSharedCommandContext());
 	}
 
-	private getLoginProviderOptions(authType?: "oauth" | "api_key"): AuthSelectorProvider[] {
-		const options: AuthSelectorProvider[] = [];
-		for (const provider of this.session.modelRuntime.getProviders()) {
-			const authStatus = this.session.modelRuntime.getProviderAuthStatus(provider.id);
-			const status = authStatus.configured
-				? {
-						type: this.session.modelRuntime.isUsingOAuth(provider.id) ? ("oauth" as const) : ("api_key" as const),
-						source: authStatus.label ?? authStatus.source,
-					}
-				: undefined;
-			if ((!authType || authType === "oauth") && provider.auth.oauth) {
-				options.push({
-					id: provider.id,
-					name: provider.name,
-					authType: "oauth",
-					method: provider.auth.oauth,
-					status,
-				});
-			}
-			if ((!authType || authType === "api_key") && provider.auth.apiKey) {
-				options.push({
-					id: provider.id,
-					name: provider.name,
-					authType: "api_key",
-					method: provider.auth.apiKey,
-					status,
-				});
-			}
-		}
-		return options.sort((a, b) => a.name.localeCompare(b.name));
-	}
-
-	private async getLogoutProviderOptions(): Promise<AuthSelectorProvider[]> {
-		return (await this.session.modelRuntime.listCredentials({ signal: AbortSignal.timeout(15_000) }))
-			.map(({ providerId, type }) => ({
-				id: providerId,
-				name: this.session.modelRuntime.getProvider(providerId)?.name ?? providerId,
-				authType: type,
-				status: { type, source: "stored credential" },
-			}))
-			.sort((a, b) => a.name.localeCompare(b.name));
-	}
-
-	private findLoginProviderOptions(providerRef: string): AuthSelectorProvider[] {
-		const normalizedProviderRef = providerRef.trim().toLowerCase();
-		if (!normalizedProviderRef) {
-			return [];
-		}
-
-		return this.getLoginProviderOptions().filter(
-			(provider) =>
-				provider.id.toLowerCase() === normalizedProviderRef ||
-				provider.name.toLowerCase() === normalizedProviderRef,
-		);
-	}
-
-	private async handleLoginCommand(providerRef?: string): Promise<void> {
-		if (!providerRef) {
-			this.showLoginAuthTypeSelector();
-			return;
-		}
-
-		const providerOptions = this.findLoginProviderOptions(providerRef);
-		if (providerOptions.length === 1) {
-			await this.startProviderLogin(providerOptions[0]!);
-			return;
-		}
-
-		if (providerOptions.length > 1) {
-			const providerIds = new Set(providerOptions.map((provider) => provider.id));
-			if (providerIds.size === 1) {
-				this.showLoginAuthTypeSelector(providerOptions);
-				return;
-			}
-		}
-
-		this.showLoginProviderSelector(undefined, providerRef);
-	}
-
-	private async startProviderLogin(providerOption: AuthSelectorProvider): Promise<void> {
-		if (providerOption.authType === "oauth") {
-			await this.showLoginDialog(providerOption.id, providerOption.name);
-		} else if (providerOption.method?.login) {
-			await this.showApiKeyLoginDialog(providerOption.id, providerOption.name);
-		} else {
-			this.showAmbientAuthDialog(providerOption);
-		}
-	}
-
-	private showLoginAuthTypeSelector(providerOptions?: AuthSelectorProvider[]): void {
-		const oauthProvider = providerOptions?.find((provider) => provider.authType === "oauth");
-		const oauthLoginLabel =
-			oauthProvider?.method && "loginLabel" in oauthProvider.method ? oauthProvider.method.loginLabel : undefined;
-		const subscriptionLabel = oauthLoginLabel ?? "Sign in with an account";
-		const apiKeyLabel = "Sign in with an API key";
-		const availableAuthTypes = providerOptions
-			? new Set(providerOptions.map((provider) => provider.authType))
-			: new Set<AuthSelectorProvider["authType"]>(["oauth", "api_key"]);
-		const options: string[] = [];
-		if (availableAuthTypes.has("oauth")) {
-			options.push(subscriptionLabel);
-		}
-		if (availableAuthTypes.has("api_key")) {
-			options.push(apiKeyLabel);
-		}
-
-		if (options.length === 0) {
-			this.showStatus("No login methods available.");
-			return;
-		}
-
-		if (providerOptions && options.length === 1) {
-			const providerOption = providerOptions[0];
-			if (providerOption) {
-				void this.startProviderLogin(providerOption);
-			}
-			return;
-		}
-
-		const title = providerOptions?.[0]
-			? `Select authentication method for ${providerOptions[0].name}:`
-			: "Select authentication method:";
-		this.showSelector((done) => {
-			const selector = new ExtensionSelectorComponent(
-				title,
-				options,
-				(option) => {
-					done();
-					const authType = option === subscriptionLabel ? "oauth" : "api_key";
-					if (providerOptions) {
-						const providerOption = providerOptions.find((provider) => provider.authType === authType);
-						if (providerOption) {
-							void this.startProviderLogin(providerOption);
-						}
-						return;
-					}
-					this.showLoginProviderSelector(authType);
-				},
-				() => {
-					done();
-					this.ui.requestRender();
-				},
-			);
-			return { component: selector, focus: selector };
-		});
-	}
-
-	private showLoginProviderSelector(authType?: AuthSelectorProvider["authType"], initialSearchInput?: string): void {
-		const providerOptions = this.getLoginProviderOptions(authType);
-		if (providerOptions.length === 0) {
-			const message =
-				authType === "oauth"
-					? "No subscription providers available."
-					: authType === "api_key"
-						? "No API key providers available."
-						: "No login providers available.";
-			this.showStatus(message);
-			return;
-		}
-
-		this.showSelector((done) => {
-			const selector = new OAuthSelectorComponent(
-				"login",
-				providerOptions,
-				async (providerId, selectedAuthType) => {
-					done();
-
-					const providerOption = providerOptions.find(
-						(provider) => provider.id === providerId && provider.authType === selectedAuthType,
-					);
-					if (!providerOption) {
-						return;
-					}
-
-					await this.startProviderLogin(providerOption);
-				},
-				() => {
-					done();
-					if (authType) {
-						this.showLoginAuthTypeSelector();
-					} else {
-						this.ui.requestRender();
-					}
-				},
-				initialSearchInput,
-			);
-			return { component: selector, focus: selector };
-		});
-	}
-
-	private async showOAuthSelector(mode: "login" | "logout"): Promise<void> {
-		if (mode === "login") {
-			this.showLoginAuthTypeSelector();
-			return;
-		}
-
-		let providerOptions: AuthSelectorProvider[];
-		try {
-			providerOptions = await this.getLogoutProviderOptions();
-		} catch (error) {
-			this.showError(`Could not read stored credentials: ${error instanceof Error ? error.message : String(error)}`);
-			return;
-		}
-		if (providerOptions.length === 0) {
-			this.showStatus(
-				"No stored credentials to remove. /logout only removes credentials saved by /login; environment variables and models.json config are unchanged.",
-			);
-			return;
-		}
-
-		this.showSelector((done) => {
-			const selector = new OAuthSelectorComponent(
-				mode,
-				providerOptions,
-				async (providerId: string) => {
-					done();
-
-					const providerOption = providerOptions.find((provider) => provider.id === providerId);
-					if (!providerOption) {
-						return;
-					}
-
-					try {
-						await this.session.modelRuntime.logout(providerOption.id, {
-							signal: AbortSignal.timeout(15_000),
-						});
-						await this.updateAvailableProviderCount();
-						const message =
-							providerOption.authType === "oauth"
-								? `Logged out of ${providerOption.name}`
-								: `Removed stored API key for ${providerOption.name}. Environment variables and models.json config are unchanged.`;
-						this.showStatus(message);
-					} catch (error: unknown) {
-						const message = error instanceof Error ? error.message : String(error);
-						this.showError(
-							error instanceof CredentialSynchronizationError
-								? `Credentials removed for ${providerOption.name}, but local model state could not be synchronized: ${message}`
-								: `Logout failed: ${message}`,
-						);
-					}
-				},
-				() => {
-					done();
-					this.ui.requestRender();
-				},
-			);
-			return { component: selector, focus: selector };
-		});
-	}
-
-	private async completeProviderAuthentication(
-		providerId: string,
-		providerName: string,
-		authType: "oauth" | "api_key",
-		previousModel: Model<any> | undefined,
-	): Promise<void> {
-		const actionLabel = authType === "oauth" ? `Logged in to ${providerName}` : `Saved API key for ${providerName}`;
-
-		const session = this.session;
-		// Dynamic catalogs may be empty until the first authenticated network refresh.
-		const deferSelection =
-			isUnknownModel(previousModel) &&
-			hasDefaultModelProvider(providerId) &&
-			!session.modelRuntime
-				.getAvailableSnapshot()
-				.some((model) => model.provider === providerId && model.id === defaultModelPerProvider[providerId]);
-		const finishAuthentication = async () => {
-			let selectedModel: Model<any> | undefined;
-			let selectionError: string | undefined;
-			if (isUnknownModel(previousModel)) {
-				const availableModels = this.session.modelRuntime.getAvailableSnapshot();
-				const providerModels = availableModels.filter((model) => model.provider === providerId);
-				// Matches LLAMA_PROVIDER_ID from extensions/llama/provider.ts; kept inline to avoid coupling interactive mode to the built-in extension.
-				if (providerId === "llama.cpp") {
-					selectionError = llamaCppPostLoginGuidance(actionLabel, providerModels.length);
-				} else if (!hasDefaultModelProvider(providerId)) {
-					selectionError = `${actionLabel}, but no default model is configured for provider "${providerId}". Use /model to select a model.`;
-				} else if (providerModels.length === 0) {
-					selectionError = `${actionLabel}, but no models are available for that provider. Use /model to select a model.`;
-				} else {
-					const defaultModelId = defaultModelPerProvider[providerId];
-					// Radius catalogs vary by account; prefer balanced, then use catalog order.
-					selectedModel =
-						providerModels.find((model) => model.id === defaultModelId) ??
-						(providerId === "radius" ? providerModels[0] : undefined);
-					if (!selectedModel) {
-						selectionError = `${actionLabel}, but its default model "${defaultModelId}" is not available. Use /model to select a model.`;
-					} else {
-						try {
-							await this.session.setModel(selectedModel, { persist: true });
-						} catch (error: unknown) {
-							selectedModel = undefined;
-							const errorMessage = error instanceof Error ? error.message : String(error);
-							selectionError = `${actionLabel}, but selecting its default model failed: ${errorMessage}. Use /model to select a model.`;
-						}
-					}
-				}
-			}
-
-			await this.updateAvailableProviderCount();
-			this.updateEditorBorderColor();
-			if (selectedModel) {
-				this.showStatus(`${actionLabel}. Selected ${selectedModel.id}. Credentials saved to ${getAuthPath()}`);
-				void this.maybeWarnAboutAnthropicSubscriptionAuth(selectedModel);
-			} else {
-				this.showStatus(`${actionLabel}. Credentials saved to ${getAuthPath()}`);
-				if (selectionError) {
-					this.showError(selectionError);
-				} else {
-					void this.maybeWarnAboutAnthropicSubscriptionAuth();
-				}
-			}
-		};
-		if (deferSelection) {
-			this.showStatus(`${actionLabel}. Credentials saved to ${getAuthPath()}. Refreshing model catalog…`);
-		} else {
-			await finishAuthentication();
-		}
-
-		const controller = new AbortController();
-		const timeout = setTimeout(() => controller.abort(), 15_000);
-		void session.modelRuntime
-			.refresh({ providers: [providerId], signal: controller.signal })
-			.then(async (result) => {
-				if (result.aborted) {
-					this.showWarning(`${actionLabel}, but its model catalog refresh timed out; using cached models.`);
-				} else if (result.errors.size > 0) {
-					this.showWarning(`${actionLabel}, but its model catalog could not be refreshed; using cached models.`);
-				}
-				// Do not replace a model or session selected while the refresh was running.
-				if (deferSelection && this.session === session && session.model === previousModel) {
-					await finishAuthentication();
-				}
-				this.updateAvailableProviderCount();
-				this.ui.requestRender();
-			})
-			.catch((error: unknown) => {
-				this.showWarning(
-					`${actionLabel}, but its model catalog could not be refreshed: ${error instanceof Error ? error.message : String(error)}`,
-				);
-			})
-			.finally(() => clearTimeout(timeout));
-	}
-
-	private showAmbientAuthDialog(providerOption: AuthSelectorProvider): void {
-		const restoreEditor = () => {
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
-			this.ui.requestRender();
-		};
-
-		const dialog = new LoginDialogComponent(
-			this.ui,
-			providerOption.id,
-			() => restoreEditor(),
-			providerOption.name,
-			`${providerOption.name} setup`,
-		);
-		dialog.showInfo(
-			`${providerOption.method?.name ?? "Authentication"} is configured outside ${APP_NAME}.`,
-			[],
-			true,
-		);
-
-		this.editorContainer.clear();
-		this.editorContainer.addChild(dialog);
-		this.ui.setFocus(dialog);
-		this.ui.requestRender();
-	}
-
-	private async showApiKeyLoginDialog(providerId: string, providerName: string): Promise<void> {
-		const previousModel = this.session.model;
-
-		const dialog = new LoginDialogComponent(
-			this.ui,
-			providerId,
-			(_success, _message) => {
-				// Completion handled below
-			},
-			providerName,
-		);
-
-		if (providerId === "amazon-bedrock") {
-			dialog.showDetails([
-				theme.fg("text", "You can also use an AWS profile, IAM keys, or role-based credentials."),
-				theme.fg("muted", "See:"),
-				theme.fg("accent", `  ${path.join(getDocsPath(), "providers.md")}`),
-			]);
-		}
-
-		this.editorContainer.clear();
-		this.editorContainer.addChild(dialog);
-		this.ui.setFocus(dialog);
-		this.ui.requestRender();
-
-		const restoreEditor = () => {
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
-			this.ui.requestRender();
-		};
-
-		try {
-			await this.loginProvider(dialog, providerId, "api_key");
-			restoreEditor();
-			await this.completeProviderAuthentication(providerId, providerName, "api_key", previousModel);
-		} catch (error: unknown) {
-			restoreEditor();
-			const errorMsg = error instanceof Error ? error.message : String(error);
-			if (error instanceof CredentialSynchronizationError) {
-				this.showError(
-					`Saved API key for ${providerName}, but local model state could not be synchronized: ${errorMsg}`,
-				);
-			} else if (errorMsg !== "Login cancelled") {
-				this.showError(`Failed to save API key for ${providerName}: ${errorMsg}`);
-			}
-		}
-	}
-
-	private showAuthSelect(
-		dialog: LoginDialogComponent,
-		prompt: Extract<AuthPrompt, { type: "select" }>,
-	): Promise<string> {
-		return new Promise((resolve, reject) => {
-			const restoreDialog = () => {
-				this.editorContainer.clear();
-				this.editorContainer.addChild(dialog);
-				this.ui.setFocus(dialog);
-				this.ui.requestRender();
-			};
-			const labels = prompt.options.map((option) => option.label);
-			const selector = new ExtensionSelectorComponent(
-				prompt.message,
-				labels,
-				(optionLabel) => {
-					restoreDialog();
-					const id = prompt.options.find((option) => option.label === optionLabel)?.id;
-					if (id) resolve(id);
-					else reject(new Error("Login cancelled"));
-				},
-				() => {
-					restoreDialog();
-					reject(new Error("Login cancelled"));
-				},
-			);
-			this.editorContainer.clear();
-			this.editorContainer.addChild(selector);
-			this.ui.setFocus(selector);
-			this.ui.requestRender();
-		});
-	}
-
-	private async showAuthPrompt(dialog: LoginDialogComponent, prompt: AuthPrompt): Promise<string> {
-		let response: Promise<string>;
-		if (prompt.type === "select") {
-			response = this.showAuthSelect(dialog, prompt);
-		} else if (prompt.type === "manual_code") {
-			response = dialog.showManualInput(prompt.message);
-		} else {
-			response = dialog.showPrompt(prompt.message, prompt.placeholder);
-		}
-		if (!prompt.signal) return response;
-		if (prompt.signal.aborted) throw new Error("Login cancelled");
-		const signal = prompt.signal;
-		let onAbort: (() => void) | undefined;
-		const aborted = new Promise<string>((_resolve, reject) => {
-			onAbort = () => reject(new Error("Login cancelled"));
-			signal.addEventListener("abort", onAbort, { once: true });
-		});
-		try {
-			return await Promise.race([response, aborted]);
-		} finally {
-			if (onAbort) signal.removeEventListener("abort", onAbort);
-		}
-	}
-
-	private notifyAuthDialog(dialog: LoginDialogComponent, event: AuthEvent): void {
-		if (event.type === "auth_url") {
-			dialog.showAuth(event.url, event.instructions);
-		} else if (event.type === "device_code") {
-			dialog.showDeviceCode(event);
-			dialog.showWaiting("Waiting for authentication...");
-		} else if (event.type === "info") {
-			dialog.showInfo(event.message, event.links);
-		} else {
-			dialog.showProgress(event.message);
-		}
-	}
-
-	private async loginProvider(
-		dialog: LoginDialogComponent,
-		providerId: string,
-		method: "api_key" | "oauth",
-	): Promise<void> {
-		await this.session.modelRuntime.login(providerId, method, {
-			signal: dialog.signal,
-			prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
-			notify: (event) => this.notifyAuthDialog(dialog, event),
-		});
-	}
-
-	private async showLoginDialog(providerId: string, providerName: string): Promise<void> {
-		const previousModel = this.session.model;
-		const dialog = new LoginDialogComponent(this.ui, providerId, (_success, _message) => {}, providerName);
-		this.editorContainer.clear();
-		this.editorContainer.addChild(dialog);
-		this.ui.setFocus(dialog);
-		this.ui.requestRender();
-
-		const restoreEditor = () => {
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
-			this.ui.requestRender();
-		};
-
-		try {
-			await this.loginProvider(dialog, providerId, "oauth");
-			restoreEditor();
-			await this.completeProviderAuthentication(providerId, providerName, "oauth", previousModel);
-		} catch (error: unknown) {
-			restoreEditor();
-			const errorMsg = error instanceof Error ? error.message : String(error);
-			if (error instanceof CredentialSynchronizationError) {
-				this.showError(
-					`Logged in to ${providerName}, but local model state could not be synchronized: ${errorMsg}`,
-				);
-			} else if (errorMsg !== "Login cancelled") {
-				this.showError(`Failed to login to ${providerName}: ${errorMsg}`);
-			}
-		}
-	}
-
 	// =========================================================================
 	// Command handlers
 	// =========================================================================
 
+	/** `/reload` (shared orchestration; the steps below are this frontend's). */
 	private async handleReloadCommand(): Promise<void> {
-		if (this.session.isStreaming) {
-			this.showWarning("Wait for the current response to finish before reloading.");
-			return;
-		}
-		if (this.session.isCompacting) {
-			this.showWarning("Wait for compaction to finish before reloading.");
-			return;
-		}
-
-		this.resetExtensionUI();
-
-		const reloadBox = new Container();
-		const borderColor = (s: string) => theme.fg("border", s);
-		reloadBox.addChild(new DynamicBorder(borderColor));
-		reloadBox.addChild(new Spacer(1));
-		reloadBox.addChild(
-			new Text(
-				theme.fg("muted", "Reloading keybindings, extensions, skills, prompts, themes, and context files..."),
-				1,
-				0,
-			),
-		);
-		reloadBox.addChild(new Spacer(1));
-		reloadBox.addChild(new DynamicBorder(borderColor));
-
-		const previousEditor = this.editor;
-		this.editorContainer.clear();
-		this.editorContainer.addChild(reloadBox);
-		this.ui.setFocus(reloadBox);
-		this.ui.requestRender(true);
-		await new Promise((resolve) => process.nextTick(resolve));
-
-		const dismissReloadBox = (editor: Component) => {
-			this.editorContainer.clear();
-			this.editorContainer.addChild(editor);
-			this.ui.setFocus(editor);
-			this.ui.requestRender();
-		};
-
-		let chatRestoredBeforeSessionStart = false;
-		let reloadBoxDismissed = false;
-		const restoreChatBeforeSessionStart = () => {
-			if (chatRestoredBeforeSessionStart) {
-				return;
-			}
-			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
-			this.outputPad = this.settingsManager.getOutputPad();
-			this.rebuildChatFromMessages();
-			chatRestoredBeforeSessionStart = true;
-		};
-
-		try {
-			await this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
-			restoreChatBeforeSessionStart();
-			this.keybindings.reload();
-			const activeHeader = this.customHeader ?? this.builtInHeader;
-			if (isExpandable(activeHeader)) {
-				activeHeader.setExpanded(this.toolOutputExpanded);
-			}
-			setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
-			this.applyRuntimeSettings();
-			await this.themeController.applyFromSettings();
-			this.setupAutocompleteProvider();
-			const runner = this.session.extensionRunner;
-			this.setupExtensionShortcuts(runner);
-			this.showLoadedResources();
-			const savedImplicitProjectTrust = this.maybeSaveImplicitProjectTrustAfterReload();
-			const modelsJsonError = this.session.modelRuntime.getError();
-			if (modelsJsonError) {
-				this.showError(`models.json error: ${modelsJsonError}`);
-			}
-			this.showStatus(
-				savedImplicitProjectTrust
-					? "Reloaded keybindings, extensions, skills, prompts, themes, and context files; saved project trust"
-					: "Reloaded keybindings, extensions, skills, prompts, themes, and context files",
-			);
-			dismissReloadBox(this.editor as Component);
-			reloadBoxDismissed = true;
-		} catch (error) {
-			if (!reloadBoxDismissed) {
-				dismissReloadBox(previousEditor as Component);
-			}
-			this.showError(`Reload failed: ${error instanceof Error ? error.message : String(error)}`);
-		}
+		await reloadSession({
+			session: this.session,
+			keybindings: this.keybindings,
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			resetExtensionUI: () => this.resetExtensionUI(),
+			showReloadBox: async (box) => {
+				const previousEditor = this.editor;
+				const show = (component: Component) => {
+					this.editorContainer.clear();
+					this.editorContainer.addChild(component);
+					this.ui.setFocus(component);
+				};
+				show(box);
+				this.ui.requestRender(true);
+				await new Promise((resolve) => process.nextTick(resolve));
+				return {
+					restoreCurrentEditor: () => {
+						show(this.editor as Component);
+						this.ui.requestRender();
+					},
+					restorePreviousEditor: () => {
+						show(previousEditor as Component);
+						this.ui.requestRender();
+					},
+				};
+			},
+			rebuildTranscript: () => {
+				this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+				this.outputPad = this.settingsManager.getOutputPad();
+				this.rebuildChatFromMessages();
+			},
+			syncHeaderExpansion: () => {
+				const activeHeader = this.extensionUI.activeHeader();
+				if (isExpandable(activeHeader)) activeHeader.setExpanded(this.toolOutputExpanded);
+			},
+			applySettings: () => this.applyRuntimeSettings(),
+			applyThemeFromSettings: () => this.themeController.applyFromSettings(),
+			setupAutocomplete: () => this.setupAutocompleteProvider(),
+			setupExtensionShortcuts: () => this.setupExtensionShortcuts(this.session.extensionRunner),
+			showLoadedResources: () => this.showLoadedResources(),
+			saveImplicitProjectTrust: () => this.maybeSaveImplicitProjectTrustAfterReload(),
+		});
 	}
 
 	private async handleCopyCommand(
@@ -3386,9 +2114,9 @@ export class InteractiveMode {
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}
-		this.clearStatusIndicator();
+		this.status.clear();
 		this.themeController.disableAutoSync();
-		this.clearExtensionTerminalInputListeners();
+		this.extensionUI.clearTerminalInputListeners();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
 		if (this.unsubscribe) {
@@ -3398,6 +2126,6 @@ export class InteractiveMode {
 			this.stopInteractiveTui(fullscreenExitOutput);
 			this.isInitialized = false;
 		}
-		this.unregisterSignalHandlers();
+		this.lifecycle.unregister();
 	}
 }

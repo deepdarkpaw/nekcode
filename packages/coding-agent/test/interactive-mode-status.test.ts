@@ -7,7 +7,7 @@ import { TuiMainScreen } from "../../tui/src/tui-main-screen.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AutocompleteProviderFactory } from "../src/core/extensions/types.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
-import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
+import { type ExtensionUIHost, InteractiveExtensionUI } from "../src/modes/interactive/extension-ui-host.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -149,8 +149,7 @@ describe("InteractiveMode.setToolsExpanded", () => {
 		const chatChild = { setExpanded: vi.fn() };
 		const fakeThis: any = {
 			toolOutputExpanded: false,
-			customHeader: undefined,
-			builtInHeader: header,
+			extensionUI: { activeHeader: () => header },
 			loadedResourcesContainer: { children: [loadedResourcesChild] },
 			chatContainer: { children: [chatChild] },
 			ui: { requestRender: vi.fn() },
@@ -167,7 +166,7 @@ describe("InteractiveMode.setToolsExpanded", () => {
 	});
 });
 
-describe("InteractiveMode.createExtensionUIContext setTheme", () => {
+describe("InteractiveExtensionUI.createContext setTheme", () => {
 	test("persists theme changes to settings manager", () => {
 		initTheme("dark");
 
@@ -179,8 +178,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			}),
 		};
 		const fakeThis: any = {
-			session: { settingsManager },
-			settingsManager,
+			settingsManager: () => settingsManager,
 			themeController: {
 				setThemeInstance: vi.fn(() => ({ success: true })),
 				setThemeName: vi.fn(() => {
@@ -191,7 +189,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			ui: { requestRender: vi.fn() },
 		};
 
-		const uiContext = (InteractiveMode as any).prototype.createExtensionUIContext.call(fakeThis);
+		const uiContext = new InteractiveExtensionUI(fakeThis as ExtensionUIHost).createContext();
 		const result = uiContext.setTheme("light");
 
 		expect(result.success).toBe(true);
@@ -209,8 +207,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			setTheme: vi.fn(),
 		};
 		const fakeThis: any = {
-			session: { settingsManager },
-			settingsManager,
+			settingsManager: () => settingsManager,
 			themeController: {
 				setThemeInstance: vi.fn(() => ({ success: true })),
 				setThemeName: vi.fn(() => ({ success: false, error: "Theme not found" })),
@@ -218,7 +215,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			ui: { requestRender: vi.fn() },
 		};
 
-		const uiContext = (InteractiveMode as any).prototype.createExtensionUIContext.call(fakeThis);
+		const uiContext = new InteractiveExtensionUI(fakeThis as ExtensionUIHost).createContext();
 		const result = uiContext.setTheme("__missing_theme__");
 
 		expect(result.success).toBe(false);
@@ -228,7 +225,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 	});
 });
 
-describe("InteractiveMode.showExtensionCustom", () => {
+describe("InteractiveExtensionUI.custom", () => {
 	beforeAll(() => {
 		initTheme("dark");
 	});
@@ -247,19 +244,17 @@ describe("InteractiveMode.showExtensionCustom", () => {
 		let closeReplacement: (value: string) => void = () => {
 			throw new Error("closeReplacement was not initialized");
 		};
-		const fakeThis = Object.assign(Object.create(InteractiveMode.prototype), {
-			editor,
+		const extensionUI = new InteractiveExtensionUI({
+			editor: () => editor,
 			editorContainer,
 			keybindings: {},
 			ui,
-			extensionDialogs: [],
 			disposeActiveSelector: vi.fn(),
-		});
+		} as unknown as ExtensionUIHost);
 		const showExtensionCustom = <T>(
 			factory: (tui: TUI, theme: unknown, keybindings: unknown, done: (result: T) => void) => Component,
 			options?: { overlay?: boolean },
-		): Promise<T> =>
-			(InteractiveMode as any).prototype.showExtensionCustom.call(fakeThis, factory, options) as Promise<T>;
+		): Promise<T> => extensionUI.custom(factory, options);
 
 		editorContainer.addChild(editor);
 		ui.addChild(editorContainer);
@@ -302,19 +297,15 @@ describe("InteractiveMode.showExtensionCustom", () => {
 	});
 });
 
-describe("InteractiveMode.createExtensionUIContext addAutocompleteProvider", () => {
-	test("stores wrapper factories and rebuilds autocomplete immediately", () => {
+describe("InteractiveExtensionUI.createContext addAutocompleteProvider", () => {
+	test("hands wrapper factories to the mode, which stacks them and rebuilds autocomplete", () => {
 		const wrapper: AutocompleteProviderFactory = (current) => current;
-		const fakeThis = {
-			autocompleteProviderWrappers: [] as AutocompleteProviderFactory[],
-			setupAutocompleteProvider: vi.fn(),
-		};
+		const addAutocompleteProvider = vi.fn();
+		const host = { settingsManager: () => ({}), addAutocompleteProvider } as unknown as ExtensionUIHost;
 
-		const uiContext = (InteractiveMode as any).prototype.createExtensionUIContext.call(fakeThis);
-		uiContext.addAutocompleteProvider(wrapper);
+		new InteractiveExtensionUI(host).createContext().addAutocompleteProvider(wrapper);
 
-		expect(fakeThis.autocompleteProviderWrappers).toEqual([wrapper]);
-		expect(fakeThis.setupAutocompleteProvider).toHaveBeenCalledTimes(1);
+		expect(addAutocompleteProvider).toHaveBeenCalledWith(wrapper);
 	});
 });
 
@@ -457,7 +448,12 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 		type FakeInteractiveMode = {
 			session: {
 				scopedModels: [];
-				modelRuntime: { getAvailableSnapshot: () => [] };
+				modelRuntime: {
+					getAvailableSnapshot: () => [];
+					getProviders: () => Array<{ id: string; name: string; auth: { oauth?: object; apiKey?: object } }>;
+					getProviderAuthStatus: () => { configured: boolean };
+					isUsingOAuth: () => boolean;
+				};
 				promptTemplates: [];
 				extensionRunner: { getRegisteredCommands: () => [] };
 				resourceLoader: { getSkills: () => { skills: [] } };
@@ -466,7 +462,6 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			skillCommands: Map<string, string>;
 			sessionManager: { getCwd: () => string };
 			fdPath: null;
-			getLoginProviderOptions: () => AuthSelectorProvider[];
 		};
 
 		const createBaseAutocompleteProvider = (
@@ -477,7 +472,15 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 		const fakeThis: FakeInteractiveMode = {
 			session: {
 				scopedModels: [],
-				modelRuntime: { getAvailableSnapshot: () => [] },
+				modelRuntime: {
+					getAvailableSnapshot: () => [],
+					getProviders: () => [
+						{ id: "anthropic", name: "Anthropic", auth: { oauth: {}, apiKey: {} } },
+						{ id: "openai", name: "OpenAI", auth: { apiKey: {} } },
+					],
+					getProviderAuthStatus: () => ({ configured: false }),
+					isUsingOAuth: () => false,
+				},
 				promptTemplates: [],
 				extensionRunner: { getRegisteredCommands: () => [] },
 				resourceLoader: { getSkills: () => ({ skills: [] }) },
@@ -486,11 +489,6 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			skillCommands: new Map(),
 			sessionManager: { getCwd: () => "/tmp" },
 			fdPath: null,
-			getLoginProviderOptions: () => [
-				{ id: "anthropic", name: "Anthropic", authType: "oauth" },
-				{ id: "anthropic", name: "Anthropic", authType: "api_key" },
-				{ id: "openai", name: "OpenAI", authType: "api_key" },
-			],
 		};
 
 		const provider = createBaseAutocompleteProvider.call(fakeThis);

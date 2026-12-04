@@ -1,23 +1,30 @@
 import { type Component, Container } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { type ExtensionUIHost, InteractiveExtensionUI } from "../src/modes/interactive/extension-ui-host.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 function fixture() {
 	const editor = { render: () => [], invalidate() {}, getText: () => "draft", setText: vi.fn() };
 	const mode = Object.assign(Object.create(InteractiveMode.prototype), {
-		extensionDialogs: [],
 		editor,
 		defaultEditor: { ...editor },
 		editorContainer: new Container(),
 		ui: { setFocus: vi.fn(), requestRender: vi.fn() },
 		disposeActiveSelector: vi.fn(),
 		updateEditorBorderColor: vi.fn(),
+		status: { reattach: vi.fn() },
 	});
+	mode.extensionUI = new InteractiveExtensionUI({
+		ui: mode.ui,
+		editorContainer: mode.editorContainer,
+		editor: () => mode.editor,
+		disposeActiveSelector: () => mode.disposeActiveSelector(),
+	} as unknown as ExtensionUIHost);
 	const open = (signal?: AbortSignal) => {
 		let finish!: (value: string | undefined) => void;
 		const component: Component & { dispose(): void } = { render: () => [], invalidate() {}, dispose: vi.fn() };
-		const promise: Promise<string | undefined> = mode.showExtensionDialog((done: typeof finish) => {
+		const promise: Promise<string | undefined> = mode.extensionUI.showDialog((done: typeof finish) => {
 			finish = done;
 			return component;
 		}, signal);
@@ -85,10 +92,10 @@ describe("independent extension dialog lifetimes", () => {
 		const { mode, open } = fixture();
 		const first = open();
 		const second = open();
-		for (const dialog of [...mode.extensionDialogs]) dialog.cancel();
+		for (const dialog of [...mode.extensionUI.dialogs]) dialog.cancel();
 		expect(await Promise.all([first.promise, second.promise])).toEqual([undefined, undefined]);
 		first.finish("late");
 		second.finish("late");
-		expect(mode.extensionDialogs).toEqual([]);
+		expect(mode.extensionUI.dialogs).toEqual([]);
 	});
 });

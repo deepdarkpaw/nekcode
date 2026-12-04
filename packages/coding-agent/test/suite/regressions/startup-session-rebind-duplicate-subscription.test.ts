@@ -8,7 +8,7 @@ type RebindContext = {
 	renderCurrentSessionState: () => void;
 	bindCurrentSessionExtensions: () => Promise<void>;
 	subscribeToAgent: () => void;
-	showResumedRunStatus: () => void;
+	status: { showResumedRun: () => void };
 	updateAvailableProviderCount: () => Promise<void>;
 	updateEditorBorderColor: () => void;
 	updateTerminalTitle: () => void;
@@ -47,7 +47,7 @@ describe("overlapping startup and replacement session rebinds", () => {
 				return bindCount === 1 ? startupBind : replacementBind;
 			},
 			subscribeToAgent,
-			showResumedRunStatus: () => {},
+			status: { showResumedRun: () => {} },
 			updateAvailableProviderCount: async () => {},
 			updateEditorBorderColor: () => {},
 			updateTerminalTitle,
