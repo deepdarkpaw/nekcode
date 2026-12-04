@@ -10,7 +10,7 @@ import {
 function host(calls: string[]): InteractiveCommandHost {
 	return new Proxy({} as InteractiveCommandHost, {
 		get: (_target, key: string) =>
-			key === "handleExportCommand" || key === "handleLoginCommand"
+			key === "handleLoginCommand"
 				? async (arg: unknown) => {
 						calls.push(`${key}:${String(arg)}`);
 					}
@@ -38,13 +38,8 @@ describe("built-in TUI command table", () => {
 	test("clears the editor before or after the handler like the former inline dispatch", async () => {
 		const calls: string[] = [];
 		await runInteractiveCommand(host(calls), matchInteractiveCommand("/login openai")!);
-		await runInteractiveCommand(host(calls), matchInteractiveCommand("/export out.html")!);
-		expect(calls).toEqual([
-			"clearEditor",
-			"handleLoginCommand:openai",
-			"handleExportCommand:/export out.html",
-			"clearEditor",
-		]);
+		await runInteractiveCommand(host(calls), matchInteractiveCommand("/tree")!);
+		expect(calls).toEqual(["clearEditor", "handleLoginCommand:openai", "showTreeSelector", "clearEditor"]);
 	});
 
 	test("synchronous handlers clear the editor synchronously", () => {
@@ -56,12 +51,19 @@ describe("built-in TUI command table", () => {
 	test("a failing asynchronous handler leaves the editor text alone", async () => {
 		const clearEditor = vi.fn();
 		const failing = {
-			clearEditor,
-			handleExportCommand: async () => {
-				throw new Error("disk full");
+			command: {
+				name: "failing",
+				acceptsArgs: false,
+				clearEditor: "after" as const,
+				run: async () => {
+					throw new Error("disk full");
+				},
 			},
-		} as unknown as InteractiveCommandHost;
-		await expect(runInteractiveCommand(failing, matchInteractiveCommand("/export x")!)).rejects.toThrow("disk full");
+			invocation: { args: undefined, text: "/failing" },
+		};
+		await expect(
+			runInteractiveCommand({ clearEditor } as unknown as InteractiveCommandHost, failing),
+		).rejects.toThrow("disk full");
 		expect(clearEditor).not.toHaveBeenCalled();
 	});
 });

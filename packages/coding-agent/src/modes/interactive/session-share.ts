@@ -12,13 +12,50 @@ import { exportSessionToJsonl } from "../../core/session-export.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { theme } from "./theme/theme.ts";
 
+/** A cancellable progress loader shown in place of the editor while sharing. */
+export interface ShareLoader {
+	/** Aborted when the user cancels the loader. */
+	readonly signal: AbortSignal;
+	/** Runs `handler` when the user cancels the loader. */
+	onCancel(handler: () => void): void;
+	/** Removes the loader and gives the editor back. */
+	close(): void;
+}
+
 interface SessionShareContext {
 	session: AgentSession;
-	ui: TUI;
-	editorContainer: Container;
-	editor: EditorComponent;
+	showLoader: (message: string) => ShareLoader;
 	showStatus: (message: string) => void;
 	showError: (message: string) => void;
+}
+
+/** The built-in TUI's loader: a `BorderedLoader` in the editor slot, focused until closed. */
+export function showLoaderInEditorSlot(
+	ui: TUI,
+	editorContainer: Container,
+	editor: () => EditorComponent,
+	message: string,
+): ShareLoader {
+	const loader = new BorderedLoader(ui, theme, message);
+	editorContainer.clear();
+	editorContainer.addChild(loader);
+	ui.setFocus(loader);
+	ui.requestRender();
+	return {
+		get signal() {
+			return loader.signal;
+		},
+		onCancel: (handler) => {
+			loader.onAbort = handler;
+		},
+		close: () => {
+			loader.dispose();
+			editorContainer.clear();
+			const restored = editor();
+			editorContainer.addChild(restored);
+			ui.setFocus(restored);
+		},
+	};
 }
 
 /** Trailing `pi.share` entry carrying the system prompt and tool schemas for the session viewer. */
@@ -104,15 +141,11 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 	);
 	if (!token) return false;
 
-	const loader = new BorderedLoader(context.ui, theme, "Uploading to Radius...");
-	context.editorContainer.clear();
-	context.editorContainer.addChild(loader);
-	context.ui.setFocus(loader);
-	context.ui.requestRender();
-	loader.onAbort = () => {
-		restoreEditor(loader, context);
+	const loader = context.showLoader("Uploading to Radius...");
+	loader.onCancel(() => {
+		loader.close();
 		context.showStatus("Share cancelled");
-	};
+	});
 
 	try {
 		const body = fs.readFileSync(tmpFile);
@@ -135,7 +168,7 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 			error?: string;
 		} | null;
 		if (loader.signal.aborted) return true;
-		restoreEditor(loader, context);
+		loader.close();
 		if (!response.ok || !json?.artifact) {
 			context.showError(
 				`Failed to upload Radius artifact: ${json?.error || response.statusText || response.status}`,
@@ -147,7 +180,7 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 		return true;
 	} catch (error: unknown) {
 		if (!loader.signal.aborted) {
-			restoreEditor(loader, context);
+			loader.close();
 			context.showError(
 				`Failed to upload Radius artifact: ${error instanceof Error ? error.message : "Unknown error"}`,
 			);
@@ -157,18 +190,14 @@ async function tryShareViaRadius(tmpFile: string, context: SessionShareContext):
 }
 
 async function shareViaGist(tmpFile: string, context: SessionShareContext): Promise<void> {
-	const loader = new BorderedLoader(context.ui, theme, "Creating gist...");
-	context.editorContainer.clear();
-	context.editorContainer.addChild(loader);
-	context.ui.setFocus(loader);
-	context.ui.requestRender();
+	const loader = context.showLoader("Creating gist...");
 
 	let proc: ReturnType<typeof spawn> | null = null;
-	loader.onAbort = () => {
+	loader.onCancel(() => {
 		proc?.kill();
-		restoreEditor(loader, context);
+		loader.close();
 		context.showStatus("Share cancelled");
-	};
+	});
 
 	try {
 		const result = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
@@ -185,7 +214,7 @@ async function shareViaGist(tmpFile: string, context: SessionShareContext): Prom
 		});
 
 		if (loader.signal.aborted) return;
-		restoreEditor(loader, context);
+		loader.close();
 
 		if (result.code !== 0) {
 			context.showError(`Failed to create gist: ${result.stderr?.trim() || "Unknown error"}`);
@@ -203,15 +232,8 @@ async function shareViaGist(tmpFile: string, context: SessionShareContext): Prom
 		context.showStatus(`Share URL: ${hyperlink(previewUrl, previewUrl)}\nGist: ${hyperlink(gistUrl, gistUrl)}`);
 	} catch (error: unknown) {
 		if (!loader.signal.aborted) {
-			restoreEditor(loader, context);
+			loader.close();
 			context.showError(`Failed to create gist: ${error instanceof Error ? error.message : "Unknown error"}`);
 		}
 	}
-}
-
-function restoreEditor(loader: BorderedLoader, context: SessionShareContext): void {
-	loader.dispose();
-	context.editorContainer.clear();
-	context.editorContainer.addChild(context.editor);
-	context.ui.setFocus(context.editor);
 }

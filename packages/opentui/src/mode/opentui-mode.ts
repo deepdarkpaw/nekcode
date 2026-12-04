@@ -60,6 +60,7 @@ import {
 } from "@earendil-works/pi-coding-agent/core/trust-manager";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
 import { BashExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/bash-execution";
+import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { BranchSummaryMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/branch-summary-message";
 import { CompactionSummaryMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/compaction-summary-message";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
@@ -122,6 +123,7 @@ import {
 	retryFailureNotice,
 	thinkingDropNotice,
 } from "@earendil-works/pi-coding-agent/modes/interactive/session-notices";
+import type { ShareLoader } from "@earendil-works/pi-coding-agent/modes/interactive/session-share";
 import { countAvailableProviders } from "@earendil-works/pi-coding-agent/modes/interactive/session-statistics";
 import {
 	getAvailableThemes,
@@ -176,6 +178,7 @@ import {
 	setKeybindings,
 	Text,
 	TruncatedText,
+	type TUI,
 	type TuiMode,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -2151,6 +2154,30 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			showError: (message) => this.showError(message),
 			clearStatusIndicator: () => this.clearStatusIndicator(),
 			shutdown: () => this.shutdown(),
+			runtimeHost: this.runtimeHost,
+			confirm: (title, message) => this.dialogs.confirm({ title, message }),
+			showEditorLoader: (message) => this.showLoaderOverlay(message),
+			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+		};
+	}
+
+	/** A cancellable `BorderedLoader` in a modal overlay (the editor slot of the built-in TUI). */
+	private showLoaderOverlay(message: string): ShareLoader {
+		let loader!: BorderedLoader;
+		let close: () => void = () => {};
+		void this.showComponent<void>((done, tui) => {
+			loader = new BorderedLoader(tui as unknown as TUI, theme, message);
+			close = () => done(undefined);
+			return { component: loader, dispose: () => loader.dispose() };
+		});
+		return {
+			get signal() {
+				return loader.signal;
+			},
+			onCancel: (handler) => {
+				loader.onAbort = handler;
+			},
+			close: () => close(),
 		};
 	}
 

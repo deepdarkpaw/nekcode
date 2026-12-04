@@ -6,8 +6,10 @@
 
 import type { Component, MarkdownTheme, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
+import type { AgentSessionRuntime } from "../../../core/agent-session-runtime.ts";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { SettingsManager } from "../../../core/settings-manager.ts";
+import type { ShareLoader } from "../../interactive/session-share.ts";
 import { getMarkdownTheme } from "../../interactive/theme/theme.ts";
 
 /** The chat part of the transcript (`chatContainer` in the built-in TUI, `ChatList` in OpenTUI). */
@@ -30,6 +32,14 @@ export interface CommandContext {
 	showError(message: string): void;
 	clearStatusIndicator(): void;
 	shutdown(): Promise<void>;
+	/** Owns the current session: new, import, fork, switch. */
+	readonly runtimeHost: AgentSessionRuntime;
+	/** Yes/No question; resolves false when dismissed. */
+	confirm(title: string, message: string): Promise<boolean>;
+	/** A cancellable loader in place of the editor until closed. */
+	showEditorLoader(message: string): ShareLoader;
+	/** Report a fatal runtime error, record the crash, restore the terminal and exit. */
+	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
 }
 
 /** A parsed command line. */

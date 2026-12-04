@@ -18,6 +18,7 @@ import {
 	sessionCommand,
 } from "../../shared/commands/info.ts";
 import { compactCommand, copyCommand, quitCommand } from "../../shared/commands/session-commands.ts";
+import { exportCommand, importCommand, shareCommand } from "../../shared/commands/transfer-commands.ts";
 
 /** What the built-in commands call on the interactive mode. */
 export interface InteractiveCommandHost {
@@ -28,9 +29,6 @@ export interface InteractiveCommandHost {
 	showModelsSelector(): void;
 	handleModelCommand(searchTerm: string | undefined): Promise<void>;
 	handleThinkingCommand(searchTerm: string | undefined): void;
-	handleExportCommand(text: string): Promise<void>;
-	handleImportCommand(text: string): Promise<void>;
-	handleShareCommand(): Promise<void>;
 	showUserMessageSelector(): void;
 	handleCloneCommand(): Promise<void>;
 	showTreeSelector(): void;
@@ -82,9 +80,9 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 		clearEditor: "before",
 		run: (host, { args }) => host.handleThinkingCommand(args),
 	},
-	{ name: "export", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleExportCommand(text) },
-	{ name: "import", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleImportCommand(text) },
-	{ name: "share", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleShareCommand() },
+	fromShared(exportCommand),
+	fromShared(importCommand),
+	fromShared(shareCommand),
 	fromShared(copyCommand),
 	fromShared(nameCommand),
 	fromShared(sessionCommand),
