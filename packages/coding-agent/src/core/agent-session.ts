@@ -466,6 +466,8 @@ export class AgentSession {
 	private _knownSessionEntryPosition = 0;
 	private _knownSessionId = "";
 	private _finalizedContextVersion = -1;
+	/** The last rendered project instructions and the files they were rendered from. */
+	private _projectInstructions?: { files: { path: string; content: string }[]; text: string | undefined };
 	/** The one valid context usage: of which manager, at which tree revision, for which context window. */
 	private _contextUsageCache?: {
 		manager: SessionManager;
@@ -2086,7 +2088,7 @@ export class AgentSession {
 	private _withProjectInstructions(messages: AgentMessage[]): AgentMessage[] {
 		const options = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
 		if (options.forceSystemPrompt !== undefined) return messages;
-		const text = renderProjectInstructions(options.contextFiles);
+		const text = this._renderProjectInstructions(options.contextFiles);
 		if (text === undefined) return messages;
 		const index = messages[0]?.role === "system" ? 1 : 0;
 		const instructions: AgentMessage = {
@@ -2095,6 +2097,27 @@ export class AgentSession {
 			timestamp: messages[0]?.timestamp ?? 0,
 		};
 		return [...messages.slice(0, index), instructions, ...messages.slice(index)];
+	}
+
+	/**
+	 * The project instructions message text, rendered again only when the files changed: every request of a run sends
+	 * the same files. Compared by path and content, since prompt options are shared with extensions and mutable.
+	 */
+	private _renderProjectInstructions(
+		contextFiles: ReadonlyArray<{ path: string; content: string }>,
+	): string | undefined {
+		const cached = this._projectInstructions;
+		if (
+			cached !== undefined &&
+			cached.files.length === contextFiles.length &&
+			cached.files.every(
+				(file, index) => file.path === contextFiles[index]!.path && file.content === contextFiles[index]!.content,
+			)
+		)
+			return cached.text;
+		const text = renderProjectInstructions(contextFiles);
+		this._projectInstructions = { files: contextFiles.map(({ path, content }) => ({ path, content })), text };
+		return text;
 	}
 
 	private _projectForcedPrompt(messages: AgentMessage[]): AgentMessage[] {

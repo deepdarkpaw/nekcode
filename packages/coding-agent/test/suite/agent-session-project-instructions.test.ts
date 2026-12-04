@@ -58,6 +58,29 @@ describe("project instructions message", () => {
 		expect(JSON.stringify(harness.sessionManager.getBranch())).not.toContain(PROJECT_FILE.content);
 	});
 
+	it("sends changed context files from the next request on", async () => {
+		const file = { ...PROJECT_FILE };
+		const harness = await createHarness({ resourceLoader: loaderWithAgentsFiles([file]) });
+		harnesses.push(harness);
+		const requests: Context[] = [];
+		const capture = (context: Context) => {
+			requests.push(structuredClone(context));
+			return fauxAssistantMessage("ok");
+		};
+		harness.setResponses([capture, capture]);
+
+		await harness.session.prompt("first");
+		// Prompt options are shared with extensions, which may change a file in place.
+		const options = Reflect.get(harness.session, "_baseSystemPromptOptions") as {
+			contextFiles: Array<{ path: string; content: string }>;
+		};
+		options.contextFiles[0]!.content = "Project rule: changed in place.";
+		await harness.session.prompt("second");
+
+		expect(messageText(requests[0]?.messages[1])).toContain(PROJECT_FILE.content);
+		expect(messageText(requests[1]?.messages[1])).toContain("Project rule: changed in place.");
+	});
+
 	it("adds no message when there are no context files", async () => {
 		const harness = await createHarness({ resourceLoader: loaderWithAgentsFiles([]) });
 		harnesses.push(harness);

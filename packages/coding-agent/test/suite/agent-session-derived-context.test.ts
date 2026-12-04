@@ -91,6 +91,17 @@ describe("derived session context", () => {
 		expect(preview).toHaveBeenCalled();
 	});
 
+	it("installs an unchanged tool loadout only once across prompts", async () => {
+		const harness = await harnessWith();
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		await harness.session.prompt("first");
+		let installs = 0;
+		const off = harness.sessionManager.durableStore().host.registry.subscribe(() => installs++);
+		await harness.session.prompt("second");
+		off();
+		expect(installs).toBe(0);
+	});
+
 	it("dispatches no context and copies no messages without listeners", async () => {
 		const harness = await harnessWith();
 		const runner = harness.session.extensionRunner;
