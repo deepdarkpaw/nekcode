@@ -2434,6 +2434,9 @@ export class InteractiveMode {
 			get tui() {
 				return mode.ui;
 			},
+			get indicatorTui() {
+				return mode.ui;
+			},
 			get session() {
 				return mode.session;
 			},

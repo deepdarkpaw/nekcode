@@ -110,6 +110,8 @@ export class ComponentHostRenderable extends Renderable {
 	private stale = false;
 	/** `tui.catchUpGeneration` when the host became stale: a later catch-up renders it even off screen. */
 	private staleAt = 0;
+	/** This host alone asked to re-render (see `requestOwnRender`). */
+	private ownRequest = false;
 	private highlights: LineHighlights | undefined;
 	private contentVersion = 0;
 	private cursorPosition: { row: number; col: number } | undefined;
@@ -203,7 +205,7 @@ export class ComponentHostRenderable extends Renderable {
 		}
 		const generation = this.tui.renderGeneration;
 		if (!this.forceRender && width === this.renderedWidth) {
-			if (generation === this.renderedGeneration) return;
+			if (generation === this.renderedGeneration && !this.ownRequest) return;
 			if (this.isOffScreen()) {
 				if (!this.stale) {
 					this.stale = true;
@@ -236,6 +238,7 @@ export class ComponentHostRenderable extends Renderable {
 	private renderComponent(width: number, generation: number): void {
 		const force = this.forceRender;
 		this.forceRender = false;
+		this.ownRequest = false;
 		this.stale = false;
 		this.renderedWidth = width;
 		this.renderedGeneration = generation;
@@ -257,6 +260,15 @@ export class ComponentHostRenderable extends Renderable {
 		super.renderSelf(buffer, deltaTime);
 		// Requests made during the render pass are dropped.
 		if (this.stale && !this.isOffScreen()) process.nextTick(() => this.requestRender());
+	}
+
+	/**
+	 * Re-render only this host on the next frame, without a facade-wide render request: a spinner tick in the
+	 * status line must not make every transcript block re-render.
+	 */
+	requestOwnRender(): void {
+		this.ownRequest = true;
+		this.requestRender();
 	}
 
 	/** Drop cached output: the component re-renders on the next frame. */

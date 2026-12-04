@@ -248,6 +248,8 @@ interface ModeUi {
 	readonly piOverlays: PiOverlayRegistry;
 	/** Hosts the editor slot (`editorContainer`); pi-tui keys go through it. */
 	readonly editorHost: ComponentHostRenderable;
+	/** Hosts the status line (status indicators that are not embedded in the editor). */
+	readonly statusHost: ComponentHostRenderable;
 	/** Pending, status, widget, editor, and footer region hosts (debug output). */
 	readonly regionHosts: readonly ComponentHostRenderable[];
 	readonly inputRouter: RawInputRouter;
@@ -564,6 +566,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			piOverlays,
 			editorHost,
 			regionHosts,
+			statusHost: regionHosts[1] as ComponentHostRenderable,
 			inputRouter,
 			regular,
 		};
@@ -1539,6 +1542,9 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			get tui() {
 				return mode.tui as unknown as TUI;
 			},
+			get indicatorTui() {
+				return mode.statusTui;
+			},
 			get session() {
 				return mode.session;
 			},
@@ -1777,9 +1783,10 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	// --- ModeContext: working state --------------------------------------------------------------
 
 	showStatusIndicator(spec: StatusIndicatorSpec): void {
-		if (spec.kind === "compaction") this.setStatusIndicator(new CompactionStatusIndicator(this.tui, spec.reason));
-		else if (spec.kind === "branchSummary") this.setStatusIndicator(new BranchSummaryStatusIndicator(this.tui));
-		else this.setStatusIndicator(new RetryStatusIndicator(this.tui, spec.attempt, spec.maxAttempts, spec.delayMs));
+		const tui = this.statusTui;
+		if (spec.kind === "compaction") this.setStatusIndicator(new CompactionStatusIndicator(tui, spec.reason));
+		else if (spec.kind === "branchSummary") this.setStatusIndicator(new BranchSummaryStatusIndicator(tui));
+		else this.setStatusIndicator(new RetryStatusIndicator(tui, spec.attempt, spec.maxAttempts, spec.delayMs));
 	}
 
 	clearStatusIndicator(kind?: StatusIndicatorKind): void {
@@ -1790,6 +1797,18 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.statusContainer.clear();
 		this.setEditorWorkingStatusIndicator(undefined);
 		this.requestRender();
+	}
+
+	/**
+	 * The TUI handed to status indicators: their spinner ticks and countdowns re-render only the host that shows
+	 * them (the status line, or the editor when the indicator is embedded in its border), not every block.
+	 */
+	private readonly statusTui = { requestRender: () => this.requestStatusRender() } as unknown as TUI;
+
+	private requestStatusRender(): void {
+		const ui = this.ui;
+		if (!ui || this.stopped) return;
+		(this.activeWorkingIndicatorEmbedded ? ui.editorHost : ui.statusHost).requestOwnRender();
 	}
 
 	pushEscapeHandler(handler: () => void): ReleaseEscapeHandler {
@@ -1826,7 +1845,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			: undefined;
 		this.setStatusIndicator(
 			new WorkingStatusIndicator(
-				this.tui,
+				this.statusTui,
 				this.workingMessage ?? DEFAULT_WORKING_MESSAGE,
 				this.workingIndicatorOptions,
 				colorFn,

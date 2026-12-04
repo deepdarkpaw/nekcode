@@ -22,6 +22,23 @@ describe("OpenTuiMode", () => {
 		expect(isFocused(fixture.mode.editorComponent)).toBe(true);
 	});
 
+	test("status indicator spinner ticks re-render the status line without a facade render request", async () => {
+		fixture = await createFixture();
+		const f = fixture;
+		await frame(f);
+		f.mode.showStatusIndicator({ kind: "compaction", reason: "manual" });
+		const statusLine = (text: string) =>
+			text.split(/\r?\n/).find((line) => line.includes("Compacting context...")) ?? "";
+		const before = statusLine(await frame(f));
+		expect(before).toContain("Compacting context...");
+		const generation = f.mode.tui.renderGeneration;
+		// The spinner advances every 80 ms.
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(statusLine(await frame(f))).not.toBe(before);
+		expect(f.mode.tui.renderGeneration).toBe(generation);
+		f.mode.clearStatusIndicator();
+	});
+
 	test("a typed prompt streams the assistant reply and tool rows into the transcript", async () => {
 		fixture = await createFixture();
 		const f = fixture;
