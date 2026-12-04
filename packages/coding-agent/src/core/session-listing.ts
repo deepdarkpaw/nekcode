@@ -31,6 +31,15 @@ import {
 const DATABASE_SUFFIX = ".sqlite";
 const JSONL_SUFFIX = ".jsonl";
 
+/** How sessions are listed. */
+export interface SessionListOptions {
+	/**
+	 * Leave `allMessagesText` empty, for consumers that show sessions but do not search their text: a listing of many
+	 * long sessions then does not hold all of their text at once.
+	 */
+	metadataOnly?: boolean;
+}
+
 /** The database a JSONL session is imported into. */
 export function importedDatabasePath(jsonlPath: string): string {
 	return jsonlPath.endsWith(JSONL_SUFFIX)
@@ -126,13 +135,15 @@ export function readAnySessionHeader(path: string): SessionHeader | null {
 function infosWithConcurrency(
 	files: SessionFileCandidate[],
 	onLoaded: (info: SessionInfo | null, index: number) => void,
-	signal?: AbortSignal,
+	signal: AbortSignal | undefined,
+	options: SessionListOptions,
 ): Promise<(SessionInfo | null)[]> {
 	return mapWithConcurrency(
 		files,
 		MAX_CONCURRENT_SESSION_INFO_LOADS,
 		async (file, index) => {
-			const info = await anySessionInfo(file.path, signal);
+			const loaded = await anySessionInfo(file.path, signal);
+			const info = loaded !== null && options.metadataOnly ? { ...loaded, allMessagesText: "" } : loaded;
 			onLoaded(info, index);
 			return info;
 		},
@@ -145,6 +156,7 @@ export async function listSessionFilesFromDir(
 	dir: string,
 	onProgress?: SessionListProgress,
 	signal?: AbortSignal,
+	options: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
 	signal?.throwIfAborted();
 	if (!existsSync(dir)) return [];
@@ -165,6 +177,7 @@ export async function listSessionFilesFromDir(
 				onProgress?.(loaded, total, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 			},
 			signal,
+			options,
 		);
 		// Database sessions load synchronously, so an abort from a progress callback is seen only here.
 		signal?.throwIfAborted();
@@ -180,6 +193,7 @@ export async function listAllSessionFiles(
 	sessionsDir: string,
 	progress: SessionListProgress | undefined,
 	abortSignal: AbortSignal | undefined,
+	options: SessionListOptions = {},
 ): Promise<SessionInfo[]> {
 	try {
 		if (!existsSync(sessionsDir)) return [];
@@ -235,6 +249,7 @@ export async function listAllSessionFiles(
 				progress?.(loaded, totalFiles, publishPartial ? sortSessionInfos([...partialSessions]) : undefined);
 			},
 			abortSignal,
+			options,
 		);
 		abortSignal?.throwIfAborted();
 		return sortSessionInfos(results.filter((info): info is SessionInfo => info !== null));
