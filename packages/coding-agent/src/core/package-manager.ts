@@ -42,8 +42,15 @@ import { spawnProcess, spawnProcessSync } from "../utils/child-process.ts";
 import { type GitSource, parseGitUrl } from "../utils/git.ts";
 import { canonicalizePath, isLocalPath, markPathIgnoredByCloudSync, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
-import { type NekManifest, readNekManifest } from "./nek-manifest.ts";
+import { type NekManifest, readNekManifest, resolveExtensionDirectoryEntries } from "./nek-manifest.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
+import {
+	addIgnoreRules,
+	classifyDirent,
+	collectShallowFiles,
+	type IgnoreMatcher,
+	toPosixPath,
+} from "./resource-discovery/ignore.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
@@ -211,14 +218,6 @@ const FILE_PATTERNS: Record<ResourceType, RegExp> = {
 	themes: /\.json$/,
 };
 
-const IGNORE_FILE_NAMES = [".gitignore", ".ignore", ".fdignore"];
-
-type IgnoreMatcher = ReturnType<typeof ignore>;
-
-function toPosixPath(p: string): string {
-	return p.split(sep).join("/");
-}
-
 function getHomeDir(): string {
 	return process.env.HOME || homedir();
 }
@@ -228,49 +227,6 @@ export function getExtensionTempFolder(agentDir: string): string {
 	mkdirSync(tempFolder, { recursive: true, mode: 0o700 });
 	chmodSync(tempFolder, 0o700);
 	return tempFolder;
-}
-
-function prefixIgnorePattern(line: string, prefix: string): string | null {
-	const trimmed = line.trim();
-	if (!trimmed) return null;
-	if (trimmed.startsWith("#") && !trimmed.startsWith("\\#")) return null;
-
-	let pattern = line;
-	let negated = false;
-
-	if (pattern.startsWith("!")) {
-		negated = true;
-		pattern = pattern.slice(1);
-	} else if (pattern.startsWith("\\!")) {
-		pattern = pattern.slice(1);
-	}
-
-	if (pattern.startsWith("/")) {
-		pattern = pattern.slice(1);
-	}
-
-	const prefixed = prefix ? `${prefix}${pattern}` : pattern;
-	return negated ? `!${prefixed}` : prefixed;
-}
-
-function addIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string): void {
-	const relativeDir = relative(rootDir, dir);
-	const prefix = relativeDir ? `${toPosixPath(relativeDir)}/` : "";
-
-	for (const filename of IGNORE_FILE_NAMES) {
-		const ignorePath = join(dir, filename);
-		if (!existsSync(ignorePath)) continue;
-		try {
-			const content = readFileSync(ignorePath, "utf-8");
-			const patterns = content
-				.split(/\r?\n/)
-				.map((line) => prefixIgnorePattern(line, prefix))
-				.filter((line): line is string => Boolean(line));
-			if (patterns.length > 0) {
-				ig.add(patterns);
-			}
-		} catch {}
-	}
 }
 
 function isPattern(s: string): boolean {
@@ -331,18 +287,9 @@ function collectFiles(
 			if (skipNodeModules && entry.name === "node_modules") continue;
 
 			const fullPath = join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-
-			if (entry.isSymbolicLink()) {
-				try {
-					const stats = statSync(fullPath);
-					isDir = stats.isDirectory();
-					isFile = stats.isFile();
-				} catch {
-					continue;
-				}
-			}
+			const kind = classifyDirent(dir, entry);
+			if (!kind) continue;
+			const { isDir, isFile } = kind;
 
 			const relPath = toPosixPath(relative(root, fullPath));
 			const ignorePath = isDir ? `${relPath}/` : relPath;
@@ -399,18 +346,9 @@ function collectSkillEntries(dir: string, ignoreMatcher?: IgnoreMatcher, rootDir
 			if (entry.name === "node_modules") continue;
 
 			const fullPath = join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-
-			if (entry.isSymbolicLink()) {
-				try {
-					const stats = statSync(fullPath);
-					isDir = stats.isDirectory();
-					isFile = stats.isFile();
-				} catch {
-					continue;
-				}
-			}
+			const kind = classifyDirent(dir, entry);
+			if (!kind) continue;
+			const { isDir, isFile } = kind;
 
 			const relPath = toPosixPath(relative(root, fullPath));
 			const shouldIncludeMarkdownFile = dir === root && isFile && entry.name.endsWith(".md") && !ig.ignores(relPath);
@@ -431,116 +369,12 @@ function collectSkillEntries(dir: string, ignoreMatcher?: IgnoreMatcher, rootDir
 	return entries;
 }
 
-function collectAutoPromptEntries(dir: string): string[] {
-	const entries: string[] = [];
-	if (!existsSync(dir)) return entries;
-
-	const ig = ignore();
-	addIgnoreRules(ig, dir, dir);
-
-	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
-				try {
-					isFile = statSync(fullPath).isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(dir, fullPath));
-			if (ig.ignores(relPath)) continue;
-
-			if (isFile && entry.name.endsWith(".md")) {
-				entries.push(fullPath);
-			}
-		}
-	} catch {
-		// Ignore errors
-	}
-
-	return entries;
-}
-
-function collectAutoThemeEntries(dir: string): string[] {
-	const entries: string[] = [];
-	if (!existsSync(dir)) return entries;
-
-	const ig = ignore();
-	addIgnoreRules(ig, dir, dir);
-
-	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
-				try {
-					isFile = statSync(fullPath).isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(dir, fullPath));
-			if (ig.ignores(relPath)) continue;
-
-			if (isFile && entry.name.endsWith(".json")) {
-				entries.push(fullPath);
-			}
-		}
-	} catch {
-		// Ignore errors
-	}
-
-	return entries;
-}
-
-function resolveExtensionEntries(dir: string): string[] | null {
-	const packageJsonPath = join(dir, "package.json");
-	if (existsSync(packageJsonPath)) {
-		const manifest = readNekManifest(packageJsonPath);
-		if (manifest?.extensions?.length) {
-			const entries: string[] = [];
-			for (const extPath of manifest.extensions) {
-				const resolvedExtPath = resolve(dir, extPath);
-				if (existsSync(resolvedExtPath)) {
-					entries.push(resolvedExtPath);
-				}
-			}
-			if (entries.length > 0) {
-				return entries;
-			}
-		}
-	}
-
-	const indexTs = join(dir, "index.ts");
-	const indexJs = join(dir, "index.js");
-	if (existsSync(indexTs)) {
-		return [indexTs];
-	}
-	if (existsSync(indexJs)) {
-		return [indexJs];
-	}
-
-	return null;
-}
-
 function collectAutoExtensionEntries(dir: string): string[] {
 	const entries: string[] = [];
 	if (!existsSync(dir)) return entries;
 
 	// First check if this directory itself has explicit extension entries (package.json or index)
-	const rootEntries = resolveExtensionEntries(dir);
+	const rootEntries = resolveExtensionDirectoryEntries(dir);
 	if (rootEntries) {
 		return rootEntries;
 	}
@@ -556,18 +390,9 @@ function collectAutoExtensionEntries(dir: string): string[] {
 			if (entry.name === "node_modules") continue;
 
 			const fullPath = join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-
-			if (entry.isSymbolicLink()) {
-				try {
-					const stats = statSync(fullPath);
-					isDir = stats.isDirectory();
-					isFile = stats.isFile();
-				} catch {
-					continue;
-				}
-			}
+			const kind = classifyDirent(dir, entry);
+			if (!kind) continue;
+			const { isDir, isFile } = kind;
 
 			const relPath = toPosixPath(relative(dir, fullPath));
 			const ignorePath = isDir ? `${relPath}/` : relPath;
@@ -576,7 +401,7 @@ function collectAutoExtensionEntries(dir: string): string[] {
 			if (isFile && (entry.name.endsWith(".ts") || entry.name.endsWith(".js"))) {
 				entries.push(fullPath);
 			} else if (isDir) {
-				const resolvedEntries = resolveExtensionEntries(fullPath);
+				const resolvedEntries = resolveExtensionDirectoryEntries(fullPath);
 				if (resolvedEntries) {
 					entries.push(...resolvedEntries);
 				}
@@ -2155,22 +1980,23 @@ export class DefaultPackageManager implements PackageManager {
 		filter: PackageFilter | undefined,
 		metadata: PathMetadata,
 	): boolean {
+		// One manifest read per package enumeration, shared by every resource type.
+		const manifest = readNekManifest(join(packageRoot, "package.json"));
 		if (filter) {
 			for (const resourceType of RESOURCE_TYPES) {
 				const patterns = filter[resourceType];
 				const target = this.getTargetMap(accumulator, resourceType);
 				if (filter.autoload === false) {
-					this.applyPackageDeltaFilter(packageRoot, patterns ?? [], resourceType, target, metadata);
+					this.applyPackageDeltaFilter(packageRoot, manifest, patterns ?? [], resourceType, target, metadata);
 				} else if (patterns !== undefined) {
-					this.applyPackageFilter(packageRoot, patterns, resourceType, target, metadata);
+					this.applyPackageFilter(packageRoot, manifest, patterns, resourceType, target, metadata);
 				} else {
-					this.collectDefaultResources(packageRoot, resourceType, target, metadata);
+					this.collectDefaultResources(packageRoot, manifest, resourceType, target, metadata);
 				}
 			}
 			return true;
 		}
 
-		const manifest = readNekManifest(join(packageRoot, "package.json"));
 		if (manifest) {
 			for (const resourceType of RESOURCE_TYPES) {
 				const entries = manifest[resourceType as keyof NekManifest];
@@ -2202,11 +2028,11 @@ export class DefaultPackageManager implements PackageManager {
 
 	private collectDefaultResources(
 		packageRoot: string,
+		manifest: NekManifest | null,
 		resourceType: ResourceType,
 		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
 		metadata: PathMetadata,
 	): void {
-		const manifest = readNekManifest(join(packageRoot, "package.json"));
 		const entries = manifest?.[resourceType as keyof NekManifest];
 		if (entries) {
 			this.addManifestEntries(entries, packageRoot, resourceType, target, metadata);
@@ -2224,12 +2050,13 @@ export class DefaultPackageManager implements PackageManager {
 
 	private applyPackageFilter(
 		packageRoot: string,
+		manifest: NekManifest | null,
 		userPatterns: string[],
 		resourceType: ResourceType,
 		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
 		metadata: PathMetadata,
 	): void {
-		const { allFiles } = this.collectManifestFiles(packageRoot, resourceType);
+		const allFiles = this.collectManifestFiles(packageRoot, manifest, resourceType);
 
 		if (userPatterns.length === 0) {
 			// Empty array explicitly disables all resources of this type
@@ -2250,6 +2077,7 @@ export class DefaultPackageManager implements PackageManager {
 
 	private applyPackageDeltaFilter(
 		packageRoot: string,
+		manifest: NekManifest | null,
 		userPatterns: string[],
 		resourceType: ResourceType,
 		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
@@ -2259,7 +2087,7 @@ export class DefaultPackageManager implements PackageManager {
 			return;
 		}
 
-		const { allFiles } = this.collectManifestFiles(packageRoot, resourceType);
+		const allFiles = this.collectManifestFiles(packageRoot, manifest, resourceType);
 		const enabledByUser = applyAutoloadDisabledPatterns(allFiles, userPatterns, packageRoot);
 		for (const [filePath, enabled] of enabledByUser) {
 			this.addResource(target, filePath, metadata, enabled);
@@ -2267,30 +2095,28 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	/**
-	 * Collect all files from a package for a resource type, applying manifest patterns.
-	 * Returns { allFiles, enabledByManifest } where enabledByManifest is the set of files
-	 * that pass the manifest's own patterns.
+	 * Files a package offers for a resource type: the manifest entries after the manifest's own
+	 * override patterns (deduplicated), or the conventional `<type>/` directory.
 	 */
 	private collectManifestFiles(
 		packageRoot: string,
+		manifest: NekManifest | null,
 		resourceType: ResourceType,
-	): { allFiles: string[]; enabledByManifest: Set<string> } {
-		const manifest = readNekManifest(join(packageRoot, "package.json"));
+	): string[] {
 		const entries = manifest?.[resourceType as keyof NekManifest];
 		if (entries && entries.length > 0) {
 			const allFiles = this.collectFilesFromManifestEntries(entries, packageRoot, resourceType);
 			const manifestPatterns = entries.filter(isOverridePattern);
 			const enabledByManifest =
 				manifestPatterns.length > 0 ? applyPatterns(allFiles, manifestPatterns, packageRoot) : new Set(allFiles);
-			return { allFiles: Array.from(enabledByManifest), enabledByManifest };
+			return Array.from(enabledByManifest);
 		}
 
 		const conventionDir = join(packageRoot, resourceType);
 		if (!existsSync(conventionDir)) {
-			return { allFiles: [], enabledByManifest: new Set() };
+			return [];
 		}
-		const allFiles = collectResourceFiles(conventionDir, resourceType);
-		return { allFiles, enabledByManifest: new Set(allFiles) };
+		return collectResourceFiles(conventionDir, resourceType);
 	}
 
 	private addManifestEntries(
@@ -2429,14 +2255,14 @@ export class DefaultPackageManager implements PackageManager {
 
 			addResources(
 				"prompts",
-				collectAutoPromptEntries(projectDirs.prompts),
+				collectShallowFiles(projectDirs.prompts, ".md"),
 				projectMetadata,
 				projectOverrides.prompts,
 				projectBaseDir,
 			);
 			addResources(
 				"themes",
-				collectAutoThemeEntries(projectDirs.themes),
+				collectShallowFiles(projectDirs.themes, ".json"),
 				projectMetadata,
 				projectOverrides.themes,
 				projectBaseDir,
@@ -2457,14 +2283,14 @@ export class DefaultPackageManager implements PackageManager {
 
 		addResources(
 			"prompts",
-			collectAutoPromptEntries(userDirs.prompts),
+			collectShallowFiles(userDirs.prompts, ".md"),
 			userMetadata,
 			userOverrides.prompts,
 			globalBaseDir,
 		);
 		addResources(
 			"themes",
-			collectAutoThemeEntries(userDirs.themes),
+			collectShallowFiles(userDirs.themes, ".json"),
 			userMetadata,
 			userOverrides.themes,
 			globalBaseDir,

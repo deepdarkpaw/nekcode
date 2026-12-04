@@ -4,6 +4,8 @@
 
 ### Breaking Changes
 
+- Removed the experimental client/server stack (`./client` and `./experimental/plugin` exports, `NEK_EXPERIMENTAL` server/client commands, `@earendil-works/pi-server`, and the legacy `@earendil-works/pi-session-backend-sqlite-node`), following upstream. `src/experimental/source-resolver.ts` stays for source launchers.
+- `@earendil-works/pi-agent-core` as seen by extensions now only exports `Agent`, the agent loop, `streamProxy`, `setDefaultStreamFn`, and their types; the experimental harness, its sessions, tools, compaction/skill/prompt-template helpers, telemetry schemas, search types, and the `./node`, `./harness/*`, `./experimental/pico3` subpaths were removed. Import `uuidv7` from `@earendil-works/pi-ai`, session and compaction/skill/truncation helpers from `@earendil-works/pi-coding-agent`, and telemetry from `@earendil-works/pi-telemetry`.
 - Removed the built-in OpenCode Zen and Go providers. To keep using a compatible endpoint, explicitly configure it in `models.json` or choose another provider. Existing user files are not modified.
 - Renamed the CLI to `nek` with configuration in `~/.nek` and project configuration in `.nek/`; the agent directory override is `NEK_CODING_AGENT_DIR` (nekcode).
 - Removed the `install`, `remove`, `update`, `list`, and `config` commands, extension discovery from settings and resource directories, and the startup version and package update checks. Extensions passed with `-e` still load (nekcode).
