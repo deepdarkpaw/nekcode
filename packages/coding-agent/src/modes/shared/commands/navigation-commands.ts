@@ -9,7 +9,14 @@ import { SessionManager } from "../../../core/session-manager.ts";
 import { copyToClipboard } from "../../../utils/clipboard.ts";
 import { SessionSelectorComponent } from "../../interactive/components/session-selector.ts";
 import { TreeSelectorComponent } from "../../interactive/components/tree-selector.ts";
-import type { CommandContext, SharedCommand } from "./context.ts";
+import type {
+	CommandContext,
+	CommandDialogContext,
+	CommandEditorContext,
+	CommandSessionContext,
+	CommandTranscriptContext,
+	SharedCommand,
+} from "./context.ts";
 import { promptForMissingSessionCwd } from "./transfer-commands.ts";
 
 function errorText(error: unknown): string {
@@ -26,7 +33,9 @@ export const resumeCommand: SharedCommand = {
 	run: (ctx) => showSessionSelector(ctx),
 };
 
-export function showSessionSelector(ctx: CommandContext): void {
+export function showSessionSelector(
+	ctx: CommandSessionContext & CommandTranscriptContext & CommandDialogContext,
+): void {
 	const sessionManager = ctx.session.sessionManager;
 	ctx.showSelector((done) => {
 		const selector = new SessionSelectorComponent(
@@ -69,7 +78,15 @@ export function showSessionSelector(ctx: CommandContext): void {
  * failures are fatal (the runtime may already have torn down the old session).
  */
 export async function resumeSession(
-	ctx: CommandContext,
+	ctx: Pick<
+		CommandContext,
+		| "clearStatusIndicator"
+		| "runtimeHost"
+		| "createProjectTrustContext"
+		| "showStatus"
+		| "confirm"
+		| "handleFatalRuntimeError"
+	>,
 	sessionPath: string,
 	options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 ): Promise<{ cancelled: boolean }> {
@@ -120,7 +137,10 @@ export const treeCommand: SharedCommand = {
  * The tree selector. Escape in the summary question, or a cancelled summary, reopens the tree at
  * the same entry; escape in the custom-instructions editor returns to the summary question.
  */
-export function showTreeSelector(ctx: CommandContext, initialSelectedId?: string): void {
+export function showTreeSelector(
+	ctx: CommandSessionContext & CommandTranscriptContext & CommandDialogContext & CommandEditorContext,
+	initialSelectedId?: string,
+): void {
 	const sessionManager = ctx.session.sessionManager;
 	const tree = sessionManager.getTree();
 	const realLeafId = sessionManager.getLeafId();
@@ -173,7 +193,10 @@ export function showTreeSelector(ctx: CommandContext, initialSelectedId?: string
 	});
 }
 
-async function navigateToEntry(ctx: CommandContext, entryId: string): Promise<void> {
+async function navigateToEntry(
+	ctx: CommandSessionContext & CommandTranscriptContext & CommandDialogContext & CommandEditorContext,
+	entryId: string,
+): Promise<void> {
 	// Loop until the user makes a complete choice or cancels to the tree.
 	let wantsSummary = false;
 	let customInstructions: string | undefined;

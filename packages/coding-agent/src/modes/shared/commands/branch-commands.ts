@@ -4,7 +4,13 @@
  */
 
 import { UserMessageSelectorComponent } from "../../interactive/components/user-message-selector.ts";
-import type { CommandContext, SharedCommand } from "./context.ts";
+import type {
+	CommandDialogContext,
+	CommandEditorContext,
+	CommandSessionContext,
+	CommandTranscriptContext,
+	SharedCommand,
+} from "./context.ts";
 
 /** `/clone`: a new session with the whole current branch. */
 export const cloneCommand: SharedCommand = {
@@ -34,7 +40,9 @@ export const cloneCommand: SharedCommand = {
 };
 
 /** Pick a user message and fork a new session before it; its text goes into the editor. */
-export function showForkSelector(ctx: CommandContext): void {
+export function showForkSelector(
+	ctx: CommandSessionContext & CommandTranscriptContext & CommandDialogContext & CommandEditorContext,
+): void {
 	const userMessages = ctx.session.getUserMessagesForForking();
 
 	if (userMessages.length === 0) {
