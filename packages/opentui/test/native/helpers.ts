@@ -35,6 +35,8 @@ export interface TestUiOptions {
 	height?: number;
 	/** Encode keys with the Kitty keyboard protocol (needed for modified keys like shift+enter). */
 	kittyKeyboard?: boolean;
+	/** See `FacadeTuiOptions.deferredRenderLimitMs`. */
+	deferredRenderLimitMs?: number;
 }
 
 export async function createTestUi(options: TestUiOptions = {}): Promise<TestUi> {
@@ -48,7 +50,10 @@ export async function createTestUi(options: TestUiOptions = {}): Promise<TestUi>
 		kittyKeyboard: options.kittyKeyboard === true,
 	});
 	const { renderer } = setup;
-	const tui = new FacadeTui({ size: () => ({ columns: renderer.width, rows: renderer.height }) });
+	const tui = new FacadeTui({
+		size: () => ({ columns: renderer.width, rows: renderer.height }),
+		...(options.deferredRenderLimitMs === undefined ? {} : { deferredRenderLimitMs: options.deferredRenderLimitMs }),
+	});
 	tui.bind({
 		onRenderRequest: () => renderer.requestRender(),
 		showOverlay: () => {

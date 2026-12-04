@@ -18,6 +18,7 @@ import {
 	type OverlayOptions,
 	type TuiInputListener,
 	TuiMainScreen,
+	type TuiStopOptions,
 } from "@earendil-works/pi-tui";
 import { type RawInputDispatch, runRawInputListeners } from "./input.ts";
 import { type TerminalSize, VirtualTerminal, type VirtualTerminalOptions } from "./virtual-terminal.ts";
@@ -51,7 +52,11 @@ const NOOP_HOOKS: FacadeTuiHooks = {
 export interface FacadeTuiOptions extends Omit<VirtualTerminalOptions, "size"> {
 	size: () => TerminalSize;
 	showHardwareCursor?: boolean;
+	/** Longest a host scrolled out of view leaves render requests unanswered (see `deferRender`). Default 500 ms. */
+	deferredRenderLimitMs?: number;
 }
+
+const DEFERRED_RENDER_LIMIT_MS = 500;
 
 /** What a host registers so focus requests can find the renderable that shows a component. */
 export interface FacadeHost {
@@ -66,11 +71,15 @@ export class FacadeTui extends TuiMainScreen {
 	private readonly hosts = new Map<Component, FacadeHost>();
 	private generation = 0;
 	private invalidations = 0;
+	private catchUps = 0;
+	private catchUpTimer: ReturnType<typeof setTimeout> | undefined;
+	private readonly deferredRenderLimitMs: number;
 
 	constructor(options: FacadeTuiOptions) {
 		const terminal = new VirtualTerminal(options);
 		super(terminal, options.showHardwareCursor ?? false);
 		this.virtualTerminal = terminal;
+		this.deferredRenderLimitMs = options.deferredRenderLimitMs ?? DEFERRED_RENDER_LIMIT_MS;
 	}
 
 	/** Connect the facade to the OpenTUI host. */
@@ -86,6 +95,31 @@ export class FacadeTui extends TuiMainScreen {
 	/** Increments on every `invalidate()`; hosts invalidate their component when it changes. */
 	get invalidationGeneration(): number {
 		return this.invalidations;
+	}
+
+	/** Increments when hosts that left render requests for later must catch up (see `deferRender`). */
+	get catchUpGeneration(): number {
+		return this.catchUps;
+	}
+
+	/**
+	 * A host out of view left a render request for later. Spinners and streaming request renders many times a
+	 * second; a long transcript would re-render every block for each. Within the limit, hosts catch up all at once,
+	 * so the heights of blocks out of view, and the scroll positions that depend on them, are never long out of date.
+	 */
+	deferRender(): void {
+		if (this.catchUpTimer) return;
+		this.catchUpTimer = setTimeout(() => {
+			this.catchUpTimer = undefined;
+			this.catchUps++;
+			this.hooks.onRenderRequest();
+		}, this.deferredRenderLimitMs);
+	}
+
+	override stop(options?: TuiStopOptions): void {
+		clearTimeout(this.catchUpTimer);
+		this.catchUpTimer = undefined;
+		super.stop(options);
 	}
 
 	protected override doRender(): void {
