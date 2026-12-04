@@ -5,7 +5,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/age
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { StatusIndicator } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
-import { initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { EscapeHandlerStack } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import type { Component } from "@earendil-works/pi-tui";
 import { OpenTuiMode } from "../../src/mode/opentui-mode.ts";
@@ -46,7 +46,15 @@ function adapter(prototype: object) {
 		setArgsComplete: () => trace.push(["complete"]),
 		markExecutionStarted: () => trace.push(["started"]),
 	};
-	const chat = { clear: () => trace.push(["clear"]), addChild: () => {} };
+	// Both frontends render through the shared transcript controller; the chat records what it receives.
+	const children: Component[] = [];
+	const chat = {
+		children,
+		clear: () => trace.push(["clear"]),
+		addChild: (component: Component) => trace.push(["add", component.constructor.name]),
+		removeChild: () => {},
+		insertBefore: () => {},
+	};
 	const mode = Object.setPrototypeOf(
 		{
 			isInitialized: true,
@@ -60,7 +68,19 @@ function adapter(prototype: object) {
 			setStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
 			restoreQueuedMessagesToEditor: () => trace.push(["escape", "main"]),
 			footer: { invalidate: () => {} },
-			settingsManager: { getShowTerminalProgress: () => false },
+			settingsManager: {
+				getShowTerminalProgress: () => false,
+				getShowCacheMissNotices: () => false,
+				getShowImages: () => false,
+				getImageWidthCells: () => 60,
+			},
+			getMarkdownThemeWithSettings: () => getMarkdownTheme(),
+			getMarkdownTransformers: () => [],
+			getMentionLinks: () => undefined,
+			hideThinkingBlock: false,
+			hiddenThinkingLabel: "Thinking...",
+			outputPad: 1,
+			toolOutputExpanded: false,
 			chatContainer: chat,
 			transcript: { chat, clear: chat.clear },
 			defaultEditor: {},
@@ -75,18 +95,15 @@ function adapter(prototype: object) {
 				isStreaming: true,
 				abortRetry: () => trace.push(["escape", "abortRetry"]),
 				abortCompaction: () => trace.push(["escape", "abortCompaction"]),
+				extensionRunner: { getEntryRenderer: () => undefined, getMessageRenderer: () => undefined },
 			},
 			sessionManager: {
 				buildContextEntries: () => [compacted, retained, after],
 				getBranch: () => [retained, compacted, after],
+				getEntries: () => [],
+				getCwd: () => process.cwd(),
 			},
 			clearStatusIndicator: (kind: string) => trace.push(["status-clear", kind]),
-			renderSessionEntries: (entries: SessionEntry[]) => trace.push(["entries", entries.map((entry) => entry.id)]),
-			addMessageToChat: (message: unknown) => trace.push(["message", message]),
-			addCustomEntryToChat: (entry: SessionEntry) => trace.push(["custom", entry.id]),
-			addCompactionCostNotice: (notice: unknown) => trace.push(["cost", notice]),
-			maybeShowThinkingDropNotice: () => trace.push(["thinking-notice"]),
-			maybeShowCacheMissNotice: () => trace.push(["cache-notice"]),
 			showError: (text: string) => trace.push(["error", text]),
 			showStatus: (text: string) => trace.push(["status", text]),
 			flushCompactionQueue: async (options: unknown) => {
@@ -161,9 +178,10 @@ describe("native business-event adapter parity", () => {
 			{ type: "entry_appended", entry: after },
 		]);
 		expect(result.trace[0]).toEqual(["clear"]);
-		expect(result.trace).toContainEqual(["entries", ["user"]]);
-		expect(result.trace).toContainEqual(["entries", ["after"]]);
-		expect(result.trace).not.toContainEqual(["custom", "after"]);
+		expect(result.trace).toContainEqual(["add", "UserMessageComponent"]);
+		expect(result.trace).toContainEqual(["add", "CompactionSummaryMessageComponent"]);
+		// The appended entry was already rendered by the rebuild: its event is skipped exactly once.
+		expect(result.mode.entriesRenderedByBoundaryCompaction.size).toBe(0);
 	});
 	for (const reason of ["manual", "threshold", "overflow"] as const)
 		test(`cancels and flushes once: ${reason}`, async () => {

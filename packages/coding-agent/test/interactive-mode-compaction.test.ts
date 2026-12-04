@@ -1,9 +1,18 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
+import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import type { SessionEntry } from "../src/core/session-manager.ts";
+import { CompactionSummaryMessageComponent } from "../src/modes/interactive/components/compaction-summary-message.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { buildRenderSessionItems, type CompactionCostNotice } from "../src/modes/interactive/session-events.ts";
+import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
+import {
+	addCompactionCostNotice as addSharedCompactionCostNotice,
+	containerSink,
+	handleSessionEvent,
+	type TranscriptHost,
+} from "../src/modes/shared/transcript-controller.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 describe("InteractiveMode compaction events", () => {
@@ -16,14 +25,16 @@ describe("InteractiveMode compaction events", () => {
 			totalTokens: 100,
 			cost: { input: 0.01, output: 0.02, cacheRead: 0.03, cacheWrite: 0.065, total: 0.125 },
 		};
-		const addCompactionCostNotice = Reflect.get(InteractiveMode.prototype, "addCompactionCostNotice") as (
-			this: { chatContainer: Container; settingsManager: { getShowCacheMissNotices(): boolean } },
-			notice: {
-				type: "compaction_cost";
-				kind: "compaction" | "branch_summary";
-				usage: Usage;
-			},
-		) => void;
+		const addCompactionCostNotice = {
+			call: (
+				context: { chatContainer: Container; settingsManager: { getShowCacheMissNotices(): boolean } },
+				notice: CompactionCostNotice,
+			) =>
+				addSharedCompactionCostNotice(
+					{ ...context, chat: containerSink(context.chatContainer) } as unknown as TranscriptHost,
+					notice,
+				),
+		};
 
 		initTheme("dark");
 		const enabled = {
@@ -87,23 +98,13 @@ describe("InteractiveMode compaction events", () => {
 				usage: previousUsage,
 			},
 		];
-		const fakeThis = { renderSessionItems: vi.fn() };
-		const renderSessionEntries = Reflect.get(InteractiveMode.prototype, "renderSessionEntries") as (
-			this: typeof fakeThis,
-			entries: SessionEntry[],
-		) => void;
-
-		renderSessionEntries.call(fakeThis, entries);
-
-		expect(fakeThis.renderSessionItems).toHaveBeenCalledWith(
-			[
-				expect.objectContaining({ role: "compactionSummary", summary: "current summary" }),
-				{ type: "compaction_cost", kind: "compaction", usage: currentUsage },
-				expect.objectContaining({ role: "compactionSummary", summary: "previous summary" }),
-				{ type: "compaction_cost", kind: "compaction", usage: previousUsage },
-			],
-			{},
-		);
+		// renderSessionEntries renders exactly these items, in this order.
+		expect(buildRenderSessionItems(entries)).toEqual([
+			expect.objectContaining({ role: "compactionSummary", summary: "current summary" }),
+			{ type: "compaction_cost", kind: "compaction", usage: currentUsage },
+			expect.objectContaining({ role: "compactionSummary", summary: "previous summary" }),
+			{ type: "compaction_cost", kind: "compaction", usage: previousUsage },
+		]);
 	});
 
 	test("renders retained entries and appends the latest summary cost at the bottom", async () => {
@@ -135,66 +136,57 @@ describe("InteractiveMode compaction events", () => {
 			tokensBefore: 100,
 			usage,
 		};
-		const fakeThis = {
-			isInitialized: true,
-			footer: { invalidate: vi.fn() },
-			autoCompactionEscapeHandler: undefined as (() => void) | undefined,
-			autoCompactionLoader: undefined,
-			defaultEditor: {},
-			statusContainer: { clear: vi.fn() },
-			chatContainer: { clear: vi.fn() },
-			sessionManager: { buildContextEntries: vi.fn().mockReturnValue([latestCompaction, previousCompaction]) },
-			renderSessionEntries: vi.fn(),
-			addMessageToChat: vi.fn(),
-			addCompactionCostNotice: vi.fn(),
+		initTheme("dark");
+		const chat = new Container();
+		const host = {
+			chat: containerSink(chat),
+			state: {
+				pendingTools: new Map(),
+				streamingComponent: undefined,
+				streamingMessage: undefined,
+				entriesRenderedByBoundaryCompaction: new Set<string>(),
+				releaseRetryEscape: undefined,
+				releaseCompactionEscape: undefined,
+			},
+			session: { retryAttempt: 0, modelRuntime: {} },
+			sessionManager: {
+				buildContextEntries: vi.fn().mockReturnValue([latestCompaction, previousCompaction]),
+				getEntries: () => [],
+			},
+			settingsManager: { getShowTerminalProgress: () => false, getShowCacheMissNotices: () => true },
+			markdownTheme: () => getMarkdownTheme(),
+			toolsExpanded: () => false,
+			updateEditorBorderColor: vi.fn(),
+			clearTranscript: vi.fn(() => chat.clear()),
+			clearStatusIndicator: vi.fn(),
 			showError: vi.fn(),
 			showStatus: vi.fn(),
-			clearStatusIndicator: vi.fn(),
 			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
-			settingsManager: { getShowTerminalProgress: () => false },
-			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+			requestRender: vi.fn(),
 		};
 
-		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
-			this: typeof fakeThis,
-			event: {
-				type: "compaction_end";
-				reason: "manual" | "threshold" | "overflow";
-				result: { tokensBefore: number; summary: string; usage?: Usage } | undefined;
-				aborted: boolean;
-				willRetry: boolean;
-				errorMessage?: string;
-			},
-		) => Promise<void>;
-
-		await handleEvent.call(fakeThis, {
-			type: "compaction_end",
-			reason: "manual",
-			result: {
-				tokensBefore: 123,
-				summary: "summary",
-				usage,
-			},
-			aborted: false,
-			willRetry: false,
-		});
-
-		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
-		expect(fakeThis.renderSessionEntries).toHaveBeenCalledWith([previousCompaction]);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledTimes(1);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledWith(
-			expect.objectContaining({
-				role: "compactionSummary",
-				tokensBefore: 123,
-				summary: "summary",
-			}),
+		await handleSessionEvent(
+			host as unknown as TranscriptHost,
+			{
+				type: "compaction_end",
+				reason: "manual",
+				result: { tokensBefore: 123, summary: "summary", usage, firstKeptEntryId: "kept" },
+				aborted: false,
+				willRetry: false,
+			} as AgentSessionEvent,
 		);
-		expect(fakeThis.addCompactionCostNotice).toHaveBeenCalledWith({
-			type: "compaction_cost",
-			kind: "compaction",
-			usage,
-		});
-		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
+
+		expect(host.clearTranscript).toHaveBeenCalledTimes(1);
+		// The retained previous summary and its cost, then the new summary with its cost at the bottom.
+		const summaries = chat.children.filter(
+			(child): child is CompactionSummaryMessageComponent => child instanceof CompactionSummaryMessageComponent,
+		);
+		expect(summaries).toHaveLength(2);
+		expect(chat.children.indexOf(summaries[1]!)).toBeGreaterThan(chat.children.indexOf(summaries[0]!));
+		const lines = chat.render(120).map((line) => stripAnsi(line).trim());
+		expect(lines.filter((line) => line.includes("Compaction: 100 tokens billed"))).toHaveLength(2);
+		expect(lines.filter((line) => line.length > 0).at(-1)).toContain("Compaction: 100 tokens billed");
+		expect(host.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
 	});
 
 	test("updates the working state when the same agent run resumes after compaction", async () => {
