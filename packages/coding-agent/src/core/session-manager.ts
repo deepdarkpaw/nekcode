@@ -380,6 +380,13 @@ export class SessionManager extends SessionTree {
 		return this.projectionPosition;
 	}
 
+	/** Entries appended here whose durable records are not committed yet, oldest first. */
+	getUncommittedEntries(): SessionEntry[] {
+		return this.fileEntries
+			.slice(this.projectionPosition)
+			.filter((entry): entry is SessionEntry => entry.type !== "session");
+	}
+
 	/** Read only newly committed entries for an independent consumer; no full-history discovery scan. */
 	getCommittedEntriesSince(position: number): { position: number; entries: SessionEntry[] } {
 		if (!Number.isInteger(position) || position < 0 || position > this.projectionPosition)

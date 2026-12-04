@@ -449,7 +449,11 @@ export class AgentSession {
 	/** Tool results of the run's last tool round, for recovery omissions. */
 	private _lastToolResults: AgentMessage[] = [];
 	private _cachedMessages: AgentMessage[];
-	private readonly _knownSessionEntryIds = new Set<string>();
+	/**
+	 * Entries announced before their committed records reached the cursor: host appends it announced itself, and
+	 * entries still unwritten when the session was bound. The cursor skips each once and forgets it.
+	 */
+	private readonly _announcedSessionEntryIds = new Set<string>();
 	private _knownSessionEntryPosition = 0;
 	private _knownSessionId = "";
 	private _finalizedContextVersion = -1;
@@ -594,7 +598,7 @@ export class AgentSession {
 		this._cacheWarmer = config.cacheWarmer;
 		this._resumeInterruptedWork = config.resumeInterruptedWork ?? true;
 		if (this._cacheWarmer) {
-			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
+			this._cacheWarmer.onWarmed = (entry) => this._announceEntry(entry);
 		}
 		this._extensionRunnerRef = config.extensionRunnerRef;
 		this._initialActiveToolNames = config.initialActiveToolNames;
@@ -607,9 +611,8 @@ export class AgentSession {
 		this._restoreReadStateFromBranch().catch(() => {});
 
 		this._cachedMessages = this.sessionManager.buildSessionContext().messages;
-		for (const entry of this.sessionManager.getEntries()) this._knownSessionEntryIds.add(entry.id);
 		this._knownSessionId = this.sessionManager.getSessionId();
-		this._knownSessionEntryPosition = this.sessionManager.getCommittedEntryCount();
+		this._bindSessionEntryCursor();
 		this._buildRuntime({
 			activeToolNames: this._initialActiveToolNames,
 			includeAllExtensionTools: true,
@@ -1262,8 +1265,7 @@ export class AgentSession {
 		const committed = this.sessionManager.getCommittedEntriesSince(this._knownSessionEntryPosition);
 		this._knownSessionEntryPosition = committed.position;
 		for (const entry of committed.entries) {
-			if (this._knownSessionEntryIds.has(entry.id)) continue;
-			this._knownSessionEntryIds.add(entry.id);
+			if (this._announcedSessionEntryIds.delete(entry.id)) continue;
 			if (
 				entry.type === "custom" ||
 				entry.type === "custom_message" ||
@@ -1665,13 +1667,29 @@ export class AgentSession {
 		const sessionId = this.sessionManager.getSessionId();
 		if (sessionId !== this._knownSessionId) {
 			this._knownSessionId = sessionId;
-			this._knownSessionEntryIds.clear();
-			for (const entry of this.sessionManager.getEntries()) this._knownSessionEntryIds.add(entry.id);
-			this._knownSessionEntryPosition = this.sessionManager.getCommittedEntryCount();
+			this._bindSessionEntryCursor();
 			this._finalizedContextVersion = -1;
 		}
 		await this.sessionManager.refreshChanges();
 		if (this._finalizedContextVersion !== this.sessionManager.getContextVersion()) this._refreshFinalizedContext();
+	}
+
+	/** Start the committed-entry cursor after the committed prefix; entries still unwritten count as announced. */
+	private _bindSessionEntryCursor(): void {
+		this._announcedSessionEntryIds.clear();
+		for (const entry of this.sessionManager.getUncommittedEntries()) this._announcedSessionEntryIds.add(entry.id);
+		this._knownSessionEntryPosition = this.sessionManager.getCommittedEntryCount();
+	}
+
+	/** A host append announced by other events (or none); its committed record is not announced again. */
+	private _suppressEntryAnnouncement(entryId: string): void {
+		this._announcedSessionEntryIds.add(entryId);
+	}
+
+	/** Announce a host append at once, before its record is committed; the cursor does not announce it again. */
+	private _announceEntry(entry: SessionEntry): void {
+		this._suppressEntryAnnouncement(entry.id);
+		this._emit({ type: "entry_appended", entry });
 	}
 
 	private _refreshFinalizedContext(): void {
@@ -2896,7 +2914,7 @@ export class AgentSession {
 			appMessage.display,
 			appMessage.details,
 		);
-		this._knownSessionEntryIds.add(entryId);
+		this._suppressEntryAnnouncement(entryId);
 		this._refreshFinalizedContext();
 		this._hostAnnouncedCustom.push(customMessageKey(appMessage));
 		this._emit({ type: "message_start", message: appMessage });
@@ -3346,9 +3364,8 @@ export class AgentSession {
 		for (const targetId of targetIds) {
 			if (!targetId) continue;
 			const editId = this.sessionManager.appendContextEdit(targetId, null);
-			this._knownSessionEntryIds.add(editId);
 			const entry = this.sessionManager.getEntry(editId);
-			if (entry) this._emit({ type: "entry_appended", entry });
+			if (entry) this._announceEntry(entry);
 		}
 		this._refreshFinalizedContext();
 	}
@@ -3528,7 +3545,7 @@ export class AgentSession {
 			fromExtension,
 			usage,
 		);
-		this._knownSessionEntryIds.add(entryId);
+		this._suppressEntryAnnouncement(entryId);
 		await this.sessionManager.flush();
 		this._refreshFinalizedContext();
 		if (afterPersist) await afterPersist();
@@ -3891,9 +3908,7 @@ export class AgentSession {
 				appendEntry: (customType, data) => {
 					const entryId = this.sessionManager.appendCustomEntry(customType, data);
 					const entry = this.sessionManager.getEntry(entryId);
-					if (entry) {
-						this._emit({ type: "entry_appended", entry });
-					}
+					if (entry) this._announceEntry(entry);
 				},
 				setSessionName: (name) => {
 					this.setSessionName(name);

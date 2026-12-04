@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentSessionEvent } from "../../src/core/agent-session.ts";
+import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { createHarness } from "./harness.ts";
 
@@ -123,6 +124,39 @@ describe("incremental event synchronization", () => {
 			harness.cleanup();
 		}
 	});
+	it.each([false, true])(
+		"announces an extension's appended entry once and forgets it once committed (persist=%s)",
+		async (persist) => {
+			const directory = persist ? mkdtempSync(join(tmpdir(), "nek-announce-")) : undefined;
+			let api: ExtensionAPI | undefined;
+			const harness = await createHarness({
+				...(directory === undefined ? {} : { sessionManager: SessionManager.create(directory, directory) }),
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+					},
+				],
+			});
+			try {
+				await harness.session.bindExtensions({ mode: "print" });
+				harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+				await harness.session.prompt("first question");
+				api!.appendEntry("probe.notified", {});
+				await harness.session.prompt("second question");
+				await harness.session.waitForIdle();
+				const notices = harness
+					.eventsOfType("entry_appended")
+					.filter((event) => event.entry.type === "custom" && event.entry.customType === "probe.notified");
+				expect(notices).toHaveLength(1);
+				// Only announcements still awaiting their committed records are remembered, not every entry ID.
+				expect(Reflect.get(harness.session, "_announcedSessionEntryIds").size).toBe(0);
+			} finally {
+				await harness.session.dispose();
+				harness.cleanup();
+				if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
 	it("announces a committed entry once even if another consumer refreshed first", async () => {
 		const harness = await createHarness();
 		try {
