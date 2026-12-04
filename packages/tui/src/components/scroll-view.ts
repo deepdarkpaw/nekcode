@@ -186,6 +186,11 @@ export class ScrollView extends Container {
 		}
 	}
 
+	keepScrollAnchor(rows: number): void {
+		if (this.followingEnd || rows === 0) return;
+		this.currentScrollTop = Math.max(0, this.currentScrollTop + Math.trunc(rows));
+	}
+
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void {
 		this.contentHeight = Math.max(0, Math.floor(contentHeight));
 		this.currentViewportHeight = Math.max(0, Math.floor(viewportHeight));

@@ -14,6 +14,7 @@ import {
 	getScrollViewBox,
 	getScrollViewsAt,
 	type LayoutFrame,
+	type ProgressiveLayout,
 	renderLayoutFrame,
 	type ScrollbarGeometry,
 } from "./layout.ts";
@@ -249,6 +250,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly onRightClickPaste?: () => void;
 	private copyOnSelect: boolean;
 	private readonly copySelection?: (text: string) => Promise<boolean | string>;
+	/**
+	 * Progressive layout. Above 0, a frame lays out the rows on screen of a scroll view whose content is a plain
+	 * container at the current width first, and its other children only for this many milliseconds; the following
+	 * frames continue until all of them are laid out (see `Container.renderProgressive`). Meanwhile content off
+	 * screen keeps its earlier layout, which the scrollbar and search see; rows added or removed above the screen keep
+	 * the rows on screen, and a selection with the screen; a selection reaching off screen is cleared when the layout
+	 * there changes. 0 (the default) lays out all content in every frame.
+	 */
+	progressiveLayoutMs = 0;
+	private progressiveStamp = 0;
 
 	constructor(
 		terminal: Terminal,
@@ -1694,6 +1705,46 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.standInShown = true;
 	}
 
+	/** The progressive layout of a frame that may spend `budgetMs` off screen, or none when it is disabled. */
+	private startProgressiveLayout(budgetMs: number): ProgressiveLayout | undefined {
+		if (this.progressiveLayoutMs <= 0) return undefined;
+		this.progressiveStamp += 1;
+		return {
+			frame: { deadline: performance.now() + budgetMs, stamp: this.progressiveStamp },
+			pending: false,
+			scrolls: new Map(),
+		};
+	}
+
+	/**
+	 * Keep a selection on its text while a progressive frame moved rows: rows added or removed above the screen move
+	 * it with the screen, and a selection reaching off screen is cleared when the layout there changed.
+	 */
+	private followProgressiveLayout(progressive: ProgressiveLayout | undefined): void {
+		const scrollView = this.selectionAnchor?.scrollView;
+		const moved = scrollView === undefined ? undefined : progressive?.scrolls.get(scrollView);
+		if (moved === undefined) return;
+		const onScreen = (point: SelectionPoint | undefined): boolean =>
+			point === undefined || (point.row >= moved.top && point.row < moved.top + moved.rows);
+		if (moved.reflowed && !(onScreen(this.selectionAnchor) && onScreen(this.selectionFocus))) {
+			this.clearTextSelection();
+			this.lastClick = undefined;
+			return;
+		}
+		if (moved.shift === 0) return;
+		const shift = <T extends { row: number; scrollView?: ScrollView }>(point: T): T =>
+			point.scrollView === scrollView ? { ...point, row: point.row + moved.shift } : point;
+		if (this.selectionAnchor) this.selectionAnchor = shift(this.selectionAnchor);
+		if (this.selectionFocus) this.selectionFocus = shift(this.selectionFocus);
+		if (this.selectionInitialRange) {
+			this.selectionInitialRange = {
+				start: shift(this.selectionInitialRange.start),
+				end: shift(this.selectionInitialRange.end),
+			};
+		}
+		if (this.lastClick) this.lastClick = shift(this.lastClick);
+	}
+
 	protected override doRender(): void {
 		if (this.stopped || !this.altScreenActive) return;
 		const width = Math.max(1, this.terminal.columns);
@@ -1703,10 +1754,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return;
 		}
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		let nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
+		let progressive = this.startProgressiveLayout(this.progressiveLayoutMs);
+		let nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender(), progressive);
+		this.followProgressiveLayout(progressive);
 		if (this.refreshSearch(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
+			const pending = progressive?.pending === true;
+			// The search moved the viewport: lay out the new one, with no time for anything else.
+			progressive = this.startProgressiveLayout(0);
+			nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender(), progressive);
+			this.followProgressiveLayout(progressive);
+			if (progressive && pending) progressive.pending = true;
 		}
+		// Off-screen content still waits for its layout: continue in the next frame.
+		if (progressive?.pending) this.requestRender();
 		let screen = nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, ""));
 		screen = this.applySearchHighlights(screen, nextLayout);
 		screen = this.compositeScrollToEndIndicator(screen, nextLayout, width);

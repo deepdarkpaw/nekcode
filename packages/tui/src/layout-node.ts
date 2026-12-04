@@ -29,8 +29,11 @@ export interface ScrollLayoutState {
 	readonly primary: boolean;
 	readonly overscroll: "chain" | "contain";
 	readonly viewportHeight: number;
+	readonly isFollowingEnd: boolean;
 	getContentWidth(width: number): number;
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void;
+	/** Keep the rows on screen in place after `rows` rows were added (negative: removed) above them. */
+	keepScrollAnchor(rows: number): void;
 }
 
 export interface ScrollLayoutNode {

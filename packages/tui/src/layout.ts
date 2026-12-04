@@ -2,7 +2,7 @@ import type { ScrollView } from "./components/scroll-view.ts";
 import { allocateStackSizes, visibleStackEntries } from "./components/stack.ts";
 import { getLayoutNode } from "./layout-node.ts";
 import { cropKittyImageLine, getKittyImageMetadata, isImageLine } from "./terminal-image.ts";
-import { type Component, CURSOR_MARKER, compositeTuiLine } from "./tui.ts";
+import { type Component, CURSOR_MARKER, compositeTuiLine, isPlainContainer, type ProgressiveFrame } from "./tui.ts";
 import {
 	extractAnsiCode,
 	getActiveBackgroundAnsi,
@@ -50,11 +50,34 @@ export interface ScrollbarGeometry {
 	maxScrollTop: number;
 }
 
+/** What a progressive frame did to one scroll view's content (see {@link ProgressiveLayout}). */
+export interface ProgressiveScroll {
+	/** The viewport before this frame: its first content row (with no shift applied) and its height. */
+	readonly top: number;
+	readonly rows: number;
+	/** Rows added (negative: removed) above the viewport's top row; `scrollTop` moved with them. */
+	readonly shift: number;
+	/** Content outside the viewport was laid out again at another height. */
+	readonly reflowed: boolean;
+}
+
+/**
+ * Progressive layout of one frame: scroll views whose content is a plain container lay out their viewport at the
+ * new width, and the rest only while the frame's time lasts (see `Container.renderProgressive`).
+ */
+export interface ProgressiveLayout {
+	readonly frame: ProgressiveFrame;
+	/** Some content still shows earlier renders outside its viewport: another frame should continue. */
+	pending: boolean;
+	readonly scrolls: Map<ScrollView, ProgressiveScroll>;
+}
+
 interface LayoutContext {
 	viewport: { width: number; height: number };
 	renderCache: Map<Component, Map<number, string[]>>;
 	requestRender: () => void;
 	primaryScrollView: ScrollView | undefined;
+	progressive: ProgressiveLayout | undefined;
 }
 
 function intersect(a: LayoutRect, b: LayoutRect): LayoutRect {
@@ -134,8 +157,29 @@ function layoutComponent(
 	}
 
 	if (node.type === "scroll") {
-		const previousScrollTop = node.state.scrollTop;
 		const contentWidth = node.state.getContentWidth(safeWidth);
+		const progressive = context.progressive;
+		if (progressive !== undefined && height !== undefined && isPlainContainer(node.component)) {
+			const top = node.state.scrollTop;
+			const rows = Math.max(0, Math.floor(height));
+			const following = node.state.isFollowingEnd;
+			const result = node.component.renderProgressive(
+				contentWidth,
+				{ top: following ? "end" : top, rows },
+				progressive.frame,
+			);
+			let widths = context.renderCache.get(node.component);
+			if (!widths) {
+				widths = new Map<number, string[]>();
+				context.renderCache.set(node.component, widths);
+			}
+			widths.set(Math.max(1, Math.floor(contentWidth)), result.lines);
+			if (result.pending) progressive.pending = true;
+			const shift = following ? 0 : result.shift;
+			node.state.keepScrollAnchor(shift);
+			progressive.scrolls.set(node.state as ScrollView, { top, rows, shift, reflowed: result.reflowed });
+		}
+		const previousScrollTop = node.state.scrollTop;
 		const childBox = layoutComponent(
 			context,
 			node.component,
@@ -433,6 +477,7 @@ export function renderLayoutFrame(
 	width: number,
 	height: number,
 	requestRender: () => void,
+	progressive?: ProgressiveLayout,
 ): LayoutFrame {
 	const safeWidth = Math.max(1, Math.floor(width));
 	const safeHeight = Math.max(1, Math.floor(height));
@@ -441,6 +486,7 @@ export function renderLayoutFrame(
 		renderCache: new Map(),
 		requestRender,
 		primaryScrollView: undefined,
+		progressive,
 	};
 	const rootBox = layoutComponent(context, root, 0, 0, safeWidth, safeHeight, {
 		x: 0,
