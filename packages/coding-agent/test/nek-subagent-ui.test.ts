@@ -79,7 +79,12 @@ function assertFits(component: Component, widths: readonly number[] = [40, 80, 1
 }
 
 function renderCard(overrides: Partial<SubagentRecord>, options = collapsed, isPartial = false): Component {
-	const details: SubagentToolData = { subagent: record(overrides) };
+	return renderRecordCard(record(overrides), options, isPartial);
+}
+
+/** Card of exactly this record object, as the registry keeps it and changes it in place. */
+function renderRecordCard(subagent: SubagentRecord, options = collapsed, isPartial = false): Component {
+	const details: SubagentToolData = { subagent };
 	const context = renderContext({}, {});
 	context.isPartial = isPartial;
 	const component = subagentRenderers.renderResult?.(
@@ -101,6 +106,7 @@ describe("subagent card rendering", () => {
 				renderCard(
 					{
 						status: "running",
+						background: false,
 						activity: "read src/foo.ts",
 						lastActivityAt: NOW - 5_000,
 						usage: { input: 12_400, output: 3_400 },
@@ -155,9 +161,49 @@ describe("subagent card rendering", () => {
 		},
 	);
 
+	it("shows a running background card without anything that changes with time", () => {
+		initTheme("dark");
+		const live = record({
+			status: "running",
+			activity: "read src/foo.ts",
+			lastActivityAt: NOW - 5_000,
+			usage: { input: 12_400, output: 3_400 },
+		});
+		const card = renderRecordCard(live, collapsed, true);
+		const first = stripAnsi(card.render(120).join("\n"));
+		expect(first).toContain("◌ Map the caching layer  claude-sonnet-4 · generalPurpose · running in background");
+		expect(first).not.toContain("ago");
+		expect(first).not.toContain("12s");
+		// Later frames, a new activity, and more tokens leave the transcript card as it was.
+		vi.setSystemTime(NOW + 1_234);
+		live.activity = "bash npm test";
+		live.lastActivityAt = NOW + 1_000;
+		live.usage = { input: 20_000, output: 5_000 };
+		expect(stripAnsi(card.render(120).join("\n"))).toBe(first);
+	});
+
+	it("keeps the lines of a card until something it shows changes", () => {
+		initTheme("dark");
+		const live = record({ status: "completed", endedAt: NOW - 3_000, finalText: "First result." });
+		const card = renderRecordCard(live, expanded);
+		const lines = card.render(80);
+		vi.setSystemTime(NOW + 5_000);
+		expect(card.render(80)).toBe(lines);
+		expect(card.render(60)).not.toBe(lines);
+		live.finalText = "## Second result\n\nUpdated.";
+		expect(stripAnsi(card.render(80).join("\n"))).toContain("Second result");
+
+		const foreground = record({ status: "running", background: false, startedAt: NOW - 1_000 });
+		const running = renderRecordCard(foreground, collapsed, true);
+		const before = stripAnsi(running.render(80).join("\n"));
+		vi.setSystemTime(NOW + 6_000);
+		expect(stripAnsi(running.render(80).join("\n"))).not.toBe(before);
+	});
+
 	it("collapses dynamic fields without flattening composed card rows or Markdown", () => {
 		initTheme("dark");
 		const running = renderCard({
+			background: false,
 			description: "running description\nwith a second line",
 			activity: "tool output\nwith a newline\tand tab",
 		});

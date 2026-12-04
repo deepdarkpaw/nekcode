@@ -131,6 +131,15 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private hardwareCursorRow = 0;
 	private maxLinesRendered = 0;
 	private previousViewportTop = 0;
+	/**
+	 * Lines of the last frame as components returned them, before `applyLineResets`, and what each became. A line
+	 * that comes back unchanged (components return the same strings) reuses its normalized form, so the diff compares
+	 * the same strings instead of normalizing and comparing every line of the history again.
+	 */
+	private previousRawLines: string[] = [];
+	private previousResetLines: string[] = [];
+	/** Whether the frame being rendered has image lines; without images, kitty bookkeeping is skipped. */
+	private frameHasImages = false;
 
 	captureRenderState(): TuiMainScreenRenderState {
 		return {
@@ -156,6 +165,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	protected override resetRenderState(): void {
+		this.previousRawLines = [];
+		this.previousResetLines = [];
 		this.previousLines = [];
 		this.previousWidth = -1;
 		this.previousHeight = -1;
@@ -175,7 +186,29 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.terminal.write("\r\n");
 	}
 
+	protected override applyLineResets(lines: string[]): string[] {
+		const raw = lines.slice();
+		const previousRaw = this.previousRawLines;
+		const previousReset = this.previousResetLines;
+		let hasImages = false;
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i]!;
+			if (line === previousRaw[i]) {
+				const reset = previousReset[i]!;
+				lines[i] = reset;
+				// Image lines are the only ones left as they are.
+				if (reset === line) hasImages = true;
+			} else if (isImageLine(line)) hasImages = true;
+			else lines[i] = this.resetLine(line);
+		}
+		this.previousRawLines = raw;
+		this.previousResetLines = lines.slice();
+		this.frameHasImages = hasImages;
+		return lines;
+	}
+
 	private collectKittyImageIds(lines: string[]): Set<number> {
+		if (!this.frameHasImages) return new Set();
 		const ids = new Set<number>();
 		for (const line of lines) {
 			for (const id of extractKittyImageIds(line)) {
@@ -244,8 +277,39 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		return this.deleteKittyImages(ids);
 	}
 
+	/**
+	 * For changes that start above the viewport: whether they were in place, so no line moved. They were if the rows
+	 * just above the viewport are unchanged and are not one repeated line (rows shifted by a block above that grew or
+	 * shrank would differ there). Returns the first changed row from the viewport top, -1 if none, or undefined when
+	 * lines may have moved (or images are involved) and everything must be redrawn.
+	 */
+	private firstChangeBelowInPlaceChanges(
+		newLines: string[],
+		firstChanged: number,
+		lastChanged: number,
+		viewportTop: number,
+	): number | undefined {
+		if (this.frameHasImages || this.previousKittyImageIds.size > 0 || newLines.length < viewportTop) return undefined;
+		let unchangedFrom = viewportTop;
+		while (unchangedFrom > firstChanged && newLines[unchangedFrom - 1] === this.previousLines[unchangedFrom - 1]) {
+			unchangedFrom--;
+		}
+		let varied = false;
+		for (let row = unchangedFrom + 1; row < viewportTop && !varied; row++) {
+			varied = newLines[row] !== newLines[row - 1];
+		}
+		if (!varied) return undefined;
+		for (let row = viewportTop; row <= lastChanged; row++) {
+			if (newLines[row] === this.previousLines[row]) continue;
+			// Only deletions in the viewport: let a full redraw handle the cursor.
+			return row < newLines.length ? row : undefined;
+		}
+		return -1;
+	}
+
 	protected doRender(): void {
-		if (this.stopped) return;
+		// The terminal reflows the screen itself while a burst of resizes settles.
+		if (this.stopped || this.isResizeSettling()) return;
 		const width = this.terminal.columns;
 		const height = this.terminal.rows;
 		const widthChanged = this.previousWidth !== 0 && this.previousWidth !== width;
@@ -319,13 +383,14 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		};
 
 		const redrawLogDirectory = process.env.PI_TUI_DEBUG_REDRAW === "1" ? this.logDirectory : undefined;
-		const logRedraw = (reason: string): void => {
+		const logRender = (kind: string, reason: string): void => {
 			if (redrawLogDirectory === undefined) return;
 			const logPath = path.join(redrawLogDirectory, "pi-tui-debug.log");
-			const msg = `[${new Date().toISOString()}] fullRender: ${reason} (prev=${this.previousLines.length}, new=${newLines.length}, height=${height})\n`;
+			const msg = `[${new Date().toISOString()}] ${kind}: ${reason} (prev=${this.previousLines.length}, new=${newLines.length}, height=${height})\n`;
 			fs.mkdirSync(path.dirname(logPath), { recursive: true });
 			fs.appendFileSync(logPath, msg);
 		};
+		const logRedraw = (reason: string): void => logRender("fullRender", reason);
 
 		// First render - just output everything without clearing (assumes clean screen)
 		if (this.previousLines.length === 0 && !widthChanged && !heightChanged) {
@@ -381,12 +446,12 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			}
 			lastChanged = newLines.length - 1;
 		}
-		if (firstChanged !== -1) {
+		if (firstChanged !== -1 && (this.frameHasImages || this.previousKittyImageIds.size > 0)) {
 			const expandedRange = this.expandChangedRangeForKittyImages(firstChanged, lastChanged, newLines);
 			firstChanged = expandedRange.firstChanged;
 			lastChanged = expandedRange.lastChanged;
 		}
-		const appendStart = appendedLines && firstChanged === this.previousLines.length && firstChanged > 0;
+		let appendStart = appendedLines && firstChanged === this.previousLines.length && firstChanged > 0;
 
 		// No changes - but still need to update hardware cursor position if it moved
 		if (firstChanged === -1) {
@@ -446,12 +511,26 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			return;
 		}
 
-		// Differential rendering can only touch what was actually visible.
-		// If the first changed line is above the previous viewport, we need a full redraw.
+		// Differential rendering can only touch what was actually visible. A change above the previous viewport
+		// that moved no lines (a timer or an async result in an earlier block) keeps its stale scrollback rows and
+		// only the viewport is drawn; otherwise everything is redrawn.
 		if (firstChanged < prevViewportTop) {
-			logRedraw(`firstChanged < viewportTop (${firstChanged} < ${prevViewportTop})`);
-			fullRender(true);
-			return;
+			const inViewport = this.firstChangeBelowInPlaceChanges(newLines, firstChanged, lastChanged, prevViewportTop);
+			if (inViewport === undefined) {
+				logRedraw(`firstChanged < viewportTop (${firstChanged} < ${prevViewportTop})`);
+				fullRender(true);
+				return;
+			}
+			logRender("viewportRender", `kept stale rows ${firstChanged}-${prevViewportTop - 1} above the viewport`);
+			if (inViewport === -1) {
+				this.positionHardwareCursor(cursorPos, newLines.length);
+				this.previousLines = newLines;
+				this.previousViewportTop = prevViewportTop;
+				this.previousHeight = height;
+				return;
+			}
+			firstChanged = inViewport;
+			appendStart = appendedLines && firstChanged === this.previousLines.length && firstChanged > 0;
 		}
 
 		// Render from first changed line to end

@@ -72,6 +72,8 @@ describe("createInteractiveTui", () => {
 		});
 		expect(altTui.mode).toBe("fullscreen");
 		expect(isViewportTUI(altTui)).toBe(true);
+		// Both renderers settle bursts of resizes before laying out a long transcript again.
+		expect([mainTui.resizeDebounceMs, altTui.resizeDebounceMs]).toEqual([100, 100]);
 		altTui.start();
 		await altTerminal.waitForRender();
 		expect(altTerminal.writes.some((write) => write.includes("\x1b[?1049h"))).toBe(true);
