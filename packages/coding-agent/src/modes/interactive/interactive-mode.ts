@@ -20,7 +20,6 @@ import * as TuiLayouts from "@earendil-works/pi-tui";
 import {
 	type Component,
 	Container,
-	fuzzyFilter,
 	Markdown,
 	Spacer,
 	setCapabilityOverrides,
@@ -61,8 +60,12 @@ import { createAutocompleteProvider, wrapAutocompleteProvider } from "../shared/
 import { loginArgumentCompletions } from "../shared/commands/auth-commands.ts";
 import { showForkSelector } from "../shared/commands/branch-commands.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
-import { showModelSelector } from "../shared/commands/model-commands.ts";
-import { resumeSession, showSessionSelector, showTreeSelector } from "../shared/commands/navigation-commands.ts";
+import {
+	modelArgumentCompletions,
+	showModelSelector,
+	thinkingArgumentCompletions,
+} from "../shared/commands/model-commands.ts";
+import { showSessionSelector, showTreeSelector } from "../shared/commands/navigation-commands.ts";
 import { debugCommand, newCommand } from "../shared/commands/session-commands.ts";
 import type { SettingsEffect } from "../shared/commands/settings-command.ts";
 import { EscapeHandlerStack } from "../shared/escape-stack.ts";
@@ -89,6 +92,7 @@ import {
 	submitPrompt,
 } from "../shared/prompt-input.ts";
 import { reloadSession } from "../shared/reload.ts";
+import { bindSessionExtensions } from "../shared/session-binding.ts";
 import { createStartupHeader } from "../shared/startup-header.ts";
 import {
 	containerSink,
@@ -113,7 +117,6 @@ import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { InteractiveExtensionUI } from "./extension-ui-host.ts";
 import { editInExternalEditor } from "./external-editor.ts";
-import { getModelSearchText } from "./model-search.ts";
 import * as PendingInput from "./pending-input.ts";
 import { ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, isAnthropicSubscriptionAuthKey } from "./session-notices.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
@@ -133,17 +136,6 @@ import { createInteractiveTui, createInteractiveTuiReference } from "./tui-rende
 export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
 export { formatResumeCommand } from "../shared/process-lifecycle.ts";
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
-
-function createFuzzyAutocompleteItems<T>(
-	items: T[],
-	prefix: string,
-	getSearchText: (item: T) => string,
-	toAutocompleteItem: (item: T) => AutocompleteItem,
-): AutocompleteItem[] | null {
-	const filtered = fuzzyFilter(items, prefix, getSearchText);
-	if (filtered.length === 0) return null;
-	return filtered.map(toAutocompleteItem);
-}
 
 /**
  * Options for InteractiveMode initialization.
@@ -423,51 +415,14 @@ export class InteractiveMode {
 			...(command.argumentHint && { argumentHint: command.argumentHint }),
 		}));
 
-		const modelCommand = slashCommands.find((command) => command.name === "model");
-		if (modelCommand) {
-			modelCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null => {
-				const models =
-					this.session.scopedModels.length > 0
-						? this.session.scopedModels.map((s) => s.model)
-						: this.session.modelRuntime.getAvailableSnapshot();
-
-				if (models.length === 0) return null;
-
-				// Create items with provider/id format
-				const items = models.map((m) => ({
-					id: m.id,
-					provider: m.provider,
-					name: m.name,
-					label: `${m.provider}/${m.id}`,
-				}));
-
-				return createFuzzyAutocompleteItems(items, prefix, getModelSearchText, (item) => ({
-					value: item.label,
-					label: item.id,
-					description: item.provider,
-				}));
-			};
-		}
-
-		const thinkingCommand = slashCommands.find((command) => command.name === "thinking");
-		if (thinkingCommand) {
-			thinkingCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null => {
-				return createFuzzyAutocompleteItems(
-					this.session.getAvailableThinkingLevels(),
-					prefix,
-					(level) => level,
-					(level) => ({
-						value: level,
-						label: level,
-					}),
-				);
-			};
-		}
-
-		const loginCommand = slashCommands.find((command) => command.name === "login");
-		if (loginCommand) {
-			loginCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
-				loginArgumentCompletions({ session: this.session }, prefix);
+		const completions: Record<string, (prefix: string) => AutocompleteItem[] | null> = {
+			model: (prefix) => modelArgumentCompletions({ session: this.session }, prefix),
+			thinking: (prefix) => thinkingArgumentCompletions({ session: this.session }, prefix),
+			login: (prefix) => loginArgumentCompletions({ session: this.session }, prefix),
+		};
+		for (const command of slashCommands) {
+			const complete = completions[command.name];
+			if (complete) command.getArgumentCompletions = complete;
 		}
 
 		return createAutocompleteProvider({
@@ -923,71 +878,13 @@ export class InteractiveMode {
 	 * Initialize the extension system with TUI-based UI context.
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
-		const uiContext = this.extensionUI.createContext();
-		await this.session.bindExtensions({
-			uiContext,
-			mode: "tui",
-			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			commandContextActions: {
-				waitForIdle: () => this.session.waitForIdle(),
-				newSession: async (options) => {
-					this.status.clear();
-					try {
-						return await this.runtimeHost.newSession(options);
-					} catch (error: unknown) {
-						return this.lifecycle.handleFatalRuntimeError("Failed to create session", error);
-					}
-				},
-				fork: async (entryId, options) => {
-					try {
-						const result = await this.runtimeHost.fork(entryId, options);
-						if (!result.cancelled) {
-							this.editor.setText(result.selectedText ?? "");
-							this.showStatus("Forked to new session");
-						}
-						return { cancelled: result.cancelled };
-					} catch (error: unknown) {
-						return this.lifecycle.handleFatalRuntimeError("Failed to fork session", error);
-					}
-				},
-				navigateTree: async (targetId, options) => {
-					const result = await this.session.navigateTree(targetId, {
-						summarize: options?.summarize,
-						customInstructions: options?.customInstructions,
-						replaceInstructions: options?.replaceInstructions,
-						label: options?.label,
-					});
-					if (result.cancelled) {
-						return { cancelled: true };
-					}
-
-					this.chatContainer.clear();
-					this.renderInitialMessages();
-					if (result.editorText && !this.editor.getText().trim()) {
-						this.editor.setText(result.editorText);
-					}
-					this.showStatus("Navigated to selected point");
-					void this.flushCompactionQueue({ willRetry: false });
-					return { cancelled: false };
-				},
-				switchSession: async (sessionPath, options) => {
-					return resumeSession(this.createSharedCommandContext(), sessionPath, options);
-				},
-				reload: async () => {
-					await this.handleReloadCommand();
-				},
-			},
-			shutdownHandler: () => {
-				this.lifecycle.shutdownRequested = true;
-				if (this.session.isIdle) {
-					void this.lifecycle.shutdown();
-				}
-			},
-			onError: (error) => {
-				this.extensionUI.showExtensionError(error.extensionPath, error.error, error.stack);
-			},
+		await bindSessionExtensions({
+			commandContext: () => this.createSharedCommandContext(),
+			uiContext: this.extensionUI.createContext(),
+			lifecycle: this.lifecycle,
+			abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+			reload: () => this.handleReloadCommand(),
+			showExtensionError: (path, error, stack) => this.extensionUI.showExtensionError(path, error, stack),
 		});
 
 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);

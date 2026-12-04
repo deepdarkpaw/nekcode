@@ -130,6 +130,7 @@ import {
 	submitPrompt,
 } from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
 import { reloadSession } from "@earendil-works/pi-coding-agent/modes/shared/reload";
+import { bindSessionExtensions } from "@earendil-works/pi-coding-agent/modes/shared/session-binding";
 import { createStartupHeader } from "@earendil-works/pi-coding-agent/modes/shared/startup-header";
 import {
 	createTranscriptState,
@@ -713,68 +714,13 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private async bindCurrentSessionExtensions(): Promise<void> {
-		await this.session.bindExtensions({
+		await bindSessionExtensions({
+			commandContext: () => this.commandContext(),
 			uiContext: this.createExtensionUIContext(),
-			mode: "tui",
-			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			commandContextActions: {
-				waitForIdle: () => this.session.waitForIdle(),
-				newSession: async (sessionOptions) => {
-					this.clearStatusIndicator();
-					try {
-						return await this.runtimeHost.newSession(sessionOptions);
-					} catch (error) {
-						return this.handleFatalRuntimeError("Failed to create session", error);
-					}
-				},
-				fork: async (entryId, forkOptions) => {
-					try {
-						const result = await this.runtimeHost.fork(entryId, forkOptions);
-						if (!result.cancelled) {
-							this.currentEditor.setText(result.selectedText ?? "");
-							this.showStatus("Forked to new session");
-						}
-						return { cancelled: result.cancelled };
-					} catch (error) {
-						return this.handleFatalRuntimeError("Failed to fork session", error);
-					}
-				},
-				navigateTree: async (targetId, navigateOptions) => {
-					const result = await this.session.navigateTree(targetId, {
-						summarize: navigateOptions?.summarize,
-						customInstructions: navigateOptions?.customInstructions,
-						replaceInstructions: navigateOptions?.replaceInstructions,
-						label: navigateOptions?.label,
-					});
-					if (result.cancelled) return { cancelled: true };
-					this.transcript.clear();
-					this.renderInitialMessages();
-					if (result.editorText && !this.currentEditor.getText().trim()) {
-						this.currentEditor.setText(result.editorText);
-					}
-					this.showStatus("Navigated to selected point");
-					void this.flushCompactionQueue({ willRetry: false });
-					return { cancelled: false };
-				},
-				switchSession: async (sessionPath, switchOptions) => {
-					try {
-						return await this.runtimeHost.switchSession(sessionPath, {
-							...switchOptions,
-							projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
-						});
-					} catch (error) {
-						return this.handleFatalRuntimeError("Failed to switch session", error);
-					}
-				},
-				reload: () => this.reload(),
-			},
-			shutdownHandler: () => {
-				this.lifecycle.shutdownRequested = true;
-				if (this.session.isIdle) void this.shutdown();
-			},
-			onError: (error) => this.showExtensionError(error.extensionPath, error.error, error.stack),
+			lifecycle: this.lifecycle,
+			abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+			reload: () => this.reload(),
+			showExtensionError: (path, error, stack) => this.showExtensionError(path, error, stack),
 		});
 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
 		this.setupAutocompleteProvider();

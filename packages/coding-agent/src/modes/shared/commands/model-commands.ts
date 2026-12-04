@@ -5,6 +5,7 @@
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { type AutocompleteItem, fuzzyFilter } from "@earendil-works/pi-tui";
 import { APP_NAME } from "../../../config.ts";
 import { DEFAULT_THINKING_LEVEL } from "../../../core/defaults.ts";
 import { findExactModelReferenceMatch, resolveModelScopeFromModels } from "../../../core/model-resolver.ts";
@@ -14,6 +15,7 @@ import { ScopedModelsSelectorComponent } from "../../interactive/components/scop
 import { ThinkingSelectorComponent } from "../../interactive/components/thinking-selector.ts";
 import { TrustSelectorComponent } from "../../interactive/components/trust-selector.ts";
 import { refreshModelCatalogs } from "../../interactive/model-catalog-refresh.ts";
+import { getModelSearchText } from "../../interactive/model-search.ts";
 import type {
 	CommandContext,
 	CommandDialogContext,
@@ -362,3 +364,31 @@ export const trustCommand: SharedCommand = {
 		});
 	},
 };
+
+/** `/model` argument completions: scoped models, else every available model; null when nothing matches. */
+export function modelArgumentCompletions(
+	ctx: Pick<CommandContext, "session">,
+	prefix: string,
+): AutocompleteItem[] | null {
+	const models =
+		ctx.session.scopedModels.length > 0
+			? ctx.session.scopedModels.map((entry) => entry.model)
+			: ctx.session.modelRuntime.getAvailableSnapshot();
+	const matches = fuzzyFilter([...models], prefix, (model) => getModelSearchText(model));
+	if (matches.length === 0) return null;
+	return matches.map((model) => ({
+		value: `${model.provider}/${model.id}`,
+		label: model.id,
+		description: model.provider,
+	}));
+}
+
+/** `/thinking` argument completions: the levels the current model supports; null when nothing matches. */
+export function thinkingArgumentCompletions(
+	ctx: Pick<CommandContext, "session">,
+	prefix: string,
+): AutocompleteItem[] | null {
+	const matches = fuzzyFilter(ctx.session.getAvailableThinkingLevels(), prefix, (level) => level);
+	if (matches.length === 0) return null;
+	return matches.map((level) => ({ value: level, label: level }));
+}
