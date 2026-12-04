@@ -63,10 +63,7 @@ import {
 	WorkingStatusIndicator,
 } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
 import { editInExternalEditor } from "@earendil-works/pi-coding-agent/modes/interactive/external-editor";
-import {
-	formatResumeCommand,
-	type InteractiveModeOptions,
-} from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
+import type { InteractiveModeOptions } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import type { InteractiveModeLike } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode-factory";
 import * as PendingInput from "@earendil-works/pi-coding-agent/modes/interactive/pending-input";
 import {
@@ -118,16 +115,9 @@ import {
 	setExtensionWidget,
 	type TerminalInputSubscription,
 } from "@earendil-works/pi-coding-agent/modes/shared/extension-ui";
-import {
-	crashExtensionHint,
-	crashReportInstructions,
-	exitForDeadTerminal,
-	exitForUncaughtException,
-	recordCrashSafely,
-	registerProcessLifecycleHandlers,
-	suspendToBackground,
-} from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
+import { suspendToBackground } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
 import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/shared/loaded-resources";
+import { ProcessLifecycle } from "@earendil-works/pi-coding-agent/modes/shared/process-lifecycle";
 import {
 	createPromptInputState,
 	flushCompactionQueue,
@@ -320,13 +310,26 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private unsubscribe: (() => void) | undefined;
 	private initialized = false;
 	private stopped = false;
-	private isShuttingDown = false;
-	private shutdownRequested = false;
 	private anthropicSubscriptionWarningShown = false;
 	private autoTrustOnReloadCwd: string | undefined;
 	private progressInterval: ReturnType<typeof setInterval> | undefined;
 	private hardwareCursorShown = false;
-	private signalCleanupHandlers: Array<() => void> = [];
+	/** Shutdown, signals, crashes and the fatal-error exit (shared with the built-in TUI). */
+	private readonly lifecycle = new ProcessLifecycle({
+		disposeRuntime: () => this.runtimeHost.dispose(),
+		session: () => this.session,
+		disableThemeSync: () => this.themeController.disableAutoSync(),
+		drainInput: async () => {},
+		stop: () => this.stop(),
+		stopAfterFatalError: () => this.stop("transcript"),
+		restoreTerminalOnCrash: () => this.rendererHost.destroy(),
+		afterInteractiveDispose: () => stopThemeWatcher(),
+		dimResumeLabel: (text) => theme.fg("dim", text),
+		showError: (message) => this.showError(message),
+		addFatalNote: (text) => {
+			if (this.ui) this.transcript.chat.addChild(new Text(text, this.outputPad, 0));
+		},
+	});
 	private readonly keyHandler = (key: KeyEvent): void => this.handleGlobalKey(key);
 
 	constructor(runtimeHost: AgentSessionRuntime, options: InteractiveModeOptions, rendererHost: RendererHost) {
@@ -463,7 +466,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	async init(): Promise<void> {
 		if (this.initialized) return;
 		this.initialized = true;
-		this.registerSignalHandlers();
+		this.lifecycle.register();
 		const renderer = await this.rendererHost.get();
 		const shell = new Shell(renderer, this.currentUiTheme);
 		renderer.root.add(shell.root);
@@ -666,94 +669,16 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.themeController.dispose();
 		this.tui.stop();
 		this.rendererHost.destroy();
-		this.unregisterSignalHandlers();
+		this.lifecycle.unregister();
 		if (exitLines.length > 0) process.stdout.write(`${exitLines.join("\n")}\n`);
 	}
 
 	async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
-		if (this.isShuttingDown) return;
-		this.isShuttingDown = true;
-		if (options?.fromSignal) {
-			// Emit extension cleanup (session_shutdown) before touching the terminal.
-			await this.runtimeHost.dispose();
-			this.themeController.disableAutoSync();
-			this.stop();
-			process.exit(0);
-		}
-		this.themeController.disableAutoSync();
-		this.stop();
-		await this.runtimeHost.dispose();
-		stopThemeWatcher();
-		const resumeCommand = formatResumeCommand(this.sessionManager);
-		if (resumeCommand) process.stdout.write(`${theme.fg("dim", "To resume this session:")} ${resumeCommand}\n`);
-		process.exit(0);
+		await this.lifecycle.shutdown(options);
 	}
 
-	async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
-		this.showError(`${prefix}: ${errorText(error)}`);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint && this.ui) {
-			this.transcript.chat.addChild(new Text(theme.fg("warning", extensionHint), this.outputPad, 0));
-		}
-		if (this.recordCrash("fatal_error", error) && this.ui) {
-			this.transcript.chat.addChild(new Text(theme.fg("muted", this.crashReportInstructions()), this.outputPad, 0));
-		}
-		stopThemeWatcher();
-		this.stop("transcript");
-		process.exit(1);
-	}
-
-	private getCrashExtensionHint(error: unknown): string | undefined {
-		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
-	}
-
-	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		return recordCrashSafely(kind, error, () => ({
-			sessionFile: this.session.sessionFile,
-			cwd: this.sessionManager.getCwd(),
-		}));
-	}
-
-	private crashReportInstructions(): string {
-		return crashReportInstructions(this.session.sessionFile);
-	}
-
-	private registerSignalHandlers(): void {
-		this.unregisterSignalHandlers();
-		this.signalCleanupHandlers.push(
-			registerProcessLifecycleHandlers({
-				onSignal: () => void this.shutdown({ fromSignal: true }),
-				onDeadTerminal: () => this.emergencyTerminalExit(),
-				onUncaughtException: (error) => this.uncaughtCrash(error),
-			}),
-		);
-	}
-
-	private unregisterSignalHandlers(): void {
-		for (const cleanup of this.signalCleanupHandlers) cleanup();
-		this.signalCleanupHandlers = [];
-	}
-
-	private emergencyTerminalExit(): never {
-		this.isShuttingDown = true;
-		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
-	}
-
-	/** Restore the terminal before the process dies on an uncaught throw. */
-	private uncaughtCrash(error: Error): never {
-		if (this.isShuttingDown) process.exit(1);
-		this.isShuttingDown = true;
-		return exitForUncaughtException(error, {
-			unregister: () => this.unregisterSignalHandlers(),
-			restoreTerminal: () => this.rendererHost.destroy(),
-			extensionHint: (cause) => this.getCrashExtensionHint(cause),
-			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
-			crashReportInstructions: () => this.crashReportInstructions(),
-		});
-	}
-
-	private async checkShutdownRequested(): Promise<void> {
-		if (this.shutdownRequested) await this.shutdown();
+	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
+		return this.lifecycle.handleFatalRuntimeError(prefix, error);
 	}
 
 	private async runStartupFlows(phase: ModeStartupPhase): Promise<void> {
@@ -846,7 +771,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 				reload: () => this.reload(),
 			},
 			shutdownHandler: () => {
-				this.shutdownRequested = true;
+				this.lifecycle.shutdownRequested = true;
 				if (this.session.isIdle) void this.shutdown();
 			},
 			onError: (error) => this.showExtensionError(error.extensionPath, error.error, error.stack),
@@ -983,7 +908,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 					createUI: () => this.createExtensionUIContext(),
 					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
 					requestShutdown: () => {
-						this.shutdownRequested = true;
+						this.lifecycle.shutdownRequested = true;
 					},
 				}),
 			(message) => this.showError(message),
@@ -1419,7 +1344,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
 			updateTerminalTitle: () => mode.updateTerminalTitle(),
 			updateEditorBorderColor: () => mode.updateEditorBorderColor(),
-			checkShutdownRequested: () => mode.checkShutdownRequested(),
+			checkShutdownRequested: () => mode.lifecycle.checkShutdownRequested(),
 			flushCompactionQueue: (options) => mode.flushCompactionQueue(options),
 			showStatus: (message) => mode.showStatus(message),
 			showError: (message) => mode.showError(message),

@@ -4,8 +4,9 @@ import { join } from "node:path";
 import chalk from "chalk";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { APP_NAME } from "../../../src/config.ts";
+import type { AgentSession } from "../../../src/core/agent-session.ts";
 import type { SessionManager } from "../../../src/core/session-manager.ts";
-import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { ProcessLifecycle } from "../../../src/modes/shared/process-lifecycle.ts";
 
 // Regression for https://github.com/earendil-works/pi/issues/5080
 //
@@ -16,21 +17,6 @@ import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode
 // interactive quit path (Ctrl+D, /quit) keeps the opposite order to preserve
 // the final TUI frame.
 
-type ShutdownThis = {
-	isShuttingDown: boolean;
-	unregisterSignalHandlers: () => void;
-	runtimeHost: { dispose: () => Promise<void> };
-	ui: { terminal: { drainInput: (ms: number) => Promise<void> } };
-	themeController: { disableAutoSync: () => void };
-	stop: () => void;
-	sessionManager: SessionManager;
-};
-
-type InteractiveModePrototypeWithShutdown = {
-	shutdown(this: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void>;
-};
-
-const interactiveModePrototype = InteractiveMode.prototype as unknown;
 const tempDirs: string[] = [];
 const originalStdoutIsTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 
@@ -66,33 +52,36 @@ function restoreStdoutIsTTY(): void {
 	}
 }
 
-function createContext(order: string[], sessionManager = createSessionManager()): ShutdownThis {
-	return {
-		isShuttingDown: false,
-		unregisterSignalHandlers: vi.fn(),
-		runtimeHost: {
-			dispose: vi.fn(async () => {
-				order.push("dispose");
-			}),
-		},
-		ui: {
-			terminal: {
-				drainInput: vi.fn(async () => {
-					order.push("drainInput");
-				}),
-			},
-		},
-		themeController: { disableAutoSync: vi.fn() },
+/** The built-in TUI's lifecycle hooks, recording the order of the steps that matter. */
+function createContext(order: string[], sessionManager = createSessionManager()) {
+	const disposeRuntime = vi.fn(async () => {
+		order.push("dispose");
+	});
+	const lifecycle = new ProcessLifecycle({
+		disposeRuntime,
+		session: () => ({ sessionManager }) as AgentSession,
+		disableThemeSync: vi.fn(),
+		drainInput: vi.fn(async () => {
+			order.push("drainInput");
+		}),
 		stop: vi.fn(() => {
 			order.push("stop");
 		}),
-		sessionManager,
-	};
+		stopAfterFatalError: vi.fn(),
+		restoreTerminalOnCrash: vi.fn(),
+		dimResumeLabel: (text) => chalk.dim(text),
+		showError: vi.fn(),
+		addFatalNote: vi.fn(),
+	});
+	return { lifecycle, disposeRuntime };
 }
 
-async function callShutdown(context: ShutdownThis, options?: { fromSignal?: boolean }): Promise<void> {
+async function callShutdown(
+	context: { lifecycle: ProcessLifecycle },
+	options?: { fromSignal?: boolean },
+): Promise<void> {
 	try {
-		await (interactiveModePrototype as InteractiveModePrototypeWithShutdown).shutdown.call(context, options);
+		await context.lifecycle.shutdown(options);
 	} catch (error) {
 		if (!(error instanceof ProcessExitError)) throw error;
 	}
@@ -117,7 +106,7 @@ describe("InteractiveMode.shutdown ordering (#5080)", () => {
 		await callShutdown(context, { fromSignal: true });
 
 		expect(order).toEqual(["dispose", "drainInput", "stop"]);
-		expect(context.isShuttingDown).toBe(true);
+		expect(context.lifecycle.shuttingDown).toBe(true);
 	});
 
 	test("interactive quit stops the TUI before emitting session_shutdown", async () => {
@@ -175,11 +164,11 @@ describe("InteractiveMode.shutdown ordering (#5080)", () => {
 		}) as typeof process.exit);
 		const order: string[] = [];
 		const context = createContext(order);
-		context.isShuttingDown = true;
+		context.lifecycle.shuttingDown = true;
 
 		await callShutdown(context, { fromSignal: true });
 
 		expect(order).toEqual([]);
-		expect(context.runtimeHost.dispose).not.toHaveBeenCalled();
+		expect(context.disposeRuntime).not.toHaveBeenCalled();
 	});
 });

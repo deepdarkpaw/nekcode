@@ -48,7 +48,7 @@ import { FooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
-import type { SessionEntry, SessionManager } from "../../core/session-manager.ts";
+import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -73,17 +73,10 @@ import {
 	createShortcutContext,
 } from "../shared/extension-shortcuts.ts";
 import { adoptExtensionEditor } from "../shared/extension-ui.ts";
-import {
-	crashExtensionHint,
-	crashReportInstructions,
-	exitForDeadTerminal,
-	exitForUncaughtException,
-	recordCrashSafely,
-	registerProcessLifecycleHandlers,
-	suspendToBackground,
-} from "../shared/lifecycle.ts";
+import { suspendToBackground } from "../shared/lifecycle.ts";
 import { renderLoadedResources } from "../shared/loaded-resources.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
+import { ProcessLifecycle } from "../shared/process-lifecycle.ts";
 import {
 	createPromptInputState,
 	flushCompactionQueue,
@@ -132,36 +125,14 @@ import {
 	getMarkdownTheme,
 	onThemeChange,
 	setRegisteredThemes,
-	stopThemeWatcher,
 	theme,
 } from "./theme/theme.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
 export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
+export { formatResumeCommand } from "../shared/process-lifecycle.ts";
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
-
-function quoteIfNeeded(value: string): string {
-	if (value.length > 0 && !/[^a-zA-Z0-9_\-./~:@]/.test(value)) {
-		return value;
-	}
-	return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-export function formatResumeCommand(sessionManager: SessionManager): string | undefined {
-	if (!process.stdout.isTTY) return undefined;
-	if (!sessionManager.isPersisted()) return undefined;
-
-	const sessionFile = sessionManager.getSessionFile();
-	if (!sessionFile || !fs.existsSync(sessionFile)) return undefined;
-
-	const args = [APP_NAME];
-	if (!sessionManager.usesDefaultSessionDir()) {
-		args.push("--session-dir", quoteIfNeeded(sessionManager.getSessionDir()));
-	}
-	args.push("--session", sessionManager.getSessionId());
-	return args.join(" ");
-}
 
 function createFuzzyAutocompleteItems<T>(
 	items: T[],
@@ -265,7 +236,6 @@ export class InteractiveMode {
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
-	private signalCleanupHandlers: Array<() => void> = [];
 
 	// Track if editor is in bash mode (text starts with !)
 	private isBashMode = false;
@@ -285,8 +255,8 @@ export class InteractiveMode {
 
 	// Messages queued while compaction is running
 
-	// Shutdown state
-	private shutdownRequested = false;
+	/** Shutdown, signals, crashes and the fatal-error exit. */
+	private readonly lifecycle: ProcessLifecycle;
 
 	/** Extension dialogs, widgets, header/footer replacements and the extension UI context. */
 	private readonly extensionUI: InteractiveExtensionUI;
@@ -396,6 +366,18 @@ export class InteractiveMode {
 			showError: (message) => this.showError(message),
 			onChanged: () => this.updateEditorBorderColor(),
 			initialThemeSetting: options.initialThemeSetting,
+		});
+		this.lifecycle = new ProcessLifecycle({
+			disposeRuntime: () => this.runtimeHost.dispose(),
+			session: () => this.session,
+			disableThemeSync: () => this.themeController.disableAutoSync(),
+			drainInput: () => this.ui.terminal.drainInput(1000),
+			stop: () => this.stop(),
+			stopAfterFatalError: () => this.stop("transcript"),
+			restoreTerminalOnCrash: () => this.ui.stop(),
+			dimResumeLabel: (text) => chalk.dim(text),
+			showError: (message) => this.showError(message),
+			addFatalNote: (text) => this.chatContainer.addChild(new Text(text, this.outputPad, 0)),
 		});
 		this.extensionUI = new InteractiveExtensionUI({
 			ui: this.ui,
@@ -612,7 +594,7 @@ export class InteractiveMode {
 	async init(): Promise<void> {
 		if (this.isInitialized) return;
 
-		this.registerSignalHandlers();
+		this.lifecycle.register();
 
 		// Load changelog (only show new entries, skip for resumed sessions)
 		this.changelogMarkdown = this.getChangelogForDisplay();
@@ -955,7 +937,7 @@ export class InteractiveMode {
 					try {
 						return await this.runtimeHost.newSession(options);
 					} catch (error: unknown) {
-						return this.handleFatalRuntimeError("Failed to create session", error);
+						return this.lifecycle.handleFatalRuntimeError("Failed to create session", error);
 					}
 				},
 				fork: async (entryId, options) => {
@@ -967,7 +949,7 @@ export class InteractiveMode {
 						}
 						return { cancelled: result.cancelled };
 					} catch (error: unknown) {
-						return this.handleFatalRuntimeError("Failed to fork session", error);
+						return this.lifecycle.handleFatalRuntimeError("Failed to fork session", error);
 					}
 				},
 				navigateTree: async (targetId, options) => {
@@ -998,9 +980,9 @@ export class InteractiveMode {
 				},
 			},
 			shutdownHandler: () => {
-				this.shutdownRequested = true;
+				this.lifecycle.shutdownRequested = true;
 				if (this.session.isIdle) {
-					void this.shutdown();
+					void this.lifecycle.shutdown();
 				}
 			},
 			onError: (error) => {
@@ -1075,36 +1057,6 @@ export class InteractiveMode {
 		this.updateTerminalTitle();
 	}
 
-	private async handleFatalRuntimeError(prefix: string, error: unknown): Promise<never> {
-		const message = error instanceof Error ? error.message : String(error);
-		this.showError(`${prefix}: ${message}`);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint) {
-			this.chatContainer.addChild(new Text(theme.fg("warning", extensionHint), this.outputPad, 0));
-		}
-		if (this.recordCrash("fatal_error", error)) {
-			this.chatContainer.addChild(new Text(theme.fg("muted", this.crashReportInstructions()), this.outputPad, 0));
-		}
-		stopThemeWatcher();
-		this.stop("transcript");
-		process.exit(1);
-	}
-
-	private getCrashExtensionHint(error: unknown): string | undefined {
-		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
-	}
-
-	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		return recordCrashSafely(kind, error, () => ({
-			sessionFile: this.session.sessionFile,
-			cwd: this.session.sessionManager.getCwd(),
-		}));
-	}
-
-	private crashReportInstructions(): string {
-		return crashReportInstructions(this.session.sessionFile);
-	}
-
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
 		this.chatContainer.clear();
@@ -1141,7 +1093,7 @@ export class InteractiveMode {
 					createUI: () => this.extensionUI.createContext(),
 					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
 					requestShutdown: () => {
-						this.shutdownRequested = true;
+						this.lifecycle.shutdownRequested = true;
 					},
 				}),
 			(message) => this.showError(message),
@@ -1346,12 +1298,12 @@ export class InteractiveMode {
 			showWarning: (message) => this.showWarning(message),
 			showError: (message) => this.showError(message),
 			clearStatusIndicator: (kind) => this.status.clear(kind),
-			shutdown: () => this.shutdown(),
+			shutdown: () => this.lifecycle.shutdown(),
 			runtimeHost: this.runtimeHost,
 			confirm: (title, message) => this.extensionUI.confirm(title, message),
 			showEditorLoader: (message) =>
 				showLoaderInEditorSlot(this.ui, this.editorContainer, () => this.editor, message),
-			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+			handleFatalRuntimeError: (prefix, error) => this.lifecycle.handleFatalRuntimeError(prefix, error),
 			debugSnapshot: () => {
 				const width = this.ui.terminal.columns;
 				return { width, height: this.ui.terminal.rows, lines: this.ui.render(width) };
@@ -1490,7 +1442,7 @@ export class InteractiveMode {
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
 			updateTerminalTitle: () => mode.updateTerminalTitle(),
 			updateEditorBorderColor: () => mode.updateEditorBorderColor(),
-			checkShutdownRequested: () => mode.checkShutdownRequested(),
+			checkShutdownRequested: () => mode.lifecycle.checkShutdownRequested(),
 			flushCompactionQueue: (options) => mode.flushCompactionQueue(options),
 			showStatus: (message) => mode.showStatus(message),
 			showError: (message) => mode.showError(message),
@@ -1610,7 +1562,7 @@ export class InteractiveMode {
 	private handleCtrlC(): void {
 		const now = Date.now();
 		if (now - this.lastSigintTime < 500) {
-			void this.shutdown();
+			void this.lifecycle.shutdown();
 		} else {
 			this.clearEditor();
 			this.lastSigintTime = now;
@@ -1619,111 +1571,7 @@ export class InteractiveMode {
 
 	private handleCtrlD(): void {
 		// Only called when editor is empty (enforced by CustomEditor)
-		void this.shutdown();
-	}
-
-	/**
-	 * Gracefully shutdown the agent.
-	 * Stops the TUI before emitting shutdown events so extension UI cleanup cannot
-	 * repaint the final frame while the process is exiting.
-	 */
-	private isShuttingDown = false;
-
-	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
-		if (this.isShuttingDown) return;
-		this.isShuttingDown = true;
-		// Keep signal handlers registered until terminal cleanup has completed.
-		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
-		// dispatch and re-sends the signal if only its own listeners remain.
-
-		if (options?.fromSignal) {
-			// Signal-triggered shutdown (SIGTERM/SIGHUP). Emit extension cleanup
-			// (session_shutdown) BEFORE touching the terminal. Extension teardown
-			// such as removing sockets does not write to the tty, so it must not be
-			// skipped if a later terminal-restore write fails on a dead or stalled
-			// terminal. If the terminal is gone, the restore writes below emit EIO,
-			// which the stdout/stderr error handler turns into emergencyTerminalExit;
-			// the render loop is already idle, so this cannot hot-spin (see #4144).
-			await this.runtimeHost.dispose();
-			this.themeController.disableAutoSync();
-			await this.ui.terminal.drainInput(1000);
-			this.stop();
-			process.exit(0);
-		}
-
-		// Interactive quit (Ctrl+D, Ctrl+C, /quit, extension shutdown()). Stop the
-		// TUI before emitting shutdown events so extension UI cleanup cannot repaint
-		// the final frame while the process is exiting.
-		// Drain any in-flight Kitty key release events before stopping.
-		// This prevents escape sequences from leaking to the parent shell over slow SSH.
-		this.themeController.disableAutoSync();
-		await this.ui.terminal.drainInput(1000);
-
-		this.stop();
-		await this.runtimeHost.dispose();
-
-		const resumeCommand = formatResumeCommand(this.sessionManager);
-		if (resumeCommand) {
-			process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
-		}
-
-		process.exit(0);
-	}
-
-	private emergencyTerminalExit(): never {
-		this.isShuttingDown = true;
-		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
-	}
-
-	/**
-	 * Last-resort handler for uncaught exceptions. The TUI puts stdin into raw
-	 * mode and hides the cursor; without this handler, an uncaught throw from
-	 * anywhere (e.g. an extension's async `ChildProcess.on("exit")` callback)
-	 * tears down the process while leaving the terminal in raw mode with no
-	 * cursor, requiring `stty sane && reset` to recover.
-	 *
-	 * Unlike emergencyTerminalExit, the terminal is still alive here, so we
-	 * call ui.stop() to restore cooked mode, the cursor, and disable bracketed
-	 * paste / Kitty / modifyOtherKeys sequences.
-	 */
-	private uncaughtCrash(error: Error): never {
-		if (this.isShuttingDown) {
-			process.exit(1);
-		}
-		this.isShuttingDown = true;
-		return exitForUncaughtException(error, {
-			unregister: () => this.unregisterSignalHandlers(),
-			restoreTerminal: () => this.ui.stop(),
-			extensionHint: (cause) => this.getCrashExtensionHint(cause),
-			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
-			crashReportInstructions: () => this.crashReportInstructions(),
-		});
-	}
-
-	/**
-	 * Check if shutdown was requested and perform shutdown if so.
-	 */
-	private async checkShutdownRequested(): Promise<void> {
-		if (!this.shutdownRequested) return;
-		await this.shutdown();
-	}
-
-	private registerSignalHandlers(): void {
-		this.unregisterSignalHandlers();
-		this.signalCleanupHandlers.push(
-			registerProcessLifecycleHandlers({
-				onSignal: () => void this.shutdown({ fromSignal: true }),
-				onDeadTerminal: () => this.emergencyTerminalExit(),
-				onUncaughtException: (error) => this.uncaughtCrash(error),
-			}),
-		);
-	}
-
-	private unregisterSignalHandlers(): void {
-		for (const cleanup of this.signalCleanupHandlers) {
-			cleanup();
-		}
-		this.signalCleanupHandlers = [];
+		void this.lifecycle.shutdown();
 	}
 
 	private handleCtrlZ(): void {
@@ -2278,6 +2126,6 @@ export class InteractiveMode {
 			this.stopInteractiveTui(fullscreenExitOutput);
 			this.isInitialized = false;
 		}
-		this.unregisterSignalHandlers();
+		this.lifecycle.unregister();
 	}
 }

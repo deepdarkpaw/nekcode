@@ -5,6 +5,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/age
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { StatusIndicator } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
+import { StatusSlot, type StatusSlotHost } from "@earendil-works/pi-coding-agent/modes/interactive/status-slot";
 import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { EscapeHandlerStack } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import type { Component } from "@earendil-works/pi-tui";
@@ -108,6 +109,15 @@ function adapter(prototype: object) {
 				getCwd: () => process.cwd(),
 			},
 			clearStatusIndicator: (kind: string) => trace.push(["status-clear", kind]),
+			// The built-in TUI keeps its indicator in a status slot.
+			status: {
+				show: (indicator: StatusIndicator) => indicator.dispose(),
+				clear: (kind: string) => trace.push(["status-clear", kind]),
+				showWorking: () => {},
+				activeKind: undefined,
+				workingVisible: undefined,
+				hiddenThinkingLabel: "Thinking...",
+			},
 			showError: (text: string) => trace.push(["error", text]),
 			showStatus: (text: string) => trace.push(["status", text]),
 			flushCompactionQueue: async (options: unknown) => {
@@ -212,17 +222,26 @@ describe("native business-event adapter parity", () => {
 				delete mode.showStatusIndicator;
 				delete mode.setStatusIndicator;
 				let shown: Component | undefined;
-				Object.assign(mode, {
-					statusContainer: {
-						clear: () => {
-							shown = undefined;
-						},
-						addChild: (child: Component) => {
-							shown = child;
-						},
+				const statusContainer = {
+					clear: () => {
+						shown = undefined;
 					},
-					setEditorWorkingStatusIndicator: () => false,
-				});
+					addChild: (child: Component) => {
+						shown = child;
+					},
+				};
+				Object.assign(mode, { statusContainer, setEditorWorkingStatusIndicator: () => false });
+				mode.status = new StatusSlot({
+					ui: mode.ui,
+					statusContainer,
+					chat: mode.chatContainer,
+					defaultEditor: { setWorkingStatusIndicator: () => {} },
+					transcriptState: mode.transcriptState,
+					editor: () => ({}),
+					session: () => mode.session,
+					isRegularMode: () => false,
+					showTerminalProgress: () => false,
+				} as unknown as StatusSlotHost);
 				const handle = (event: AgentSessionEvent) => Reflect.get(prototype, "handleEvent").call(mode, event);
 				const text = () =>
 					stripVTControlCharacters((shown?.render(120) ?? []).join("\n")).match(
