@@ -46,13 +46,7 @@ import {
 	resetApiProviders,
 	streamSimple,
 } from "@earendil-works/pi-ai/compat";
-import {
-	CompactionEntry,
-	type ContextEdit,
-	type EntryDraft,
-	type EntryId,
-	type Submission,
-} from "@earendil-works/pi-durable";
+import type { Submission } from "@earendil-works/pi-durable";
 import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
@@ -95,9 +89,14 @@ import {
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import { DurableEngine } from "./durable/engine.ts";
-import { agentMessageEntry, type ConvertToLlm } from "./durable/entries.ts";
+import type { ConvertToLlm } from "./durable/entries.ts";
 import type { DurableHostHooks } from "./durable/hooks.ts";
-import { toStrictJson } from "./durable/json.ts";
+import {
+	applyBoundaryDrafts,
+	durableBoundaryEntries,
+	findAnswerEntryId,
+	previewBoundaryContext,
+} from "./durable/host-boundary.ts";
 import { HookedModels, isCustomStreamFunction } from "./durable/models.ts";
 import {
 	cacheContextIsCurrent,
@@ -107,7 +106,7 @@ import {
 	transformProviderHeaders,
 	transformProviderPayload,
 } from "./durable/provider-hooks.ts";
-import { derivedEntryId, plannedContextEdit } from "./durable/session-format.ts";
+import { derivedEntryId } from "./durable/session-format.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
 import {
@@ -147,8 +146,7 @@ import {
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	type SessionEntry,
-	SessionManager,
-	type SessionProjection,
+	type SessionManager,
 } from "./session-manager.ts";
 import type { CacheWarmingMode, SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
@@ -731,7 +729,7 @@ export class AgentSession {
 				if (boundary.continue && !continues) this._reportInvalidBoundaryContinuation("turn_end");
 				return {
 					...(continues ? { continue: true } : {}),
-					entries: this._durableBoundaryEntries(boundary.entries),
+					entries: durableBoundaryEntries(boundary.entries, this.sessionManager),
 				};
 			},
 			// Pi compacts before a run's next turn when the context passed the threshold.
@@ -757,7 +755,7 @@ export class AgentSession {
 					this._earlyTurnStarts++;
 					await this._emitExtensionTurnStart();
 				}
-				return { entries: this._durableBoundaryEntries(boundary.entries) };
+				return { entries: durableBoundaryEntries(boundary.entries, this.sessionManager) };
 			},
 		};
 		const models = new HookedModels(this._modelRuntime, {
@@ -953,42 +951,13 @@ export class AgentSession {
 		return this._deferredDrain;
 	}
 
-	private _applyBoundaryDrafts(manager: SessionManager, drafts: readonly SessionBoundaryDraft[]): void {
-		for (const draft of drafts) {
-			switch (draft.type) {
-				case "custom":
-					manager.appendCustomEntry(draft.customType, draft.data);
-					break;
-				case "custom_message":
-					manager.appendCustomMessageEntry(draft.customType, draft.content, draft.display, draft.details);
-					break;
-				case "context_edit":
-					manager.appendContextEdit(draft.targetId, draft.replacement);
-					break;
-				case "compaction": {
-					const projection = manager.buildSessionProjection();
-					const tokensBefore = estimateProjectedContextTokens(projection, manager.getBranch()).tokens;
-					manager.appendCompaction(
-						draft.summary,
-						draft.firstKeptEntryId,
-						tokensBefore,
-						draft.details,
-						true,
-						draft.usage,
-					);
-					break;
-				}
-			}
-		}
-	}
-
 	/**
 	 * Pi dispatches turn_end for a failed or aborted answer too; durable asks no hook for it, so the host runs the
 	 * boundary here and appends its entries after the answer. A continuation is ignored, as in pi's loop.
 	 */
 	private async _dispatchFailedTurnEnd(message: AssistantMessage, outcome: "error" | "aborted"): Promise<void> {
 		if (!this._extensionRunner.hasHandlers("turn_end")) return;
-		const messageEntryId = this._findAnswerEntryId(message);
+		const messageEntryId = findAnswerEntryId(this.sessionManager.getBranch(), message);
 		if (messageEntryId === undefined) {
 			this._extensionRunner.emitError({
 				extensionPath: "<boundary>",
@@ -1009,19 +978,8 @@ export class AgentSession {
 			},
 			(entries) => this._boundaryContext(entries),
 		);
-		this._applyBoundaryDrafts(this.sessionManager, boundary.entries);
+		applyBoundaryDrafts(this.sessionManager, boundary.entries);
 		await this.sessionManager.flush();
-	}
-
-	/** Session entry of a committed answer: the newest assistant message entry with its timestamp. */
-	private _findAnswerEntryId(message: AssistantMessage): string | undefined {
-		const branch = this.sessionManager.getBranch();
-		for (let index = branch.length - 1; index >= 0; index--) {
-			const entry = branch[index]!;
-			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-			if (entry.message.timestamp === message.timestamp) return entry.id;
-		}
-		return undefined;
 	}
 
 	private _reportInvalidBoundaryContinuation(event: "turn_end" | "agent_before_settle"): void {
@@ -1044,7 +1002,6 @@ export class AgentSession {
 		entries: SessionBoundaryDraft[] = [],
 		boundary: "turn_end" | "agent_before_settle" = "turn_end",
 	): BoundaryContextPreview {
-		const queuedCustom = this.agent.peekQueuedMessages();
 		// During a run, queued user input waits in durable's inbox; while settling it is held here.
 		const queuedInputs: AgentMessage[] =
 			boundary === "turn_end"
@@ -1057,120 +1014,16 @@ export class AgentSession {
 						{ role: "user", content: input.content, timestamp: Date.now() },
 						...input.after,
 					]);
-		const pendingMessages: AgentMessage[] = [...queuedInputs, ...queuedCustom, ...this._pendingCustomMessages];
-		const hasQueued = queuedInputs.length > 0 || queuedCustom.length > 0;
-		const header = this.sessionManager.getHeader();
-		let contextEntries: BoundaryContextPreview["contextEntries"] = [];
-		let contextMessages: AgentMessage[] = this.messages;
-		if (header !== undefined && header !== null) {
-			// Without drafts the preview is the current branch itself: no temporary manager is needed.
-			let projection: SessionProjection;
-			if (entries.length === 0) projection = this.sessionManager.buildSessionProjection();
-			else {
-				const preview = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
-				this._applyBoundaryDrafts(preview, entries);
-				projection = preview.buildSessionProjection();
-			}
-			contextEntries = projection.entries;
-			contextMessages = projection.messages;
-		}
-		const llmMessages = convertToLlm(contextMessages);
-		const finalRole = llmMessages.at(-1)?.role;
-		const hasNonSystemContext = llmMessages.some((message) => message.role !== "system");
-		const contextCanContinue = hasNonSystemContext && finalRole !== "assistant";
-		return {
-			contextEntries,
-			contextMessages,
-			llmMessages,
-			pendingMessages,
-			canContinue:
-				contextCanContinue ||
-				this._pendingCustomMessages.length > 0 ||
-				(boundary === "turn_end" ? hasQueued : finalRole === "assistant" && hasQueued),
-		};
-	}
-
-	private _durableBoundaryEntries(drafts: readonly SessionBoundaryDraft[]): EntryDraft[] {
-		return drafts.flatMap((draft): EntryDraft[] => {
-			if (draft.type === "custom") {
-				return [
-					{
-						kind: "nek.custom",
-						data: { customType: draft.customType, data: toStrictJson(draft.data) },
-					},
-				];
-			}
-			if (draft.type === "custom_message") {
-				const message: AgentMessage = {
-					role: "custom",
-					customType: draft.customType,
-					content: draft.content,
-					display: draft.display,
-					details: draft.details,
-					timestamp: Date.now(),
-				};
-				return [agentMessageEntry(message, convertToLlm)];
-			}
-			if (draft.type === "context_edit") {
-				const edit = this._durableContextEdit(draft.targetId, draft.replacement);
-				return [
-					{
-						kind: "nek.context_edit",
-						data: { targetId: draft.targetId, replacement: toStrictJson(draft.replacement) },
-						...(edit === undefined ? {} : { edits: [edit] }),
-					},
-				];
-			}
-			const summaryMessage = {
-				role: "user" as const,
-				content: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${draft.summary}\n</summary>`,
-				timestamp: Date.now(),
-			};
-			// As a pi compaction: the path from the first kept entry on, minus its system messages; nothing when that entry
-			// is not on the path.
-			const path = this.sessionManager.getBranch();
-			const firstKept =
-				draft.firstKeptEntryId === null ? -1 : path.findIndex((e) => e.id === draft.firstKeptEntryId);
-			const head = firstKept < 0 ? undefined : this.sessionManager.durableIdOf(path[firstKept]!.id);
-			const edits: ContextEdit[] = (head === undefined ? [] : path.slice(firstKept)).flatMap((entry) => {
-				if (entry.type !== "message" || entry.message.role !== "system") return [];
-				const target = this.sessionManager.durableIdOf(entry.id);
-				return target === undefined ? [] : [{ target: target as EntryId, action: "omit" as const }];
-			});
-			return [
-				{
-					kind: CompactionEntry.kind,
-					model: convertToLlm([summaryMessage]),
-					data: {
-						reason: "manual",
-						...(draft.details === undefined ? {} : { details: toStrictJson(draft.details) }),
-					},
-					head: head === undefined ? "self" : (head as EntryId),
-					...(edits.length === 0 ? {} : { edits }),
-				},
-			];
+		return previewBoundaryContext({
+			sessionManager: this.sessionManager,
+			cwd: this._cwd,
+			messages: this.messages,
+			queuedInputs,
+			queuedCustom: this.agent.peekQueuedMessages(),
+			pendingCustom: this._pendingCustomMessages,
+			drafts: entries,
+			boundary,
 		});
-	}
-
-	/** The durable edit of a boundary context edit, its target resolved to its durable entry; none when unknown. */
-	private _durableContextEdit(
-		targetId: string,
-		replacement: ContextEditEntry["replacement"],
-	): ContextEdit | undefined {
-		const entry: ContextEditEntry = {
-			type: "context_edit",
-			id: "",
-			parentId: null,
-			timestamp: new Date().toISOString(),
-			targetId,
-			replacement,
-		};
-		const edit = plannedContextEdit(entry, this.sessionManager, convertToLlm);
-		const target = this.sessionManager.durableIdOf(targetId);
-		if (edit === undefined || target === undefined) return undefined;
-		return edit.action === "omit"
-			? { target: target as EntryId, action: "omit" }
-			: { target: target as EntryId, action: "replace", messages: edit.messages };
 	}
 
 	private async _handleDurableEvent(event: AgentSessionEvent): Promise<void> {
@@ -1408,7 +1261,7 @@ export class AgentSession {
 		}
 		if (engine !== undefined) {
 			try {
-				const entries = this._durableBoundaryEntries(drafts);
+				const entries = durableBoundaryEntries(drafts, this.sessionManager);
 				const trigger = continuing ? entries.findLastIndex((entry) => (entry.model?.length ?? 0) > 0) : -1;
 				if (continuing && (trigger !== -1 || this._hasHeldWork())) {
 					// The settlement stays pending through the continuation run, which settles it.
@@ -1451,7 +1304,7 @@ export class AgentSession {
 		drafts: readonly SessionBoundaryDraft[],
 		trigger: number,
 	): Promise<void> {
-		for (const [index, entry] of this._durableBoundaryEntries(drafts).entries()) {
+		for (const [index, entry] of durableBoundaryEntries(drafts, this.sessionManager).entries()) {
 			await engine.writeEntry(entry, index === trigger ? { trigger: true } : {});
 		}
 	}
