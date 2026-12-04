@@ -126,6 +126,33 @@ describe("AgentSession compaction.model", () => {
 		expect(harness.getPendingResponseCount()).toBe(0);
 	});
 
+	it("uses the longest provider prefix and requires the remaining model ID to match exactly", async () => {
+		const provider = "faux/local";
+		const id = "group/summary";
+		const harness = await compactionHarness({ model: `${provider}/${id}` });
+		const summarizer = harness.getModel("summarizer")!;
+		harness.session.modelRuntime.registerProvider(provider, {
+			baseUrl: summarizer.baseUrl,
+			api: harness.faux.api,
+			apiKey: "test",
+			models: [{ ...summarizer, id }],
+		});
+		seedHistory(harness, 650);
+		const requests: Request[] = [];
+		harness.setResponses([recorded(requests, "summary")]);
+		await harness.session.compact();
+		expect(requests).toEqual([{ provider, model: id, maxTokens: 1600 }]);
+	});
+
+	it.each(["summarizer", "FAUX/summarizer", "faux/ summarizer", "faux/summ", "faux/summarizer:high"])(
+		"rejects non-exact compaction.model %s",
+		async (model) => {
+			const harness = await compactionHarness({ model });
+			seedHistory(harness, 650);
+			await expect(harness.session.compact()).rejects.toThrow(/compaction\.model/);
+		},
+	);
+
 	it("caps the summary output at the configured model's maxTokens", async () => {
 		const harness = await compactionHarness({ model: "faux/summarizer" }, { maxTokens: 700 });
 		seedHistory(harness, 650);

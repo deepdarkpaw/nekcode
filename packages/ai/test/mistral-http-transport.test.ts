@@ -322,6 +322,49 @@ describe("Mistral HTTP transport", () => {
 		expect(message.usage).toMatchObject({ input: 7, output: 4, cacheRead: 3, cacheWrite: 0, totalTokens: 14 });
 	});
 
+	// #9674: empty string and text-part deltas must not break a leading ThinkChunk on replay.
+	it("keeps thinking contiguous across empty text deltas before a tool call", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+		const thinking = (text: string) => ({ type: "thinking", thinking: [{ type: "text", text }] });
+		const deltas = [
+			{ content: "" },
+			{ content: [thinking("first")] },
+			{ content: "" },
+			{ content: [{ type: "text", text: "" }] },
+			{ content: [thinking(" second")] },
+			{
+				content: "",
+				tool_calls: [{ index: 0, id: "abc123456", function: { name: "read", arguments: '{"path":' } }],
+			},
+			{ content: "", tool_calls: [{ index: 0, function: { name: "", arguments: '"a.txt"}' } }] },
+			{ content: "" },
+		];
+		const events = deltas.map((delta, index) => ({
+			choices: [{ index: 0, finish_reason: index === deltas.length - 1 ? "tool_calls" : null, delta }],
+		}));
+		const received: unknown[] = [];
+		const stream = streamMistral(model, context, {
+			apiKey: "test",
+			fetch: async () => createSseResponse(events),
+			onProviderStreamEvent: (event) => {
+				received.push(event);
+			},
+		});
+		const types = [];
+		for await (const event of stream) types.push(event.type);
+		expect(types).not.toContain("text_delta");
+		expect(received).toEqual(events);
+		expect(await stream.result()).toMatchObject({
+			stopReason: "toolUse",
+			rawStopReason: "tool_calls",
+			content: [
+				{ type: "thinking", thinking: "first second" },
+				{ type: "toolCall", id: "abc123456", name: "read", arguments: { path: "a.txt" } },
+			],
+		});
+	});
+
 	it("forwards each parsed SSE payload before normalizing it", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({

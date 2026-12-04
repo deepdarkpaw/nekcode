@@ -27,6 +27,7 @@ import type {
 } from "@earendil-works/pi-ai/compat";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { convertToLlm } from "../messages.ts";
+import { splitProviderPrefix } from "../model-reference.ts";
 import {
 	buildSessionProjection,
 	type CompactionEntry,
@@ -1128,13 +1129,13 @@ export interface CompactionSummarizer {
  */
 export async function resolveCompactionModel(
 	setting: string | undefined,
-	models: Pick<Models, "getModel">,
+	models: Pick<Models, "getModel" | "getProvider">,
 	auth: (model: Model<any>) => Promise<Omit<CompactionSummarizer, "checkRequest">>,
 	signal?: AbortSignal,
 ): Promise<CompactionSummarizer | undefined> {
 	if (setting === undefined) return undefined;
-	const separator = setting.indexOf("/");
-	const model = separator > 0 ? models.getModel(setting.slice(0, separator), setting.slice(separator + 1)) : undefined;
+	const ref = splitProviderPrefix(setting, (id) => models.getProvider(id)?.id, "exact");
+	const model = ref && models.getModel(ref.provider, ref.modelText);
 	if (model === undefined) {
 		throw new Error(
 			`compaction.model "${setting}" is not a known model. Set an exact provider/modelId from --list-models, or remove compaction.model to summarize with the main model.`,

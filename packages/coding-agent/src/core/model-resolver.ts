@@ -14,6 +14,7 @@ import chalk from "chalk";
 import { minimatch } from "minimatch";
 import { isValidThinkingLevel } from "../cli/args.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
+import { splitProviderPrefix } from "./model-reference.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 
 /** Default chat model IDs for providers with built-in chat models. */
@@ -122,17 +123,12 @@ function splitThinkingSuffix(text: string): { base: string; thinkingLevel: Think
 	return { base: text.substring(0, colonIndex), thinkingLevel: suffix };
 }
 
-function splitProviderPrefix(
-	text: string,
-	models: readonly Model<Api>[],
-): { provider: string; modelText: string } | undefined {
-	const slashIndex = text.indexOf("/");
-	if (slashIndex === -1) return undefined;
-	const prefix = text.substring(0, slashIndex).trim().toLowerCase();
-	const modelText = text.substring(slashIndex + 1).trim();
-	if (!prefix || !modelText) return undefined;
-	const provider = models.find((model) => model.provider.toLowerCase() === prefix)?.provider;
-	return provider ? { provider, modelText } : undefined;
+function splitCatalogReference(text: string, models: readonly Model<Api>[]) {
+	return splitProviderPrefix(
+		text,
+		(prefix) => models.find((model) => model.provider.toLowerCase() === prefix)?.provider,
+		"cli",
+	);
 }
 
 /**
@@ -151,7 +147,7 @@ export function resolveModelReference(
 	const result = resolveText(text, request, pool, usable);
 	if (result.status !== "not-found") return result;
 
-	const split = splitProviderPrefix(text, pool);
+	const split = splitCatalogReference(text, pool);
 	const anchor = constraint ? pool[0] : pool.find((model) => model.provider === split?.provider);
 	if (!anchor) return result;
 	const modelText = split?.modelText ?? text;
@@ -233,7 +229,7 @@ function selectReference(
 ): ResolvedOrAmbiguous | undefined {
 	const lowerText = text.toLowerCase();
 	const raw = pool.filter((model) => model.id.toLowerCase() === lowerText);
-	const split = splitProviderPrefix(text, pool);
+	const split = splitCatalogReference(text, pool);
 	let named: Model<Api> | undefined;
 	if (split) {
 		const providerModels = pool.filter((model) => model.provider === split.provider);

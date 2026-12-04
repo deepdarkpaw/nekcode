@@ -606,6 +606,29 @@ describe("nek subagents", () => {
 		},
 	);
 
+	it("honors a preset whose provider and model IDs both contain a slash", async () => {
+		const provider = "faux/local";
+		const id = "group/preset";
+		const { harness, router } = await createModelHarness(`${provider}/${id}`);
+		const preset = harness.getModel("preset")!;
+		harness.session.modelRuntime.registerProvider(provider, {
+			baseUrl: preset.baseUrl,
+			api: harness.faux.api,
+			apiKey: "test",
+			models: [{ ...preset, id }],
+		});
+		router.parent.push(
+			reply(subagentCall({ subagent_type: "preset-worker", model: "inherit" })),
+			reply(fauxAssistantMessage("ok")),
+		);
+		router.child.push(reply(fauxAssistantMessage("preset done")));
+		await harness.session.prompt("delegate");
+		const [result] = toolResults(harness, "subagent");
+		expect(result.isError).toBe(false);
+		expect(router.childModels).toEqual([`${provider}/${id}`]);
+		expect(getMessageText(result)).toContain('Ignoring model "inherit"');
+	});
+
 	it("a preset type accepts exactly its preset model", async () => {
 		const { harness, router } = await createModelHarness();
 		router.parent.push(
