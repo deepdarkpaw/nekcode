@@ -81,9 +81,6 @@
 				"./packages/agent/src/*/index.ts",
 				"./packages/agent/src/*"
 			],
-			"@earendil-works/pi-session-backend-sqlite-node": [
-				"./packages/session-backends/sqlite-node/src/index.ts"
-			],
 			"@earendil-works/pi-coding-agent": [
 				"./packages/coding-agent/src/index.ts"
 			],
@@ -93,15 +90,6 @@
 			"@earendil-works/pi-coding-agent/*": [
 				"./packages/coding-agent/src/*.ts",
 				"./packages/coding-agent/src/*"
-			],
-			"@earendil-works/pi-server": [
-				"./packages/server/src/index.ts"
-			],
-			"@earendil-works/pi-server/unix": [
-				"./packages/server/src/transports/unix/index.ts"
-			],
-			"@earendil-works/pi-server/*": [
-				"./packages/server/src/*"
 			],
 			"typebox": [
 				"./node_modules/typebox"
@@ -127,8 +115,6 @@
 		"scripts/model-catalog-protocol.test.ts",
 		"packages/*/src/**/*",
 		"packages/*/test/**/*",
-		"packages/session-backends/*/src/**/*",
-		"packages/session-backends/*/test/**/*",
 		"packages/coding-agent/examples/**/*"
 	],
 	"exclude": [

@@ -18,8 +18,6 @@ export const workspaceSourcePaths = {
 	durableSrc: fileURLToPath(new URL("./packages/durable/src", import.meta.url)),
 	agentIndex: fileURLToPath(new URL("./packages/agent/src/index.ts", import.meta.url)),
 	agentNode: fileURLToPath(new URL("./packages/agent/src/node.ts", import.meta.url)),
-	serverIndex: fileURLToPath(new URL("./packages/server/src/index.ts", import.meta.url)),
-	serverUnix: fileURLToPath(new URL("./packages/server/src/transports/unix/index.ts", import.meta.url)),
 	codingAgentIndex: fileURLToPath(new URL("./packages/coding-agent/src/index.ts", import.meta.url)),
 	tuiIndex: fileURLToPath(new URL("./packages/tui/src/index.ts", import.meta.url)),
 } as const;
@@ -44,11 +42,6 @@ const durableAliases = durableSubpaths.map(([subpath, module]) => ({
 }));
 
 export default defineConfig({
-	test: {
-		server: {
-			deps: { inline: [/@earendil-works\/pi-(client|protocol)/] },
-		},
-	},
 	resolve: {
 		alias: [
 			{ find: /^@earendil-works\/chord$/, replacement: workspaceSourcePaths.chordIndex },
@@ -73,8 +66,6 @@ export default defineConfig({
 			...durableAliases,
 			{ find: /^@earendil-works\/pi-agent-core$/, replacement: workspaceSourcePaths.agentIndex },
 			{ find: /^@earendil-works\/pi-agent-core\/node$/, replacement: workspaceSourcePaths.agentNode },
-			{ find: /^@earendil-works\/pi-server$/, replacement: workspaceSourcePaths.serverIndex },
-			{ find: /^@earendil-works\/pi-server\/unix$/, replacement: workspaceSourcePaths.serverUnix },
 			{ find: /^@earendil-works\/pi-tui$/, replacement: workspaceSourcePaths.tuiIndex },
 		],
 	},
