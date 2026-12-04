@@ -9,8 +9,10 @@ import type {
 import { DEFAULT_NEK_CONFIG, loadNekConfig, type NekConfig } from "./config.ts";
 import { type PlanWiring, registerPlanMode, setMode } from "./plan-wiring.ts";
 import { openTodosReminder, TASK_MANAGEMENT } from "./prompts/task-management.ts";
+import { rpcString } from "./rpc-params.ts";
 import { registerSubagentPrompts } from "./services/subagent-role.ts";
 import { createSessionState, replayBranch, todosAreActive } from "./state/session-state.ts";
+import { toRpcSubagentRecord } from "./state/subagents.ts";
 import { describeTodos, openTodos } from "./state/todos.ts";
 import { registerSubagents } from "./subagent-wiring.ts";
 import { createTodoWriteToolDefinition } from "./tools/todo-write.ts";
@@ -31,7 +33,6 @@ export interface NekExtensionOptions {
 
 /** Per-instance state shared by the tools, hooks, and UI of one nek extension. */
 export interface NekRuntime {
-	role: NekRole;
 	config: NekConfig;
 	/** Branch-scoped state, rebuilt by replayBranch() on session_start and session_tree. */
 	session: NekSessionState;
@@ -73,11 +74,6 @@ function planSummary(
 	};
 }
 
-function subagentSnapshot(record: SubagentRecord): Omit<SubagentRecord, "observed"> {
-	const { observed: _observed, ...snapshot } = record;
-	return { ...snapshot, ...(snapshot.finalText ? { finalText: snapshot.finalText.slice(0, 4096) } : {}) };
-}
-
 /** Build the stable state shape shared with the desktop GUI. */
 export function nekStateSnapshot(nek: NekRuntime) {
 	return {
@@ -85,21 +81,8 @@ export function nekStateSnapshot(nek: NekRuntime) {
 		todos: nek.session.todos.map((todo) => ({ ...todo })),
 		plans: nek.session.plans.map((plan) => planSummary(plan, nek.session.activePlan, nek.session.planStatus)),
 		...(nek.session.activePlan === undefined ? {} : { activePlanPath: nek.session.activePlan }),
-		subagents: nek.getSubagents().map(subagentSnapshot),
+		subagents: nek.getSubagents().map(toRpcSubagentRecord),
 	};
-}
-
-function rpcRecord(params: unknown, method: string): Record<string, unknown> {
-	if (typeof params !== "object" || params === null || Array.isArray(params)) {
-		throw new Error(`${method} params must be an object.`);
-	}
-	return params as Record<string, unknown>;
-}
-
-function rpcString(params: unknown, key: string, method: string): string {
-	const value = rpcRecord(params, method)[key];
-	if (typeof value !== "string" || value.length === 0) throw new Error(`${method} requires a non-empty ${key}.`);
-	return value;
 }
 
 function registerNekRpcHandlers(pi: ExtensionAPI, nek: NekRuntime, planWiring: PlanWiring): void {
@@ -128,7 +111,6 @@ function registerNekRpcHandlers(pi: ExtensionAPI, nek: NekRuntime, planWiring: P
 export function createNekExtension(options: NekExtensionOptions): ExtensionFactory {
 	return (pi) => {
 		const nek: NekRuntime = {
-			role: options.role,
 			config: options.config ?? DEFAULT_NEK_CONFIG,
 			session: createSessionState(),
 			settleReminderSent: false,
@@ -137,7 +119,8 @@ export function createNekExtension(options: NekExtensionOptions): ExtensionFacto
 			emitState: () => {},
 			emitSubagent: () => {},
 		};
-		nek.emitState = () => pi.emitRpcEvent("nek.state", nekStateSnapshot(nek));
+		// The snapshot clones todos, the plan, and every subagent: build it only for an RPC client.
+		nek.emitState = () => pi.emitRpcEventLazy("nek.state", () => nekStateSnapshot(nek));
 		pi.on("session_start", (_event, ctx) => {
 			if (!options.config) nek.config = loadNekConfig(getAgentDir(), ctx.cwd, ctx.isProjectTrusted());
 			restoreSessionState(nek, ctx);

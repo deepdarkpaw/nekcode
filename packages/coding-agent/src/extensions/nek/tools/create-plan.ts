@@ -2,8 +2,8 @@ import { relative } from "node:path";
 import { type Static, Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { CREATE_PLAN } from "../prompts/tool-descriptions.ts";
-import { planId, planName, planPath, writePlanFile } from "../services/plan-store.ts";
-import { CREATE_PLAN_TOOL_NAME } from "../state/session-state.ts";
+import { planName, planPath, writePlanFile } from "../services/plan-store.ts";
+import { CREATE_PLAN_TOOL_NAME, findPlanById } from "../state/session-state.ts";
 import type { Mode, PlanData, PlanRecord } from "../types.ts";
 import { createPlanRenderers, formatPlanDocument } from "../ui/renderers.ts";
 
@@ -51,7 +51,7 @@ function nextPlanRecord(options: CreatePlanToolOptions, params: CreatePlanToolIn
 	const todos = (params.todos ?? []).map((todo) => ({ id: todo.id, content: todo.content }));
 	if (params.plan_id !== undefined) {
 		if (!params.plan_id.trim()) throw new Error("plan_id must not be empty. Omit plan_id to create a new plan.");
-		const existing = options.getPlans().find((snapshot) => planId(snapshot.plan) === params.plan_id);
+		const existing = findPlanById(options.getPlans(), params.plan_id);
 		if (!existing) throw new Error(`Unknown plan_id "${params.plan_id}". Choose an id from the saved plans list.`);
 		return {
 			...existing.plan,

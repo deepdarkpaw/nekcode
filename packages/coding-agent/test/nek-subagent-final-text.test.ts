@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { truncateSubagentText } from "../src/extensions/nek/services/subagent-registry.ts";
+import { toRpcSubagentRecord } from "../src/extensions/nek/state/subagents.ts";
+import type { SubagentRecord } from "../src/extensions/nek/types.ts";
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -36,5 +38,26 @@ describe("truncateSubagentText", () => {
 		expect(truncateSubagentText(text, 0)).toBe("");
 		expect(truncateSubagentText("😀😀", 3)).toBe("");
 		expect(truncateSubagentText("😀😀", 5)).toBe("😀");
+	});
+});
+
+describe("toRpcSubagentRecord", () => {
+	const record: SubagentRecord = {
+		id: "child",
+		type: "worker",
+		description: "work",
+		background: true,
+		status: "completed",
+		startedAt: 1,
+		observed: true,
+		finalText: `${"a".repeat(4095)}😀tail`,
+	};
+
+	it("drops the observed marker and cuts the final text at a character boundary", () => {
+		const rpc = toRpcSubagentRecord(record);
+		expect("observed" in rpc).toBe(false);
+		expect(rpc.finalText).toBe("a".repeat(4095));
+		expect(record.observed).toBe(true);
+		expect(toRpcSubagentRecord({ ...record, finalText: "short" }).finalText).toBe("short");
 	});
 });

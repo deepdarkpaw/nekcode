@@ -27,6 +27,12 @@ export interface NekConfig {
 	};
 }
 
+/**
+ * Longest blocking await the await tool accepts (Cursor AwaitShell, 119 minutes): a protocol limit in its schema,
+ * and the default of `subagent.awaitMaxMs`, which can only lower it.
+ */
+export const AWAIT_PROTOCOL_MAX_MS = 7_140_000;
+
 /** Defaults (ARD section 7). */
 export const DEFAULT_NEK_CONFIG: NekConfig = {
 	plan: { dir: `${CONFIG_DIR_NAME}/plans`, shortcut: "alt+m" },
@@ -35,7 +41,7 @@ export const DEFAULT_NEK_CONFIG: NekConfig = {
 		maxConcurrent: 6,
 		maxRetained: 32,
 		awaitDefaultMs: 30_000,
-		awaitMaxMs: 7_140_000,
+		awaitMaxMs: AWAIT_PROTOCOL_MAX_MS,
 		finalTextMaxBytes: 32_768,
 	},
 };

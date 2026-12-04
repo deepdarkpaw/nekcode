@@ -10,11 +10,12 @@ import type {
 import { type MentionTarget, withMentionCompletions } from "../../modes/interactive/mention-autocomplete.ts";
 import { createNekExtension, type NekRuntime } from "./index.ts";
 import { completionNotice, SUBAGENTS_SECTION, subagentsSection } from "./prompts/subagent.ts";
+import { rpcString } from "./rpc-params.ts";
 import { BUILTIN_AGENT_TYPES, describeAgentTypes, discoverAgentTypes } from "./services/agent-types.ts";
 import { childToolNames, createChildSession, modelRef } from "./services/child-session.ts";
 import { SubagentRegistry } from "./services/subagent-registry.ts";
 import { todosAreActive } from "./state/session-state.ts";
-import { findBranchSubagentRecord } from "./state/subagents.ts";
+import { findBranchSubagentRecord, toRpcSubagentRecord } from "./state/subagents.ts";
 import { createAwaitToolDefinition } from "./tools/await.ts";
 import { createStopSubagentToolDefinition } from "./tools/stop-subagent.ts";
 import { type BranchSubagent, type ChildSessionRequest, createSubagentToolDefinition } from "./tools/subagent.ts";
@@ -45,25 +46,10 @@ export interface SubagentWiring {
 	runStartedAt: number;
 }
 
-/** Remove the internal observed marker before crossing the GUI protocol boundary. */
-function rpcSubagentSnapshot(record: SubagentRecord): Omit<SubagentRecord, "observed"> {
-	const { observed: _observed, ...snapshot } = record;
-	return { ...snapshot, ...(snapshot.finalText ? { finalText: snapshot.finalText.slice(0, 4096) } : {}) };
-}
-
-function rpcId(params: unknown, method: string): string {
-	if (typeof params !== "object" || params === null || Array.isArray(params)) {
-		throw new Error(`${method} params must be an object.`);
-	}
-	const id = (params as Record<string, unknown>).id;
-	if (typeof id !== "string" || id.length === 0) throw new Error(`${method} requires a non-empty id.`);
-	return id;
-}
-
 function registerSubagentRpcHandlers(wiring: SubagentWiring): void {
 	const { pi } = wiring;
 	pi.registerRpcHandler("nek.stop_subagent", async (params) => {
-		const id = rpcId(params, "nek.stop_subagent");
+		const id = rpcString(params, "id", "nek.stop_subagent");
 		const registry = getRegistry(wiring);
 		const record = registry.get(id);
 		if (!record) throw new Error(`Unknown subagent ${id}.`);
@@ -71,7 +57,7 @@ function registerSubagentRpcHandlers(wiring: SubagentWiring): void {
 		return { status: record.status };
 	});
 	pi.registerRpcHandler("nek.get_subagent_transcript", (params) => {
-		const id = rpcId(params, "nek.get_subagent_transcript");
+		const id = rpcString(params, "id", "nek.get_subagent_transcript");
 		return { messages: getRegistry(wiring).transcript(id) };
 	});
 	pi.registerRpcHandler("nek.list_agent_types", () => ({
@@ -110,13 +96,21 @@ export function registerSubagents(pi: ExtensionAPI, nek: NekRuntime): void {
 	nek.getSubagents = () => wiring.registry?.list() ?? [];
 	nek.emitSubagent = (record) => {
 		try {
-			pi.emitRpcEvent("nek.subagent", rpcSubagentSnapshot(record));
+			pi.emitRpcEventLazy("nek.subagent", () => toRpcSubagentRecord(record));
 		} catch (error) {
 			// A final throttle timer can race session disposal after the extension runtime is invalidated.
 			if (!(error instanceof Error) || !error.message.startsWith("This extension ctx is stale")) throw error;
 		}
 	};
-	registerSubagentTools(wiring);
+	registerSubagentTool(wiring);
+	// await and stop_subagent do not depend on the agent types: registered once.
+	pi.registerTool(
+		createAwaitToolDefinition({
+			getRegistry: () => getRegistry(wiring),
+			findBranchSubagent: (id, ctx) => findBranchSubagentRecord(ctx.sessionManager.getBranch(), id),
+		}),
+	);
+	pi.registerTool(createStopSubagentToolDefinition({ getRegistry: () => getRegistry(wiring) }));
 	registerSubagentRpcHandlers(wiring);
 	pi.registerMessageRenderer<SubagentNoticeData>(SUBAGENT_NOTICE_TYPE, renderSubagentNotice);
 	pi.registerCommand("subagents", {
@@ -186,7 +180,7 @@ function onSessionStart(wiring: SubagentWiring, ctx: ExtensionContext): void {
 	}
 	wiring.models = ctx.scopedModels.map((scoped) => modelRef(scoped.model));
 	wiring.section = undefined;
-	registerSubagentTools(wiring);
+	registerSubagentTool(wiring);
 	// The UI drops extension autocomplete wrappers whenever the session is replaced or reloaded, so add it per session.
 	ctx.ui.addAutocompleteProvider((current) =>
 		withMentionCompletions(current, () => agentMentionTargets(wiring.agentTypes)),
@@ -198,8 +192,8 @@ function agentMentionTargets(types: readonly AgentType[]): MentionTarget[] {
 	return types.map((type) => ({ kind: "agent", name: type.name, description: type.description }));
 }
 
-/** (Re)register subagent, await, and stop_subagent; re-registering subagent validates against the current types. */
-function registerSubagentTools(wiring: SubagentWiring): void {
+/** (Re)register the subagent tool; re-registering it validates against the current types. */
+function registerSubagentTool(wiring: SubagentWiring): void {
 	const { pi, nek } = wiring;
 	pi.registerTool(
 		createSubagentToolDefinition({
@@ -216,13 +210,6 @@ function registerSubagentTools(wiring: SubagentWiring): void {
 				session.setActiveToolsByName(childToolNames(type, forceReadonly)),
 		}),
 	);
-	pi.registerTool(
-		createAwaitToolDefinition({
-			getRegistry: () => getRegistry(wiring),
-			findBranchSubagent: (id, ctx) => findBranchSubagentRecord(ctx.sessionManager.getBranch(), id),
-		}),
-	);
-	pi.registerTool(createStopSubagentToolDefinition({ getRegistry: () => getRegistry(wiring) }));
 }
 
 function getRegistry(wiring: SubagentWiring): SubagentRegistry {
@@ -263,19 +250,18 @@ function findBranchSubagent(id: string, ctx: ExtensionContext): BranchSubagent |
 	return { description: record.description, type: record.type, sessionFile: record.sessionFile };
 }
 
-function noticeDetails(record: SubagentRecord): SubagentNoticeData {
-	return { subagent: { ...record } };
+/** The completion notice of a finished child: delivered at a boundary as an entry, or while idle as a message. */
+function noticeMessage(record: SubagentRecord) {
+	return {
+		customType: SUBAGENT_NOTICE_TYPE,
+		content: completionNotice(record),
+		display: true,
+		details: { subagent: { ...record } } satisfies SubagentNoticeData,
+	};
 }
 
 function noticeDraft(record: SubagentRecord): CustomMessageEntryDraft {
-	const content = completionNotice(record);
-	return {
-		type: "custom_message",
-		customType: SUBAGENT_NOTICE_TYPE,
-		content,
-		display: true,
-		details: noticeDetails(record),
-	};
+	return { type: "custom_message", ...noticeMessage(record) };
 }
 
 /**
@@ -303,13 +289,10 @@ function deliverIdleNotices(wiring: SubagentWiring): void {
 	const defer =
 		wiring.nek.session.mode === "plan" || !wiring.nek.automaticWorkAllowed || !todosAreActive(wiring.nek.session);
 	for (const record of wiring.registry.drainUnobserved()) {
-		const message = {
-			customType: SUBAGENT_NOTICE_TYPE,
-			content: completionNotice(record),
-			display: true,
-			details: noticeDetails(record),
-		};
-		wiring.pi.sendMessage<SubagentNoticeData>(message, defer ? { deliverAs: "nextTurn" } : { triggerTurn: true });
+		wiring.pi.sendMessage<SubagentNoticeData>(
+			noticeMessage(record),
+			defer ? { deliverAs: "nextTurn" } : { triggerTurn: true },
+		);
 	}
 }
 

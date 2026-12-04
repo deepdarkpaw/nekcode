@@ -1,5 +1,6 @@
 import { type Static, Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
+import { AWAIT_PROTOCOL_MAX_MS, DEFAULT_NEK_CONFIG } from "../config.ts";
 import { AWAIT_DESCRIPTION, formatSubagentResult } from "../prompts/subagent.ts";
 import type { SubagentRegistry } from "../services/subagent-registry.ts";
 import type { AwaitToolData, SubagentRecord } from "../types.ts";
@@ -19,9 +20,9 @@ const awaitSchema = Type.Object({
 	),
 	block_until_ms: Type.Optional(
 		Type.Number({
-			maximum: 7140000,
-			description:
-				"Max sleep time to block before returning (in milliseconds). Defaults to 30000ms. Set to 0 for non-blocking status check. Must not exceed 7140000 (119 minutes).",
+			maximum: AWAIT_PROTOCOL_MAX_MS,
+			// The configured default and limit may differ; the schema states the stock values.
+			description: `Max sleep time to block before returning (in milliseconds). Defaults to ${DEFAULT_NEK_CONFIG.subagent.awaitDefaultMs}ms. Set to 0 for non-blocking status check. Must not exceed ${AWAIT_PROTOCOL_MAX_MS} (119 minutes).`,
 		}),
 	),
 });

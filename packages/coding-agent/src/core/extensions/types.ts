@@ -1768,6 +1768,12 @@ export interface ExtensionAPI {
 	 */
 	emitRpcEvent(name: string, payload: unknown): void;
 
+	/**
+	 * Like `emitRpcEvent`, but `payload()` runs only when a mode writes the record (RPC mode). Use it when building the
+	 * payload costs something, such as a snapshot of extension state sent on every change.
+	 */
+	emitRpcEventLazy(name: string, payload: () => unknown): void;
+
 	/** Shared event bus for extension communication. */
 	events: EventBus;
 }

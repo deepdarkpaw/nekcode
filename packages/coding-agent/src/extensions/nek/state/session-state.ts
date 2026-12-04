@@ -41,7 +41,12 @@ export function activePlan(state: NekSessionState): PlanData | undefined {
 
 /** Find a saved plan by its stable filename id. */
 export function findPlan(state: NekSessionState, id: string): PlanData | undefined {
-	return state.plans.find((snapshot) => planId(snapshot.plan) === id);
+	return findPlanById(state.plans, id);
+}
+
+/** Find a plan snapshot by its stable filename id. */
+export function findPlanById(plans: readonly PlanData[], id: string): PlanData | undefined {
+	return plans.find((snapshot) => planId(snapshot.plan) === id);
 }
 
 /** Whether two references identify the exact same reviewed plan revision. */
@@ -177,7 +182,8 @@ function isPlanRecord(value: unknown): value is PlanRecord {
 	return Array.isArray(value.todos) && value.todos.every(isPlanTodo);
 }
 
-function isPlanTodo(value: unknown): value is PlanRecord["todos"][number] {
+/** A plan todo as plans store it: string `id` and `content`. */
+export function isPlanTodo(value: unknown): value is PlanRecord["todos"][number] {
 	if (typeof value !== "object" || value === null) return false;
 	const todo = value as Record<string, unknown>;
 	return typeof todo.id === "string" && typeof todo.content === "string";

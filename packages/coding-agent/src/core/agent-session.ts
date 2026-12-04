@@ -1442,15 +1442,6 @@ export class AgentSession {
 		return configured ?? (await this._getSummarizationRequestAuth(model, signal));
 	}
 
-	/**
-	 * Install tool hooks once on the Agent instance.
-	 *
-	 * The callbacks read `this._extensionRunner` at execution time, so extension reload swaps in the
-	 * new runner without reinstalling hooks. Extension-specific tool wrappers are still used to adapt
-	 * registered tool execution to the extension context. Tool call and tool result interception now
-	 * happens here instead of in wrappers.
-	 */
-
 	// =========================================================================
 	// Event Subscription
 	// =========================================================================
@@ -1533,8 +1524,6 @@ export class AgentSession {
 			}
 		};
 	}
-
-	/** Disconnect from agent events during disposal. */
 
 	/**
 	 * Remove all listeners and disconnect from agent.

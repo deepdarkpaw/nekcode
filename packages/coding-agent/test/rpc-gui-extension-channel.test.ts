@@ -99,6 +99,38 @@ describe("extension RPC channel", () => {
 
 		expect(records).toEqual([["nek.state", { late: true }]]);
 	});
+
+	it("builds a lazy event payload only when a mode listens", async () => {
+		const records: Array<[string, unknown]> = [];
+		let built = 0;
+		const payload = () => {
+			built++;
+			return { snapshot: built };
+		};
+		const runtime = createExtensionRuntime();
+		const extension = await loadExtensionFromFactory(
+			(pi) => {
+				pi.emitRpcEventLazy("nek.state", payload);
+				pi.registerRpcHandler("test.emit", () => {
+					pi.emitRpcEventLazy("nek.state", payload);
+					return "ok";
+				});
+			},
+			cwd,
+			createEventBus(),
+			runtime,
+			"<test-emit-lazy>",
+		);
+		const modelRegistry = await createInMemoryModelRegistry(AuthStorage.inMemory());
+		const runner = new ExtensionRunner([extension], runtime, cwd, SessionManager.inMemory(cwd), modelRegistry);
+		await runner.callRpcHandler("test.emit", undefined);
+		expect(built).toBe(0);
+
+		runtime.emitRpcEvent = (name, value) => records.push([name, value]);
+		await runner.callRpcHandler("test.emit", undefined);
+		expect(built).toBe(1);
+		expect(records).toEqual([["nek.state", { snapshot: 1 }]]);
+	});
 });
 
 describe("client dialogs", () => {
