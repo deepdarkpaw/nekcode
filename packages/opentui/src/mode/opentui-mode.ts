@@ -122,14 +122,12 @@ import type { ShareLoader } from "@earendil-works/pi-coding-agent/modes/interact
 import { countAvailableProviders } from "@earendil-works/pi-coding-agent/modes/interactive/session-statistics";
 import {
 	getAvailableThemes,
-	getAvailableThemesWithPaths,
 	getEditorTheme,
 	getMarkdownTheme,
-	getThemeByName,
 	onThemeChange,
 	setRegisteredThemes,
 	stopThemeWatcher,
-	Theme,
+	type Theme,
 	theme,
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
@@ -148,6 +146,19 @@ import {
 	builtInCommandConflictDiagnostics,
 	createShortcutContext,
 } from "@earendil-works/pi-coding-agent/modes/shared/extension-shortcuts";
+import {
+	addTerminalInputListener,
+	adoptExtensionEditor,
+	clearExtensionWidgets,
+	clearTerminalInputListeners,
+	createExtensionUIContext,
+	createExtensionWidgetSlots,
+	renderExtensionWidgets,
+	replaceFooter,
+	replaceHeader,
+	setExtensionWidget,
+	type TerminalInputSubscription,
+} from "@earendil-works/pi-coding-agent/modes/shared/extension-ui";
 import {
 	crashExtensionHint,
 	crashReportInstructions,
@@ -220,8 +231,6 @@ import { TranscriptViewport } from "./viewport.ts";
 
 /** Two `app.clear` presses (or escapes for the double-escape action) within this window. */
 const DOUBLE_PRESS_MS = 500;
-/** Maximum lines of a string-array extension widget. */
-const MAX_WIDGET_LINES = 10;
 const DEFAULT_WORKING_MESSAGE = "Working";
 const DEFAULT_HIDDEN_THINKING_LABEL = "Thinking...";
 const TERMINAL_PROGRESS_ACTIVE = "\x1b]9;4;3\x07";
@@ -303,9 +312,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private customFooter: DisposableComponent | undefined;
 	private builtInHeader: Component | undefined;
 	private customHeader: DisposableComponent | undefined;
-	private readonly extensionWidgetsAbove = new Map<string, DisposableComponent>();
-	private readonly extensionWidgetsBelow = new Map<string, DisposableComponent>();
-	private readonly extensionTerminalInputUnsubscribers = new Set<() => void>();
+	private readonly extensionWidgets = createExtensionWidgetSlots();
+	private readonly extensionTerminalInputSubscriptions = new Set<TerminalInputSubscription>();
 
 	// Working state.
 	private activeStatusIndicator: StatusIndicator | undefined;
@@ -2720,18 +2728,20 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private createExtensionUIContext(): ExtensionUIContext {
-		return {
+		return createExtensionUIContext({
+			settingsManager: this.settingsManager,
+			themeSwitcher: this.themeController,
 			select: (title, options, opts) => this.selectDialog(title, options, opts),
 			confirm: (title, message, opts) =>
 				this.dialogs.confirm({ title, message, signal: opts?.signal, timeoutMs: opts?.timeout }),
 			input: (title, placeholder, opts) =>
 				this.dialogs.input({ title, placeholder, signal: opts?.signal, timeoutMs: opts?.timeout }),
-			notify: (message, type) => {
-				if (type === "error") this.showError(message);
-				else if (type === "warning") this.showWarning(message);
-				else this.showStatus(message);
-			},
-			onTerminalInput: (handler) => this.addExtensionTerminalInputListener(handler),
+			editor: (title, prefill) => this.editorDialog(title, prefill),
+			custom: (factory, options) => this.showExtensionCustom(factory, options),
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			addTerminalInputListener: (handler) => this.addExtensionTerminalInputListener(handler),
 			setStatus: (key, text) => this.setExtensionStatus(key, text),
 			setWorkingMessage: (message) => {
 				this.workingMessage = message;
@@ -2747,33 +2757,16 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			setFooter: (factory) => this.setExtensionFooter(factory),
 			setHeader: (factory) => this.setExtensionHeader(factory),
 			setTitle: (title) => this.ui?.renderer.setTerminalTitle(title),
-			custom: (factory, options) => this.showExtensionCustom(factory, options),
-			pasteToEditor: (text) => this.currentEditor.handleInput(`\x1b[200~${text}\x1b[201~`),
-			setEditorText: (text) => this.currentEditor.setText(text),
-			getEditorText: () => this.currentEditor.getExpandedText?.() ?? this.currentEditor.getText(),
-			editor: (title, prefill) => this.editorDialog(title, prefill),
+			currentEditor: () => this.currentEditor,
 			addAutocompleteProvider: (factory) => {
 				this.autocompleteProviderWrappers.push(factory);
 				this.setupAutocompleteProvider();
 			},
 			setEditorComponent: (factory) => this.setCustomEditorComponent(factory),
 			getEditorComponent: () => this.editorComponentFactory,
-			get theme() {
-				return theme;
-			},
-			getAllThemes: () => getAvailableThemesWithPaths(),
-			getTheme: (name) => getThemeByName(name),
-			setTheme: (themeOrName) => {
-				if (themeOrName instanceof Theme) return this.themeController.setThemeInstance(themeOrName);
-				const result = this.themeController.setThemeName(themeOrName);
-				if (result.success && this.settingsManager.getTheme() !== themeOrName) {
-					this.settingsManager.setTheme(themeOrName);
-				}
-				return result;
-			},
 			getToolsExpanded: () => this.toolOutputExpanded,
 			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
-		};
+		});
 	}
 
 	/** `nek.mode` is a signal for the editor border (plan mode), not footer text. */
@@ -2790,71 +2783,29 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private addExtensionTerminalInputListener(
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
 	): () => void {
-		const unsubscribe = this.tui.addInputListener(handler);
-		const release = () => {
-			unsubscribe();
-			this.extensionTerminalInputUnsubscribers.delete(release);
-		};
-		this.extensionTerminalInputUnsubscribers.add(release);
-		return release;
+		return addTerminalInputListener(
+			this.extensionTerminalInputSubscriptions,
+			(listener) => this.tui.addInputListener(listener),
+			handler,
+		);
 	}
 
 	private clearExtensionTerminalInputListeners(): void {
-		for (const release of [...this.extensionTerminalInputUnsubscribers]) release();
+		clearTerminalInputListeners(this.extensionTerminalInputSubscriptions);
 	}
 
 	private setExtensionWidget(key: string, content: WidgetContent, options?: ExtensionWidgetOptions): void {
-		const removeExisting = (widgets: Map<string, DisposableComponent>) => {
-			widgets.get(key)?.dispose?.();
-			widgets.delete(key);
-		};
-		removeExisting(this.extensionWidgetsAbove);
-		removeExisting(this.extensionWidgetsBelow);
-		if (content === undefined) {
-			this.renderWidgets();
-			return;
-		}
-		let component: DisposableComponent;
-		if (Array.isArray(content)) {
-			const container = new Container();
-			for (const line of content.slice(0, MAX_WIDGET_LINES)) container.addChild(new Text(line, 1, 0));
-			if (content.length > MAX_WIDGET_LINES) {
-				container.addChild(new Text(theme.fg("muted", "... (widget truncated)"), 1, 0));
-			}
-			component = container;
-		} else {
-			component = content(this.tui, theme);
-		}
-		const target = options?.placement === "belowEditor" ? this.extensionWidgetsBelow : this.extensionWidgetsAbove;
-		target.set(key, component);
+		setExtensionWidget(this.extensionWidgets, key, content, options?.placement, this.tui);
 		this.renderWidgets();
 	}
 
 	private clearExtensionWidgets(): void {
-		for (const widget of this.extensionWidgetsAbove.values()) widget.dispose?.();
-		for (const widget of this.extensionWidgetsBelow.values()) widget.dispose?.();
-		this.extensionWidgetsAbove.clear();
-		this.extensionWidgetsBelow.clear();
+		clearExtensionWidgets(this.extensionWidgets);
 		this.renderWidgets();
 	}
 
 	private renderWidgets(): void {
-		const fill = (
-			container: Container,
-			widgets: Map<string, DisposableComponent>,
-			spacerWhenEmpty: boolean,
-			leadingSpacer: boolean,
-		) => {
-			container.clear();
-			if (widgets.size === 0) {
-				if (spacerWhenEmpty) container.addChild(new Spacer(1));
-				return;
-			}
-			if (leadingSpacer) container.addChild(new Spacer(1));
-			for (const component of widgets.values()) container.addChild(component);
-		};
-		fill(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
-		fill(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
+		renderExtensionWidgets(this.extensionWidgets, this.widgetContainerAbove, this.widgetContainerBelow);
 		this.requestRender();
 	}
 
@@ -2863,35 +2814,22 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			| ((tui: FacadeTui, thm: Theme, footerData: ReadonlyFooterDataProvider) => DisposableComponent)
 			| undefined,
 	): void {
-		this.customFooter?.dispose?.();
-		this.footerContainer.clear();
-		if (factory) {
-			this.customFooter = factory(this.tui, theme, this.footerDataProvider);
-			this.footerContainer.addChild(this.customFooter);
-		} else {
-			this.customFooter = undefined;
-			this.footerContainer.addChild(this.footer);
-		}
+		const custom = factory?.(this.tui, theme, this.footerDataProvider);
+		this.customFooter = replaceFooter(this.footerContainer, this.footer, this.customFooter, custom);
 		this.requestRender();
 	}
 
 	private setExtensionHeader(factory: ((tui: FacadeTui, thm: Theme) => DisposableComponent) | undefined): void {
 		// The header may not exist yet during early initialization.
 		if (!this.builtInHeader || !this.ui) return;
-		this.customHeader?.dispose?.();
-		const header = this.transcript.headerContainer;
-		const currentHeader = this.customHeader ?? this.builtInHeader;
-		const index = header.children.indexOf(currentHeader);
-		if (factory) {
-			this.customHeader = factory(this.tui, theme);
-			if (isExpandable(this.customHeader)) this.customHeader.setExpanded(this.toolOutputExpanded);
-			if (index !== -1) header.children[index] = this.customHeader;
-			else header.children.unshift(this.customHeader);
-		} else {
-			this.customHeader = undefined;
-			if (isExpandable(this.builtInHeader)) this.builtInHeader.setExpanded(this.toolOutputExpanded);
-			if (index !== -1) header.children[index] = this.builtInHeader;
-		}
+		const custom = factory?.(this.tui, theme);
+		this.customHeader = replaceHeader(
+			this.transcript.headerContainer,
+			this.builtInHeader,
+			this.customHeader,
+			custom,
+			this.toolOutputExpanded,
+		);
 		this.requestRender();
 	}
 
@@ -2901,26 +2839,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		const currentText = this.currentEditor.getText();
 		if (factory) {
 			const newEditor = factory(this.tui, getEditorTheme(), this.keybindings);
-			newEditor.onSubmit = this.defaultEditor.onSubmit;
-			newEditor.onChange = this.defaultEditor.onChange;
-			newEditor.setText(currentText);
-			if (newEditor.borderColor !== undefined) newEditor.borderColor = this.defaultEditor.borderColor;
-			newEditor.setPaddingX?.(this.defaultEditor.getPaddingX());
-			newEditor.setAutocompleteMaxVisible?.(this.defaultEditor.getAutocompleteMaxVisible());
-			if (newEditor.setAutocompleteProvider && this.autocompleteProvider) {
-				newEditor.setAutocompleteProvider(this.autocompleteProvider);
-			}
-			// Extensions that extend CustomEditor get the app-level handlers (duck typing across module copies).
-			const customEditor = newEditor as unknown as Record<string, unknown>;
-			if ("actionHandlers" in customEditor && customEditor.actionHandlers instanceof Map) {
-				customEditor.onEscape ??= () => this.defaultEditor.onEscape?.();
-				customEditor.onCtrlD ??= () => this.defaultEditor.onCtrlD?.();
-				customEditor.onPasteImage ??= () => this.defaultEditor.onPasteImage?.();
-				customEditor.onExtensionShortcut ??= (data: string) => this.defaultEditor.onExtensionShortcut?.(data);
-				for (const [action, handler] of this.defaultEditor.actionHandlers) {
-					(customEditor.actionHandlers as Map<string, () => void>).set(action, handler);
-				}
-			}
+			adoptExtensionEditor(newEditor, this.defaultEditor, currentText, this.autocompleteProvider);
 			this.currentEditor = newEditor;
 		} else {
 			this.defaultEditor.setText(currentText);

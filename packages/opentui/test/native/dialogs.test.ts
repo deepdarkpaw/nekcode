@@ -176,6 +176,22 @@ describe("dialogs", () => {
 		).toBe(undefined);
 	});
 
+	test("aborting a hidden dialog keeps the visible sibling open and focused", async () => {
+		ui = await createTestUi();
+		const controller = new AbortController();
+		const hidden = showInputDialog(ui.env, { title: "Below", signal: controller.signal });
+		const visible = showInputDialog(ui.env, { title: "On top" });
+		await settle(ui);
+		const focused = ui.renderer.currentFocusedRenderable;
+		controller.abort();
+		expect(await hidden).toBeUndefined();
+		expect(ui.env.overlays.size).toBe(1);
+		expect(ui.renderer.currentFocusedRenderable).toBe(focused);
+		await ui.mockInput.typeText("kept");
+		ui.mockInput.pressEnter();
+		expect(await visible).toBe("kept");
+	});
+
 	test("key hints come from the configured keybindings", async () => {
 		ui = await createTestUi();
 		expect(keyHints(ui.keybindings, [["tui.select.confirm", "select"]])).toBe("enter select");
