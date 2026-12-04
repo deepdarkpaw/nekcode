@@ -2,6 +2,8 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export const workspaceSourcePaths = {
+	schemaIndex: fileURLToPath(new URL("./packages/schema/src/index.ts", import.meta.url)),
+	schemaFormats: fileURLToPath(new URL("./packages/schema/src/formats/index.ts", import.meta.url)),
 	chordIndex: fileURLToPath(new URL("./packages/chord/src/index.ts", import.meta.url)),
 	chordContext: fileURLToPath(new URL("./packages/chord/src/context/index.ts", import.meta.url)),
 	chordDelta: fileURLToPath(new URL("./packages/chord/src/delta/index.ts", import.meta.url)),
@@ -43,6 +45,8 @@ const durableAliases = durableSubpaths.map(([subpath, module]) => ({
 export default defineConfig({
 	resolve: {
 		alias: [
+			{ find: /^@earendil-works\/pi-schema$/, replacement: workspaceSourcePaths.schemaIndex },
+			{ find: /^@earendil-works\/pi-schema\/formats$/, replacement: workspaceSourcePaths.schemaFormats },
 			{ find: /^@earendil-works\/chord$/, replacement: workspaceSourcePaths.chordIndex },
 			{ find: /^@earendil-works\/chord\/context$/, replacement: workspaceSourcePaths.chordContext },
 			{ find: /^@earendil-works\/chord\/delta$/, replacement: workspaceSourcePaths.chordDelta },

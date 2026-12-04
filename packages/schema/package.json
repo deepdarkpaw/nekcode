@@ -1,0 +1,55 @@
+{
+	"name": "@earendil-works/pi-schema",
+	"version": "1.5.2",
+	"private": true,
+	"description": "JSON Schema validation without eval: drafts 2020-12 and 7, compiled into plain closures",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"source": "./src/index.ts",
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./formats": {
+			"source": "./src/formats/index.ts",
+			"types": "./dist/formats/index.d.ts",
+			"import": "./dist/formats/index.js"
+		}
+	},
+	"sideEffects": false,
+	"files": [
+		"dist",
+		"README.md",
+		"CHANGELOG.md",
+		"THIRD_PARTY_NOTICES"
+	],
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "tsc -p tsconfig.build.json",
+		"test": "vitest --run",
+		"prepublishOnly": "npm run clean && npm run build"
+	},
+	"keywords": [
+		"json-schema",
+		"validation",
+		"validator",
+		"csp"
+	],
+	"author": "Earendil Works",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/earendil-works/pi.git",
+		"directory": "packages/schema"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"devDependencies": {
+		"shx": "0.4.0",
+		"typebox": "1.3.27",
+		"vitest": "4.1.9"
+	}
+}
