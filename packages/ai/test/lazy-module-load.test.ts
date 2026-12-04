@@ -18,6 +18,8 @@ function runProbe(action: string): ProbeResult {
 	const script = `
 		import { registerHooks } from "node:module";
 
+		// Probe imports, never a real provider, even if the developer has credentials in the environment.
+		globalThis.fetch = async () => { throw new Error("offline module-loading probe"); };
 		const targets = new Set(${JSON.stringify(SDK_SPECIFIERS)});
 		const loaded = [];
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- `ToolRegistration` and `defineTool()` accept JSON Schema objects. Arguments use pi-schema's `Static`, including inference for common TypeBox kinds. Built-in tool parameter schemas retain their serialized bytes; TypeBox is no longer a runtime dependency.
+
 ## [1.0.4] - 2026-10-05
 
 ### Breaking Changes

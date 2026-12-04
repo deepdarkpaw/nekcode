@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { platform } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type BuildOptions, build, type Message } from "esbuild";
 import {
 	FACET_BUNDLE_FORMAT,
@@ -173,19 +175,40 @@ function validateOptions(options: BundleFacetsOptions): void {
 	}
 }
 
+// A scanner can briefly open a staged directory without FILE_SHARE_DELETE, including after esbuild is done.
+const WINDOWS_RENAME_DELAYS_MS = [50, 150, 300] as const;
+
+async function renameBundleDirectory(from: string, to: string): Promise<void> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await rename(from, to);
+			return;
+		} catch (error) {
+			if (
+				platform() !== "win32" ||
+				!isRecord(error) ||
+				(error.code !== "EBUSY" && error.code !== "EPERM") ||
+				attempt >= WINDOWS_RENAME_DELAYS_MS.length
+			)
+				throw error;
+			await delay(WINDOWS_RENAME_DELAYS_MS[attempt]);
+		}
+	}
+}
+
 async function replaceDirectory(temporaryDirectory: string, outputDirectory: string): Promise<void> {
 	const backupDirectory = `${outputDirectory}.old-${randomUUID()}`;
 	let movedExisting = false;
 	try {
-		await rename(outputDirectory, backupDirectory);
+		await renameBundleDirectory(outputDirectory, backupDirectory);
 		movedExisting = true;
 	} catch (error) {
 		if (!isMissingPath(error)) throw error;
 	}
 	try {
-		await rename(temporaryDirectory, outputDirectory);
+		await renameBundleDirectory(temporaryDirectory, outputDirectory);
 	} catch (error) {
-		if (movedExisting) await rename(backupDirectory, outputDirectory);
+		if (movedExisting) await renameBundleDirectory(backupDirectory, outputDirectory);
 		throw error;
 	}
 	if (movedExisting) await rm(backupDirectory, { force: true, recursive: true });
