@@ -219,9 +219,20 @@ class ChangeImpl<T extends object> implements Change<T> {
 	}
 }
 
+/**
+ * Open drafts are tracked so that adopting one change makes its open competitors stale at once. Prepared contexts need
+ * no tracking: `prepare()` releases their overlay, and `adopt()` rejects them by revision.
+ *
+ * The most recent open context is held strongly in `#open`: with one transaction at a time per tracker, the common case,
+ * that is the only one, and it costs no `WeakRef` (each `WeakRef` target survives the scavenges of the current job, and
+ * V8 then pretenures the context allocation site). A second `beginChange()` while one is open moves the older context
+ * into `#competitors` through a `WeakRef`, so a draft the caller drops can be collected. A dropped draft that was never
+ * settled stays held by `#open` until the tracker's next `beginChange()` or `adopt()`: at most one per tracker.
+ */
 class TrackerImpl<T extends object> implements Tracker<T> {
 	readonly #owner = {};
-	readonly #contexts = new Set<WeakRef<OverlayContext>>();
+	#open: OverlayContext | undefined;
+	#competitors: Set<WeakRef<OverlayContext>> | undefined;
 	readonly #selfRef: WeakRef<TrackerImpl<object>>;
 	#value: T;
 	#revision = 0;
@@ -242,14 +253,15 @@ class TrackerImpl<T extends object> implements Tracker<T> {
 
 	beginChange(): Change<T> {
 		const context = createContext(this.#selfRef, this.#owner, this.#revision, this.#value, false, this.#value);
-		this.#register(context);
+		if (this.#open !== undefined) this.#demote(this.#open);
+		this.#open = context;
 		return new ChangeImpl(context);
 	}
 
 	prepareReplace(value: T): Prepared<T> {
+		// Not tracked: materialization below releases the context before this returns, as `prepare()` does.
 		const context = createContext(this.#selfRef, this.#owner, this.#revision, value, true, this.#value);
 		context.status.value = "prepared";
-		this.#register(context);
 		try {
 			return materializePrepared<T>(context);
 		} catch (error) {
@@ -285,44 +297,52 @@ class TrackerImpl<T extends object> implements Tracker<T> {
 	}
 
 	releaseContext(context: OverlayContext): void {
-		if (context.registryRef !== undefined) this.#contexts.delete(context.registryRef);
+		if (this.#open === context) this.#open = undefined;
+		else if (context.registryRef !== undefined) this.#competitors?.delete(context.registryRef);
 		context.registryRef = undefined;
 	}
 
-	#register(context: OverlayContext): void {
+	#demote(context: OverlayContext): void {
 		const reference = new WeakRef(context);
 		context.registryRef = reference;
-		this.#contexts.add(reference);
+		this.#competitors ??= new Set();
+		this.#competitors.add(reference);
 		this.#pruneBudget -= 1;
 		if (this.#pruneBudget === 0) {
-			this.#prune();
-			this.#pruneBudget = Math.max(256, this.#contexts.size);
-		}
-	}
-
-	#prune(): void {
-		for (const reference of this.#contexts) {
-			if (reference.deref() === undefined) this.#contexts.delete(reference);
+			for (const entry of this.#competitors) {
+				if (entry.deref() === undefined) this.#competitors.delete(entry);
+			}
+			this.#pruneBudget = Math.max(256, this.#competitors.size);
 		}
 	}
 
 	#invalidate(winner: OverlayContext): void {
-		for (const reference of this.#contexts) {
-			const context = reference.deref();
-			if (context === undefined || context === winner) continue;
-			if (context.status.value === "open" || context.status.value === "prepared") context.status.value = "stale";
-			// Adoption must not walk every node touched by a competing draft. Drop the
-			// context's strong overlay references in O(1); externally retained proxies
-			// still see the stale status and are reclaimed with their holders.
-			releaseOverlayReferences(context);
-		}
-		this.#contexts.clear();
+		const open = this.#open;
+		const competitors = this.#competitors;
+		this.#open = undefined;
+		this.#competitors = undefined;
 		this.#pruneBudget = 256;
+		if (open !== undefined) staleCompetitor(open, winner);
+		if (competitors === undefined) return;
+		for (const reference of competitors) {
+			const context = reference.deref();
+			if (context !== undefined) staleCompetitor(context, winner);
+		}
 	}
 
 	replacementBase(context: OverlayContext): T | undefined {
 		return context.baseRevision === this.#revision ? this.#value : undefined;
 	}
+}
+
+function staleCompetitor(context: OverlayContext, winner: OverlayContext): void {
+	if (context === winner) return;
+	if (context.status.value === "open" || context.status.value === "prepared") context.status.value = "stale";
+	// Adoption must not walk every node touched by a competing draft. Drop the
+	// context's strong overlay references in O(1); externally retained proxies
+	// still see the stale status and are reclaimed with their holders.
+	context.registryRef = undefined;
+	releaseOverlayReferences(context);
 }
 
 /** Take immutable ownership of an alias-free strict-JSON root in O(1). */
@@ -371,10 +391,10 @@ function createContext<T extends object>(
 		status: { value: "open" },
 		root: undefined,
 		bases: [],
-		stored: [],
+		stored: undefined,
 		dirty: [],
 		nodes: [],
-		rawNodes: new WeakMap(),
+		rawNodes: undefined,
 		ops: undefined,
 		replacement,
 		replacementNoop: false,
@@ -446,7 +466,7 @@ function createNode(
 	parentSource: InsertSource | undefined = undefined,
 	parentPlacement = false,
 ): OverlayNode {
-	const existing = context.rawNodes!.get(base);
+	const existing = context.rawNodes?.get(base);
 	if (existing !== undefined) return existing;
 	const target: object = Array.isArray(base) ? [] : {};
 	const baseIndex = context.bases!.length;
@@ -465,7 +485,12 @@ function createNode(
 	if (parentSource !== undefined) node.parentSource = parentSource;
 	(target as Record<PropertyKey, unknown>)[NODE] = node;
 	node.proxy = new Proxy(target, Array.isArray(base) ? sharedArrayHandler : sharedObjectHandler);
-	context.rawNodes!.set(base, node);
+	// The root is never reached again through a child value (tracked values are alias-free), so a change that touches
+	// only the root needs no map.
+	if (parent !== undefined) {
+		context.rawNodes ??= new WeakMap();
+		context.rawNodes.set(base, node);
+	}
 	context.nodes.push(node);
 	return node;
 }
@@ -480,8 +505,10 @@ function nodeParent(node: OverlayNode): OverlayNode | undefined {
 
 function storeValue(context: OverlayContext, value: Stored): StoredRef {
 	if (!isContainer(value)) return value;
-	const index = context.stored!.length;
-	context.stored!.push(value);
+	// Created on the first container write: primitive writes never store.
+	context.stored ??= [];
+	const index = context.stored.length;
+	context.stored.push(value);
 	return { index };
 }
 
@@ -1082,12 +1109,12 @@ function insertPiece(node: OverlayNode, items: Stored[], start = 0): InsertPiece
 
 function insertPlacementPiece(node: OverlayNode, values: unknown[], start = 0): InsertPiece[] {
 	if (values.length === start) return [];
-	const storedLength = node.context.stored!.length;
+	const storedLength = node.context.stored?.length ?? 0;
 	try {
 		for (let index = start; index < values.length; index++)
 			values[index] = storeValue(node.context, clonePlacement(values[index]));
 	} catch (error) {
-		node.context.stored!.length = storedLength;
+		if (node.context.stored !== undefined) node.context.stored.length = storedLength;
 		throw error;
 	}
 	return [
@@ -1572,7 +1599,7 @@ function cloneNode(node: OverlayNode): Container {
 
 function cloneStored(value: Stored, context: OverlayContext): Stored {
 	if (!isContainer(value)) return value;
-	const node = context.rawNodes!.get(value);
+	const node = context.rawNodes?.get(value);
 	return node === undefined || (!node.dirty && !node.subtreeDirty) ? value : cloneNode(node);
 }
 
@@ -1597,7 +1624,7 @@ function clonePlacementNode(node: OverlayNode): Container {
 
 function clonePlacementStored(value: Stored, context: OverlayContext): Stored {
 	if (!isContainer(value)) return copyJson(value);
-	const node = context.rawNodes!.get(value);
+	const node = context.rawNodes?.get(value);
 	return node === undefined ? copyJson(value) : clonePlacementNode(node);
 }
 
@@ -1896,7 +1923,37 @@ function buildArrayPlan(node: OverlayNode): ArrayPlan {
 	if (overlay.plan !== undefined) return overlay.plan;
 	const base = nodeBase(node) as JsonValue[];
 	const pieces = piecesOf(overlay);
-	const retained = new Uint8Array(base.length);
+	overlay.plan = orderedArrayPlan(base.length, pieces) ?? elementArrayPlan(base.length, pieces);
+	return overlay.plan;
+}
+
+/**
+ * The plan when the retained base elements keep their order, the common case of inserts and removals: computed from the
+ * pieces alone, so appending to a long array costs no walk over its elements. `undefined` when base elements moved.
+ */
+function orderedArrayPlan(baseLength: number, pieces: readonly Piece[]): ArrayPlan | undefined {
+	// Retained base ranges in piece order, `[first, last]` each; ordered means strictly ascending without overlap.
+	const ranges: number[] = [];
+	for (const piece of pieces) {
+		if (piece.kind !== "base" || piece.length === 0) continue;
+		if (piece.step !== 1 && piece.length > 1) return undefined;
+		if (ranges.length > 0 && piece.start <= ranges[ranges.length - 1]!) return undefined;
+		ranges.push(piece.start, piece.start + piece.length - 1);
+	}
+	// Unretained runs from the end backwards, as `start, length` pairs: after the last range, between ranges, before the first.
+	const removeRuns: number[] = [];
+	let end = baseLength;
+	for (let index = ranges.length - 2; index >= -2; index -= 2) {
+		const start = index >= 0 ? ranges[index + 1]! + 1 : 0;
+		if (end > start) removeRuns.push(start, end - start);
+		if (index >= 0) end = ranges[index]!;
+	}
+	return { removeRuns, permutation: undefined, insertRuns: insertRunsOf(pieces) };
+}
+
+/** The plan from a walk over every base element, for pieces that moved base elements. */
+function elementArrayPlan(baseLength: number, pieces: readonly Piece[]): ArrayPlan {
+	const retained = new Uint8Array(baseLength);
 	const targetBase: number[] = [];
 	for (const piece of pieces) {
 		if (piece.kind !== "base") continue;
@@ -1907,7 +1964,7 @@ function buildArrayPlan(node: OverlayNode): ArrayPlan {
 		}
 	}
 	const removeRuns: number[] = [];
-	for (let end = base.length; end > 0; ) {
+	for (let end = baseLength; end > 0; ) {
 		if (retained[end - 1] !== 0) {
 			end -= 1;
 			continue;
@@ -1924,6 +1981,11 @@ function buildArrayPlan(node: OverlayNode): ArrayPlan {
 		const positions = new Map(retainedBase.map((value, index) => [value, index]));
 		permutation = targetBase.map((value) => positions.get(value)!);
 	}
+	return { removeRuns, permutation, insertRuns: insertRunsOf(pieces) };
+}
+
+/** Runs of consecutive insert pieces as `logical index, first piece, end piece` triples. */
+function insertRunsOf(pieces: readonly Piece[]): number[] {
 	const insertRuns: number[] = [];
 	let logicalIndex = 0;
 	for (let pieceIndex = 0; pieceIndex < pieces.length; ) {
@@ -1940,8 +2002,7 @@ function buildArrayPlan(node: OverlayNode): ArrayPlan {
 		}
 		insertRuns.push(logicalIndex - rangeLength(pieces, startPiece, pieceIndex), startPiece, pieceIndex);
 	}
-	overlay.plan = { removeRuns, permutation, insertRuns };
-	return overlay.plan;
+	return insertRuns;
 }
 
 function rangeLength(pieces: readonly Piece[], start: number, end: number): number {
