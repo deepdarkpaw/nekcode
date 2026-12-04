@@ -240,6 +240,61 @@ describe("SubagentRegistry", () => {
 		}
 	});
 
+	it("folds text deltas into the activity line and reports foreground progress at most once per window", async () => {
+		const chunks = Array.from({ length: 200 }, (_, index) => `word${index}${index % 7 === 0 ? "\n\t" : " "}`);
+		const message = fauxAssistantMessage("");
+		const events: AgentSessionEvent[] = [
+			{ type: "message_start", message } as unknown as AgentSessionEvent,
+			{ type: "message_update", message, assistantMessageEvent: { type: "start" } } as unknown as AgentSessionEvent,
+			{
+				type: "message_update",
+				message,
+				assistantMessageEvent: { type: "thinking_delta", delta: "hmm" },
+			} as unknown as AgentSessionEvent,
+			...chunks.map(
+				(delta) =>
+					({
+						type: "message_update",
+						message,
+						assistantMessageEvent: { type: "text_delta", delta },
+					}) as unknown as AgentSessionEvent,
+			),
+		];
+		const changes: boolean[] = [];
+		const registry = new SubagentRegistry(
+			config({}),
+			() => {},
+			(_record, activity) => changes.push(activity),
+		);
+		// The child streams once the foreground caller listens.
+		const gate = createGate();
+		const session = fakeSession(events);
+		const prompt = session.prompt.bind(session);
+		session.prompt = async (...args) => {
+			await gate.promise;
+			return prompt(...args);
+		};
+		const record = await registry.start({
+			description: "stream",
+			type: "generalPurpose",
+			prompt: "stream",
+			background: false,
+			createSession: async () => session,
+		});
+		const progress: string[] = [];
+		const waiting = registry.wait(record.id, (current) => progress.push(current.activity ?? ""));
+		gate.open();
+		const done = await waiting;
+
+		const expected = chunks.join("").replace(/\s+/g, " ").trim().slice(-ACTIVITY_MAX_CHARS);
+		expect(done.activity).toBe(expected);
+		// 200 deltas, one synchronous burst: the first report, then the final state when the run settles.
+		expect(progress.length).toBeLessThanOrEqual(2);
+		expect(progress.at(-1)).toBe(expected);
+		// The start without text and the thinking delta changed nothing; each text delta is an activity-only change.
+		expect(changes.filter((activity) => activity)).toHaveLength(200);
+	});
+
 	it("sums input and cache writes, excludes cache reads, and stamps activity changes", async () => {
 		const usageMessage = (input: number, output: number, cacheRead: number, cacheWrite: number) => {
 			const message = fauxAssistantMessage("partial");

@@ -70,10 +70,25 @@ interface SubagentEntry {
 	detachAbort?: () => void;
 	/** When the current run was launched (`Date.now()`), so a parent abort can stop what its run started. */
 	launchedAt: number;
+	/**
+	 * End of the streamed assistant text, whitespace collapsed, at most `ACTIVITY_TAIL_CHARS`: text deltas extend it,
+	 * so the activity line never rescans the whole answer.
+	 */
+	textTail: string;
+	/** Foreground progress waiting for the end of its 100 ms window. */
+	progressTimer?: ReturnType<typeof setTimeout>;
+	/** When foreground progress was last reported (`Date.now()`). */
+	progressAt: number;
 }
 
 /** Maximum characters retained for the latest streamed activity text. */
 export const ACTIVITY_MAX_CHARS = 80;
+
+/** Collapsed streamed text kept to derive the activity line: twice the line, so collapsing never shortens it. */
+const ACTIVITY_TAIL_CHARS = 2 * ACTIVITY_MAX_CHARS;
+
+/** Minimum time between two progress reports of one child to a foreground caller. */
+export const PROGRESS_INTERVAL_MS = 100;
 
 /** Collapse streamed content into one bounded activity line. */
 function compactActivity(text: string): string {
@@ -102,7 +117,7 @@ export function clampAwaitTimeout(requested: number | undefined, config: Subagen
 export class SubagentRegistry {
 	private readonly config: SubagentConfig;
 	private readonly notify: (record: SubagentRecord) => void;
-	private readonly onChange: (record: SubagentRecord) => void;
+	private readonly onChange: (record: SubagentRecord, activity: boolean) => void;
 	private readonly entries = new Map<string, SubagentEntry>();
 	private readonly settled = new EventTarget();
 	private readonly waitInterrupted = new EventTarget();
@@ -115,12 +130,12 @@ export class SubagentRegistry {
 
 	/**
 	 * `notify` receives a background record that finished unobserved; `onChange` receives every progress and status
-	 * change (UI refresh).
+	 * change (UI refresh), with `activity` set when only the activity line changed.
 	 */
 	constructor(
 		config: SubagentConfig,
 		notify: (record: SubagentRecord) => void,
-		onChange?: (record: SubagentRecord) => void,
+		onChange?: (record: SubagentRecord, activity: boolean) => void,
 	) {
 		this.config = config;
 		this.notify = notify;
@@ -375,6 +390,8 @@ export class SubagentRegistry {
 			unsubscribe: () => {},
 			abortRequested: false,
 			launchedAt: Date.now(),
+			textTail: "",
+			progressAt: 0,
 		};
 		entry.unsubscribe = session.subscribe((event) => this.trackProgress(entry, event));
 		this.entries.set(record.id, entry);
@@ -415,7 +432,8 @@ export class SubagentRegistry {
 		setActivity(record, undefined);
 		entry.abortRequested = false;
 		entry.launchedAt = Date.now();
-		this.onChange(record);
+		entry.textTail = "";
+		this.onChange(record, false);
 		entry.done = this.run(entry, signal, work);
 	}
 
@@ -442,7 +460,8 @@ export class SubagentRegistry {
 			entry.detachAbort?.();
 			delete entry.detachAbort;
 			entry.record.endedAt = Date.now();
-			this.onChange(entry.record);
+			this.flushProgress(entry);
+			this.onChange(entry.record, false);
 			this.settled.dispatchEvent(new Event("settled"));
 			if (entry.record.background && !entry.record.observed) this.notify(entry.record);
 			this.evictIfNeeded();
@@ -496,9 +515,13 @@ export class SubagentRegistry {
 		if (event.type === "agent_start" && entry.abortRequested) void entry.session.abort();
 		if (event.type === "tool_execution_start") {
 			setActivity(record, compactActivity(`${event.toolName} ${summarizeArgs(event.args)}`));
+		} else if (event.type === "message_start" && event.message.role === "assistant") {
+			entry.textTail = "";
+			return;
 		} else if (event.type === "message_update" && event.message.role === "assistant") {
-			const activity = compactActivity(assistantText(event.message));
-			if (activity) setActivity(record, activity);
+			const activity = this.nextActivity(entry, event.message, event.assistantMessageEvent);
+			if (!activity) return;
+			setActivity(record, activity);
 		} else if (event.type === "message_end" && event.message.role === "assistant") {
 			const usage = event.message.usage;
 			const previous = record.usage ?? { input: 0, output: 0 };
@@ -507,11 +530,52 @@ export class SubagentRegistry {
 				input: previous.input + usage.input + usage.cacheWrite,
 				output: previous.output + usage.output,
 			};
+			this.flushProgress(entry);
+			this.onChange(record, false);
+			return;
 		} else {
 			return;
 		}
-		entry.onProgress?.(record);
-		this.onChange(record);
+		this.reportProgress(entry);
+		this.onChange(record, true);
+	}
+
+	/**
+	 * The activity line after a streamed assistant update: text deltas extend the collapsed tail; thinking and tool-call
+	 * updates change nothing; any other update (start, a text block boundary, a replaced message) rebuilds the tail from
+	 * the message.
+	 */
+	private nextActivity(entry: SubagentEntry, message: AssistantMessage, event: unknown): string | undefined {
+		const update = event as { type?: string; delta?: unknown } | undefined;
+		const type = update?.type ?? "";
+		if (type === "text_delta" && typeof update?.delta === "string") {
+			entry.textTail = `${entry.textTail}${update.delta}`.replace(/\s+/g, " ").slice(-ACTIVITY_TAIL_CHARS);
+		} else if (type.startsWith("thinking_") || type.startsWith("toolcall_")) {
+			return undefined;
+		} else {
+			entry.textTail = assistantText(message).replace(/\s+/g, " ").slice(-ACTIVITY_TAIL_CHARS);
+		}
+		return entry.textTail.trim().slice(-ACTIVITY_MAX_CHARS) || undefined;
+	}
+
+	/** Report progress to a foreground caller at most every `PROGRESS_INTERVAL_MS`; the latest state always arrives. */
+	private reportProgress(entry: SubagentEntry): void {
+		if (!entry.onProgress || entry.progressTimer) return;
+		const wait = entry.progressAt + PROGRESS_INTERVAL_MS - Date.now();
+		if (wait <= 0) {
+			this.flushProgress(entry);
+			return;
+		}
+		entry.progressTimer = setTimeout(() => this.flushProgress(entry), wait);
+	}
+
+	private flushProgress(entry: SubagentEntry): void {
+		if (entry.progressTimer) {
+			clearTimeout(entry.progressTimer);
+			entry.progressTimer = undefined;
+		}
+		entry.progressAt = Date.now();
+		entry.onProgress?.(entry.record);
 	}
 
 	/**
@@ -539,7 +603,7 @@ export class SubagentRegistry {
 		entry.record.observed = false;
 		entry.detachAbort?.();
 		delete entry.detachAbort;
-		this.onChange(entry.record);
+		this.onChange(entry.record, false);
 	}
 
 	/** Forget a child and close its session; the promise settles once the session is closed. */
@@ -547,6 +611,7 @@ export class SubagentRegistry {
 		const entry = this.entries.get(id);
 		if (!entry) return;
 		entry.unsubscribe();
+		clearTimeout(entry.progressTimer);
 		this.entries.delete(id);
 		await entry.session.dispose();
 	}
