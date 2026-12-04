@@ -18,10 +18,10 @@ if (typeof process !== "undefined" && (process.versions?.node || process.version
 }
 
 import { normalizeRadiusGatewayUrl } from "../../providers/radius-config.ts";
+import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
 import { trustedHttpUrl } from "../../utils/trusted-url.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
-import { oauthErrorHtml, oauthSuccessHtml } from "./oauth-page.ts";
 import { generatePKCE } from "./pkce.ts";
 
 const CALLBACK_HOST = "127.0.0.1";
