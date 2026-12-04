@@ -5,6 +5,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
@@ -14,6 +15,17 @@ import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.t
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
+
+/** How much of the agent's stderr the client keeps for error messages, in UTF-16 code units. */
+const STDERR_TAIL_LENGTH = 64 * 1024;
+
+/** The last `max` code units of `text`, not starting inside a surrogate pair. */
+function keepTail(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const tail = text.slice(-max);
+	const first = tail.charCodeAt(0);
+	return first >= 0xdc00 && first <= 0xdfff ? tail.slice(1) : tail;
+}
 
 // ============================================================================
 // Types
@@ -60,6 +72,7 @@ export class RpcClient {
 	private pendingRequests: Map<string, { resolve: (response: RpcResponse) => void; reject: (error: Error) => void }> =
 		new Map();
 	private requestId = 0;
+	/** The end of the agent's stderr, at most `STDERR_TAIL_LENGTH` characters (all of it is forwarded). */
 	private stderr = "";
 	private exitError: Error | null = null;
 	private options: RpcClientOptions;
@@ -98,9 +111,11 @@ export class RpcClient {
 		});
 		this.process = childProcess;
 
-		// Collect stderr for debugging
-		childProcess.stderr?.on("data", (data) => {
-			this.stderr += data.toString();
+		// Keep the end of stderr for error messages; forward all of it.
+		this.stderr = "";
+		const stderrDecoder = new StringDecoder("utf8");
+		childProcess.stderr?.on("data", (data: Buffer) => {
+			this.stderr = keepTail(this.stderr + stderrDecoder.write(data), STDERR_TAIL_LENGTH);
 			process.stderr.write(data);
 		});
 
@@ -180,7 +195,7 @@ export class RpcClient {
 	}
 
 	/**
-	 * Get collected stderr output (useful for debugging).
+	 * Get the end of the agent's stderr since the last start (useful for debugging), at most 64 K characters.
 	 */
 	getStderr(): string {
 		return this.stderr;

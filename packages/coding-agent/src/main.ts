@@ -81,20 +81,34 @@ const EXTENSION_LOAD_FAILURE_HINT = `Hint: Start without extensions using "${APP
  * Read all content from piped stdin.
  * Returns undefined if stdin is a TTY (interactive terminal).
  */
+/** Longest prompt read from piped stdin, in UTF-16 code units (64 MB of ASCII). */
+const MAX_PIPED_STDIN_LENGTH = 64 * 1024 * 1024;
+
 async function readPipedStdin(): Promise<string | undefined> {
 	// If stdin is a TTY, we're running interactively - don't read stdin
 	if (process.stdin.isTTY) {
 		return undefined;
 	}
 
-	return new Promise((resolve) => {
-		let data = "";
+	return new Promise((resolve, reject) => {
+		const chunks: string[] = [];
+		let length = 0;
 		process.stdin.setEncoding("utf8");
-		process.stdin.on("data", (chunk) => {
-			data += chunk;
-		});
+		const onData = (chunk: string) => {
+			length += chunk.length;
+			if (length > MAX_PIPED_STDIN_LENGTH) {
+				process.stdin.off("data", onData);
+				process.stdin.pause();
+				reject(
+					new Error("Piped input is larger than 64 MB. Save it to a file and ask nek to read the file instead."),
+				);
+				return;
+			}
+			chunks.push(chunk);
+		};
+		process.stdin.on("data", onData);
 		process.stdin.on("end", () => {
-			resolve(data.trim() || undefined);
+			resolve(chunks.join("").trim() || undefined);
 		});
 		process.stdin.resume();
 	});
@@ -913,7 +927,12 @@ export async function main(args: string[], options?: MainOptions) {
 	// Read piped stdin content (if any) - skip for RPC mode which uses stdin for JSON-RPC
 	let stdinContent: string | undefined;
 	if (appMode !== "rpc") {
-		stdinContent = await readPipedStdin();
+		try {
+			stdinContent = await readPipedStdin();
+		} catch (error) {
+			console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
+			process.exit(1);
+		}
 		if (stdinContent !== undefined && appMode === "interactive") {
 			appMode = "print";
 			setSessionLockKind(toLockKind(appMode));
