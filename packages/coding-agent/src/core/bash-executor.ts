@@ -6,13 +6,10 @@
  * - Direct calls from modes that need bash execution
  */
 
-import { randomBytes } from "node:crypto";
-import { createWriteStream, type WriteStream } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { splitIncompleteAnsiSuffix, stripAnsi } from "../utils/ansi.ts";
 import { sanitizeBinaryOutput } from "../utils/shell.ts";
 import type { BashOperations } from "./tools/bash.ts";
+import { type OutputFlowControl, OutputSpillFile } from "./tools/output-spill.ts";
 import { DEFAULT_MAX_BYTES, truncateTail } from "./tools/truncate.ts";
 
 // ============================================================================
@@ -58,20 +55,27 @@ export async function executeBashWithOperations(
 	let discardedOutput = false;
 	const maxOutputBytes = DEFAULT_MAX_BYTES * 2;
 
-	let tempFilePath: string | undefined;
-	let tempFileStream: WriteStream | undefined;
+	let spill: OutputSpillFile | undefined;
 	let totalBytes = 0;
 
 	const ensureTempFile = () => {
-		if (tempFilePath) {
+		if (spill) {
 			return;
 		}
-		const id = randomBytes(8).toString("hex");
-		tempFilePath = join(tmpdir(), `pi-bash-${id}.log`);
-		tempFileStream = createWriteStream(tempFilePath);
+		spill = new OutputSpillFile("pi-bash");
 		for (const chunk of outputChunks) {
-			tempFileStream.write(chunk);
+			spill.write(chunk);
 		}
+	};
+	// The command pauses while the full-output file falls behind the disk.
+	const flow: OutputFlowControl = {
+		get paused() {
+			return spill?.paused ?? false;
+		},
+		onResume: (listener) => {
+			if (spill) spill.onResume(listener);
+			else listener();
+		},
 	};
 
 	const decoder = new TextDecoder();
@@ -90,9 +94,7 @@ export async function executeBashWithOperations(
 			ensureTempFile();
 		}
 
-		if (tempFileStream) {
-			tempFileStream.write(text);
-		}
+		spill?.write(text);
 
 		// Keep rolling buffer
 		outputChunks.push(text);
@@ -124,11 +126,11 @@ export async function executeBashWithOperations(
 
 	let exitCode: number | null = null;
 	try {
-		({ exitCode } = await operations.exec(command, cwd, { onData, signal: options?.signal }));
+		({ exitCode } = await operations.exec(command, cwd, { onData, signal: options?.signal, flow }));
 	} catch (err) {
 		// An aborted command still returns the output it produced so far
 		if (!options?.signal?.aborted) {
-			tempFileStream?.end();
+			await spill?.close();
 			throw err;
 		}
 	}
@@ -139,14 +141,17 @@ export async function executeBashWithOperations(
 	if (truncationResult.truncated) {
 		ensureTempFile();
 	}
-	tempFileStream?.end();
+	// The file is complete and readable when the result names it.
+	await spill?.close();
 	const cancelled = options?.signal?.aborted ?? false;
+	const output = truncationResult.truncated ? truncationResult.content : fullOutput;
+	const incomplete = spill?.incomplete;
 
 	return {
-		output: truncationResult.truncated ? truncationResult.content : fullOutput,
+		output: incomplete ? `${output}\n[The full output file is incomplete: ${incomplete}]` : output,
 		exitCode: cancelled ? undefined : (exitCode ?? undefined),
 		cancelled,
 		truncated: discardedOutput || truncationResult.truncated,
-		fullOutputPath: tempFilePath,
+		fullOutputPath: spill?.path,
 	};
 }

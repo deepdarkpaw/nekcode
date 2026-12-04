@@ -15,6 +15,7 @@ import {
 } from "../../utils/shell.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { OutputAccumulator } from "./output-accumulator.ts";
+import type { OutputFlowControl } from "./output-spill.ts";
 import type { ReadStateStore } from "./read-state.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { resolveShellRead, type ShellReadEvidence } from "./shell-read-recognition.ts";
@@ -80,6 +81,12 @@ export interface BashOperations {
 			signal?: AbortSignal;
 			timeout?: number;
 			env?: NodeJS.ProcessEnv;
+			/**
+			 * Flow control of the consumer: stop delivering output while `flow.paused`, until `flow.onResume` calls
+			 * back. Output delivered regardless is kept for display, but past the consumer's budget it is not saved
+			 * to the full-output file, which is then reported as incomplete.
+			 */
+			flow?: OutputFlowControl;
 		},
 	) => Promise<{ exitCode: number | null }>;
 }
@@ -87,7 +94,7 @@ export interface BashOperations {
 /** Shared process execution used by the built-in shell tools. */
 export function createLocalShellOperations(shellName: string, resolveShellConfig: () => ShellConfig): BashOperations {
 	return {
-		exec: async (command, cwd, { onData, signal, timeout, env }) => {
+		exec: async (command, cwd, { onData, signal, timeout, env, flow }) => {
 			const timeoutMs = resolveTimeoutMs(timeout);
 			if (signal?.aborted) {
 				throw new Error("aborted");
@@ -114,7 +121,30 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			if (child.pid) trackDetachedChildPid(child.pid);
 			let timedOut = false;
 			let timeoutHandle: NodeJS.Timeout | undefined;
+			// stdout and stderr pause together while the consumer's flow control asks for it; the process then
+			// blocks on its full pipes. A killed command is no longer held back, so it cannot hang on a slow disk.
+			let held = false;
+			let holding = flow !== undefined;
+			const resumeOutput = () => {
+				if (!held) return;
+				held = false;
+				child.stdout?.resume();
+				child.stderr?.resume();
+			};
+			const deliver = (data: Buffer) => {
+				onData(data);
+				if (!holding || held || !flow?.paused) return;
+				held = true;
+				child.stdout?.pause();
+				child.stderr?.pause();
+				flow.onResume(resumeOutput);
+			};
+			const stopHolding = () => {
+				holding = false;
+				resumeOutput();
+			};
 			const onAbort = () => {
+				stopHolding();
 				if (child.pid) killProcessTree(child.pid);
 			};
 
@@ -123,12 +153,13 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				if (timeoutMs !== undefined) {
 					timeoutHandle = setTimeout(() => {
 						timedOut = true;
+						stopHolding();
 						if (child.pid) killProcessTree(child.pid);
 					}, timeoutMs);
 				}
 				// Stream stdout and stderr.
-				child.stdout?.on("data", onData);
-				child.stderr?.on("data", onData);
+				child.stdout?.on("data", deliver);
+				child.stderr?.on("data", deliver);
 				// Handle abort signal by killing the entire process tree.
 				if (signal) {
 					if (signal.aborted) onAbort();
@@ -136,7 +167,7 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				}
 				// Handle shell spawn errors and wait for the process to terminate without hanging
 				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child);
+				const exitCode = await waitForChildProcess(child, { holding: () => held });
 				if (signal?.aborted) {
 					throw new Error("aborted");
 				}
@@ -325,7 +356,7 @@ export function createShellToolDefinition(
 				emitOutputUpdate();
 				const snapshot = output.snapshot({ persistIfTruncated: true });
 				await output.closeTempFile();
-				return snapshot;
+				return { ...snapshot, fullOutputIncomplete: output.fullOutputIncomplete };
 			};
 
 			const formatOutput = (snapshot: Awaited<ReturnType<typeof finishOutput>>, emptyText = "(no output)") => {
@@ -334,15 +365,18 @@ export function createShellToolDefinition(
 				let details: BashToolDetails | undefined;
 				if (truncation.truncated) {
 					details = { truncation, fullOutputPath: snapshot.fullOutputPath };
+					const fullOutput = snapshot.fullOutputIncomplete
+						? `${snapshot.fullOutputPath} (incomplete: ${snapshot.fullOutputIncomplete})`
+						: snapshot.fullOutputPath;
 					const startLine = truncation.totalLines - truncation.outputLines + 1;
 					const endLine = truncation.totalLines;
 					if (truncation.lastLinePartial) {
 						const lastLineSize = formatSize(output.getLastLineBytes());
-						text += `\n\n[Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} (line is ${lastLineSize}). Full output: ${snapshot.fullOutputPath}]`;
+						text += `\n\n[Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} (line is ${lastLineSize}). Full output: ${fullOutput}]`;
 					} else if (truncation.truncatedBy === "lines") {
-						text += `\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. Full output: ${snapshot.fullOutputPath}]`;
+						text += `\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. Full output: ${fullOutput}]`;
 					} else {
-						text += `\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Full output: ${snapshot.fullOutputPath}]`;
+						text += `\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Full output: ${fullOutput}]`;
 					}
 				}
 				return { text, details };
@@ -358,6 +392,7 @@ export function createShellToolDefinition(
 						signal,
 						timeout,
 						env: spawnContext.env,
+						flow: output,
 					});
 					exitCode = result.exitCode;
 				} catch (err) {
