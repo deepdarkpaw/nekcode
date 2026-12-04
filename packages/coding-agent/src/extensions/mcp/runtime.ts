@@ -4,8 +4,7 @@
  * server is configured.
  */
 
-import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -26,11 +25,10 @@ import {
 	type Resource,
 	type ResourceTemplate,
 	StdioTransport,
-	StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
 import { McpOAuthAuthorizationRequiredError, type OAuthChallenge } from "@earendil-works/pi-mcp/oauth";
 import { APP_NAME, VERSION } from "../../config.ts";
-import { resolveConfigValueOrThrow, resolveHeadersOrThrow } from "../../core/resolve-config-value.ts";
+import { resolveConfigValueOrThrow } from "../../core/resolve-config-value.ts";
 import type { McpServerEntry } from "./config.ts";
 import type { McpServerLog } from "./log.ts";
 import {
@@ -44,6 +42,7 @@ import type { McpToolCaller } from "./tools.ts";
 
 export { McpServerLog } from "./log.ts";
 export { McpOAuthCredentialStore, McpSignInCancelledError, signInMcpServer } from "./oauth.ts";
+export { createDefaultTransport } from "./transport.ts";
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
 const STDERR_TAIL_CHARS = 2_000;
@@ -83,41 +82,6 @@ function usesOAuth(entry: McpServerEntry): boolean {
 	const { config } = entry;
 	if (!("url" in config)) return false;
 	return !Object.keys(config.headers ?? {}).some((header) => header.toLowerCase() === "authorization");
-}
-
-/** `~` and `~/…` (also `~\…` on Windows) name the home directory, like in a shell. */
-function expandHome(value: string): string {
-	if (value === "~") return homedir();
-	if (value.startsWith("~/") || (process.platform === "win32" && value.startsWith("~\\"))) {
-		return join(homedir(), value.slice(2));
-	}
-	return value;
-}
-
-export function createDefaultTransport(
-	entry: McpServerEntry,
-	cwd: string,
-	authProvider: AuthProvider | undefined,
-): McpTransport {
-	const { config, name } = entry;
-	if ("url" in config) {
-		return new StreamableHttpTransport({
-			url: config.url,
-			headers: resolveHeadersOrThrow(config.headers, `MCP server "${name}"`),
-			authProvider,
-		});
-	}
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(config.env ?? {})) {
-		env[key] = resolveConfigValueOrThrow(value, `MCP server "${name}" env "${key}"`);
-	}
-	return new StdioTransport({
-		command: expandHome(config.command),
-		args: config.args?.map(expandHome),
-		cwd: resolve(cwd, expandHome(config.cwd ?? ".")),
-		env,
-		stderr: "pipe",
-	});
 }
 
 /** Servers that do not implement `resources/templates/list` have no templates. */

@@ -1,9 +1,9 @@
 /** Workspace resource and model-scope RPCs through both dispatchers, without provider requests. */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -112,6 +112,21 @@ describe("workspace configuration RPC", () => {
 			emit: () => {},
 		});
 	}
+
+	it("expands the home directory in stdio probe arguments and working directory", async () => {
+		vi.stubEnv("HOME", root);
+		vi.stubEnv("USERPROFILE", root);
+		try {
+			copyFileSync(join(import.meta.dirname, "../../mcp/test/fixtures/stdio-server.mjs"), join(root, "fixture.mjs"));
+			const data = await request(control(), {
+				type: "mcp_test",
+				config: { command: process.execPath, args: ["~/fixture.mjs"], cwd: "~/project" },
+			});
+			expect(data).toMatchObject({ ok: true, tools: [{ name: "echo" }] });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 
 	async function sessionContext(options: { trusted: boolean; cliSkill?: string; extensionSkill?: string }) {
 		const modelRuntime = await makeModelRuntime();

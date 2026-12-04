@@ -5,11 +5,8 @@
  * data, not RPC errors: the GUI shows them next to the field the user is editing.
  */
 
-import { resolve } from "node:path";
-import { McpClient, type McpTransport, StdioTransport, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import { APP_NAME, VERSION } from "../../../config.ts";
 import { type McpServerConfig, validateMcpServerConfig } from "../../../core/mcp-servers.ts";
-import { resolveConfigValueOrThrow, resolveHeadersOrThrow } from "../../../core/resolve-config-value.ts";
 import { createWebSearchToolDefinition } from "../../../core/tools/web-search.ts";
 import { loadMcpConfig } from "../../../extensions/mcp/config.ts";
 import { resolvePath } from "../../../utils/paths.ts";
@@ -47,27 +44,6 @@ function findMcpServer(ctx: GuiContext, name: string, cwd: string): McpServerCon
 	return servers.find((server) => server.name === name)?.config;
 }
 
-/** Transport for one server, resolving `${NAME}`/`!cmd` values like the MCP extension does. */
-function createProbeTransport(name: string, config: McpServerConfig, cwd: string): McpTransport {
-	if ("url" in config) {
-		return new StreamableHttpTransport({
-			url: config.url,
-			headers: resolveHeadersOrThrow(config.headers, `MCP server "${name}"`),
-		});
-	}
-	const env: Record<string, string> = {};
-	for (const [key, value] of Object.entries(config.env ?? {})) {
-		env[key] = resolveConfigValueOrThrow(value, `MCP server "${name}" env "${key}"`);
-	}
-	return new StdioTransport({
-		command: config.command,
-		args: config.args,
-		cwd: resolve(cwd, config.cwd ?? "."),
-		env,
-		stderr: "pipe",
-	});
-}
-
 /** Connect, list the server's tools, and disconnect. */
 export async function mcpTest(
 	ctx: GuiContext,
@@ -85,11 +61,15 @@ export async function mcpTest(
 	const validated = validateMcpServerConfig(name, config);
 	if (typeof validated === "string") throw new Error(validated);
 
+	const [{ McpClient }, { createDefaultTransport }] = await Promise.all([
+		import("@earendil-works/pi-mcp"),
+		import("../../../extensions/mcp/transport.ts"),
+	]);
 	const timeoutMs = (validated.timeout ?? DEFAULT_MCP_TIMEOUT_SECONDS) * 1000;
 	const client = new McpClient({ name: APP_NAME, version: VERSION, requestTimeoutMs: timeoutMs });
 	const started = Date.now();
 	try {
-		await client.connect(createProbeTransport(name, validated, cwd));
+		await client.connect(createDefaultTransport({ name, config: validated }, cwd));
 		const tools = await client.listTools({ timeoutMs });
 		return {
 			ok: true,
