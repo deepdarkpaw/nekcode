@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { APP_TITLE, CONFIG_DIR_NAME, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
+import { APP_TITLE, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/agent-session";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent/core/agent-session-runtime";
 import type {
@@ -37,10 +37,6 @@ import { KeybindingsManager } from "@earendil-works/pi-coding-agent/core/keybind
 import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/resource-loader";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
-import {
-	hasTrustRequiringProjectResources,
-	ProjectTrustStore,
-} from "@earendil-works/pi-coding-agent/core/trust-manager";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
@@ -66,10 +62,6 @@ import { editInExternalEditor } from "@earendil-works/pi-coding-agent/modes/inte
 import type { InteractiveModeOptions } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import type { InteractiveModeLike } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode-factory";
 import * as PendingInput from "@earendil-works/pi-coding-agent/modes/interactive/pending-input";
-import {
-	ANTHROPIC_SUBSCRIPTION_AUTH_WARNING,
-	isAnthropicSubscriptionAuthKey,
-} from "@earendil-works/pi-coding-agent/modes/interactive/session-notices";
 import type { ShareLoader } from "@earendil-works/pi-coding-agent/modes/interactive/session-share";
 import { countAvailableProviders } from "@earendil-works/pi-coding-agent/modes/interactive/session-statistics";
 import {
@@ -117,6 +109,11 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/shared/extension-ui";
 import { suspendToBackground } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
 import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/shared/loaded-resources";
+import {
+	AnthropicSubscriptionNotice,
+	ImplicitProjectTrust,
+	projectTrustWarning,
+} from "@earendil-works/pi-coding-agent/modes/shared/notices";
 import { ProcessLifecycle } from "@earendil-works/pi-coding-agent/modes/shared/process-lifecycle";
 import {
 	createPromptInputState,
@@ -311,8 +308,12 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private unsubscribe: (() => void) | undefined;
 	private initialized = false;
 	private stopped = false;
-	private anthropicSubscriptionWarningShown = false;
-	private autoTrustOnReloadCwd: string | undefined;
+	/** Anthropic subscription-auth warning (once per process). */
+	private readonly anthropicNotice = new AnthropicSubscriptionNotice({
+		session: () => this.session,
+		showWarning: (message) => this.showWarning(message),
+	});
+	private readonly implicitTrust: ImplicitProjectTrust;
 	private progressInterval: ReturnType<typeof setInterval> | undefined;
 	private hardwareCursorShown = false;
 	/** Shutdown, signals, crashes and the fatal-error exit (shared with the built-in TUI). */
@@ -337,7 +338,11 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.runtimeHost = runtimeHost;
 		this.options = options;
 		this.rendererHost = rendererHost;
-		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
+		this.implicitTrust = new ImplicitProjectTrust(options.autoTrustOnReloadCwd, {
+			session: () => this.session,
+			showWarning: (message) => this.showWarning(message),
+			agentDir: () => this.runtimeHost.services.agentDir,
+		});
 		this.tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		rendererHost.setTuiMode(this.tuiMode);
 		setCapabilityOverrides(this.settingsManager.getTerminalCapabilityOverrides());
@@ -1334,21 +1339,11 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
-			return;
-		}
+		const warning = projectTrustWarning(this.settingsManager, this.sessionManager.getCwd());
+		if (!warning) return;
 		const chat = this.transcript.chat;
 		if (chat.length > 0) chat.addChild(new Spacer(1));
-		chat.addChild(
-			new Text(
-				theme.fg(
-					"warning",
-					`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`,
-				),
-				1,
-				0,
-			),
-		);
+		chat.addChild(new Text(warning, 1, 0));
 	}
 
 	// --- ModeContext: transcript and notices -----------------------------------------------------
@@ -1837,27 +1832,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			setupAutocomplete: () => this.setupAutocompleteProvider(),
 			setupExtensionShortcuts: () => this.setupExtensionShortcuts(this.session.extensionRunner),
 			showLoadedResources: () => this.showLoadedResources(),
-			saveImplicitProjectTrust: () => this.maybeSaveImplicitProjectTrustAfterReload(),
+			saveImplicitProjectTrust: () => this.implicitTrust.saveAfterReload(),
 		});
-	}
-
-	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
-		const cwd = this.sessionManager.getCwd();
-		if (this.autoTrustOnReloadCwd !== cwd) return false;
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) return false;
-		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
-		try {
-			if (trustStore.get(cwd) !== null) {
-				this.autoTrustOnReloadCwd = undefined;
-				return false;
-			}
-			trustStore.set(cwd, true);
-			this.autoTrustOnReloadCwd = undefined;
-			return true;
-		} catch (error) {
-			this.showWarning(`Could not save project trust after reload: ${errorText(error)}`);
-			return false;
-		}
 	}
 
 	createProjectTrustContext(cwd: string): ProjectTrustContext {
@@ -1897,23 +1873,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		}
 	}
 
-	async maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api> | undefined = this.session.model): Promise<void> {
-		if (this.settingsManager.getWarnings().anthropicExtraUsage === false) return;
-		if (this.anthropicSubscriptionWarningShown) return;
-		if (!model || model.provider !== "anthropic") return;
-		try {
-			if ((await this.session.modelRuntime.checkAuth("anthropic"))?.type === "oauth") {
-				this.anthropicSubscriptionWarningShown = true;
-				this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-				return;
-			}
-			const apiKey = (await this.session.modelRuntime.getAuth(model.provider))?.auth.apiKey;
-			if (!isAnthropicSubscriptionAuthKey(apiKey)) return;
-			this.anthropicSubscriptionWarningShown = true;
-			this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-		} catch {
-			// Auth lookup failures only skip this warning.
-		}
+	maybeWarnAboutAnthropicSubscriptionAuth(model?: Model<Api>): Promise<void> {
+		return this.anthropicNotice.maybeWarn(model);
 	}
 
 	// --- Extension UI ----------------------------------------------------------------------------

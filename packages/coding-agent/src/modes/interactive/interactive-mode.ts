@@ -7,7 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ImageContent, Model } from "@earendil-works/pi-ai/compat";
+import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -32,7 +32,7 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { spawn } from "child_process";
-import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, getAgentDir, NEK_VERSION, VERSION } from "../../config.ts";
+import { APP_NAME, APP_TITLE, getAgentDir, NEK_VERSION, VERSION } from "../../config.ts";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
@@ -50,7 +50,6 @@ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
@@ -79,6 +78,7 @@ import { adoptExtensionEditor } from "../shared/extension-ui.ts";
 import { suspendToBackground } from "../shared/lifecycle.ts";
 import { renderLoadedResources } from "../shared/loaded-resources.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
+import { AnthropicSubscriptionNotice, ImplicitProjectTrust, projectTrustWarning } from "../shared/notices.ts";
 import { ProcessLifecycle } from "../shared/process-lifecycle.ts";
 import {
 	createPromptInputState,
@@ -118,7 +118,6 @@ import { UserMessageComponent } from "./components/user-message.ts";
 import { InteractiveExtensionUI } from "./extension-ui-host.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import * as PendingInput from "./pending-input.ts";
-import { ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, isAnthropicSubscriptionAuthKey } from "./session-notices.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
 import { StatusSlot } from "./status-slot.ts";
@@ -201,7 +200,11 @@ export class InteractiveMode {
 	private lastEscapeTime = 0;
 	private changelogMarkdown: string | undefined = undefined;
 	private startupNoticesShown = false;
-	private anthropicSubscriptionWarningShown = false;
+	/** Anthropic subscription-auth warning (once per process). */
+	private readonly anthropicNotice = new AnthropicSubscriptionNotice({
+		session: () => this.session,
+		showWarning: (message) => this.showWarning(message),
+	});
 
 	// Status line tracking (for mutating immediately-sequential status updates)
 	private lastStatusSpacer: Spacer | undefined = undefined;
@@ -266,7 +269,7 @@ export class InteractiveMode {
 	private readonly onRightClickPaste = (): void => {
 		void this.handleRightClickPaste();
 	};
-	private autoTrustOnReloadCwd: string | undefined;
+	private readonly implicitTrust: ImplicitProjectTrust;
 	private themeController: InteractiveThemeController;
 
 	// Convenience accessors
@@ -288,7 +291,11 @@ export class InteractiveMode {
 		setCapabilityOverrides(this.settingsManager.getTerminalCapabilityOverrides());
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
-		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
+		this.implicitTrust = new ImplicitProjectTrust(options.autoTrustOnReloadCwd, {
+			session: () => this.session,
+			showWarning: (message) => this.showWarning(message),
+			agentDir: () => this.runtimeHost.services.agentDir,
+		});
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.resetExtensionUI();
 		});
@@ -736,7 +743,7 @@ export class InteractiveMode {
 			this.showWarning(`${APP_NAME} crashed on ${when} (${crash.message}).`);
 		}
 
-		void this.maybeWarnAboutAnthropicSubscriptionAuth();
+		void this.anthropicNotice.maybeWarn();
 
 		// Process initial messages
 		if (initialMessage) {
@@ -1211,7 +1218,7 @@ export class InteractiveMode {
 				this.updateAvailableProviderCount();
 				this.updateEditorBorderColor();
 			},
-			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
+			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.anthropicNotice.maybeWarn(model),
 			createProjectTrustContext: (cwd) => this.extensionUI.createProjectTrustContext(cwd),
 			select: (title, options) => this.extensionUI.select(title, options),
 			editor: (title, prefill) => this.extensionUI.editor(title, prefill),
@@ -1414,23 +1421,10 @@ export class InteractiveMode {
 	}
 
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
-			return;
-		}
-
-		if (this.chatContainer.children.length > 0) {
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(
-			new Text(
-				theme.fg(
-					"warning",
-					`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`,
-				),
-				1,
-				0,
-			),
-		);
+		const warning = projectTrustWarning(this.settingsManager, this.sessionManager.getCwd());
+		if (!warning) return;
+		if (this.chatContainer.children.length > 0) this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new Text(warning, 1, 0));
 	}
 
 	async getUserInput(): Promise<string> {
@@ -1578,7 +1572,7 @@ export class InteractiveMode {
 				const thinkingStr =
 					result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
 				this.showStatus(`Switched to ${result.model.name || result.model.id}${thinkingStr}`);
-				void this.maybeWarnAboutAnthropicSubscriptionAuth(result.model);
+				void this.anthropicNotice.maybeWarn(result.model);
 			}
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
@@ -1843,62 +1837,6 @@ export class InteractiveMode {
 		);
 	}
 
-	private async maybeWarnAboutAnthropicSubscriptionAuth(
-		model: Model<any> | undefined = this.session.model,
-	): Promise<void> {
-		if (this.settingsManager.getWarnings().anthropicExtraUsage === false) {
-			return;
-		}
-		if (this.anthropicSubscriptionWarningShown) {
-			return;
-		}
-		if (!model || model.provider !== "anthropic") {
-			return;
-		}
-
-		try {
-			if ((await this.session.modelRuntime.checkAuth("anthropic"))?.type === "oauth") {
-				this.anthropicSubscriptionWarningShown = true;
-				this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-				return;
-			}
-			const apiKey = (await this.session.modelRuntime.getAuth(model.provider))?.auth.apiKey;
-			if (!isAnthropicSubscriptionAuthKey(apiKey)) {
-				return;
-			}
-			this.anthropicSubscriptionWarningShown = true;
-			this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-		} catch {
-			// Ignore auth lookup failures for warning-only checks.
-		}
-	}
-
-	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
-		const cwd = this.sessionManager.getCwd();
-		if (this.autoTrustOnReloadCwd !== cwd) {
-			return false;
-		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
-			return false;
-		}
-
-		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
-		try {
-			if (trustStore.get(cwd) !== null) {
-				this.autoTrustOnReloadCwd = undefined;
-				return false;
-			}
-			trustStore.set(cwd, true);
-			this.autoTrustOnReloadCwd = undefined;
-			return true;
-		} catch (error) {
-			this.showWarning(
-				`Could not save project trust after reload: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			return false;
-		}
-	}
-
 	private showUserMessageSelector(): void {
 		showForkSelector(this.createSharedCommandContext());
 	}
@@ -1951,7 +1889,7 @@ export class InteractiveMode {
 			setupAutocomplete: () => this.setupAutocompleteProvider(),
 			setupExtensionShortcuts: () => this.setupExtensionShortcuts(this.session.extensionRunner),
 			showLoadedResources: () => this.showLoadedResources(),
-			saveImplicitProjectTrust: () => this.maybeSaveImplicitProjectTrustAfterReload(),
+			saveImplicitProjectTrust: () => this.implicitTrust.saveAfterReload(),
 		});
 	}
 
