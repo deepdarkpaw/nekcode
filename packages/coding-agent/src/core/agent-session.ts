@@ -25,7 +25,7 @@ import type {
 	ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
 import type { ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
-import { contentText, getCurrentSystemMessage, normalizeContext, type SystemMessage } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemMessage, normalizeContext } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessage,
 	AuthResult,
@@ -57,6 +57,16 @@ import { getThemeByName, theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
+import {
+	buildBaseSystemPromptOptions,
+	insertProjectInstructions,
+	normalizePromptGuidelines,
+	normalizePromptSnippet,
+	ProjectInstructionsRenderer,
+	projectForcedPrompt,
+	promptSections,
+	runPromptOptionsForTools,
+} from "./agent-session-prompt.ts";
 import {
 	aggregateSessionStats,
 	computeContextUsage,
@@ -97,7 +107,6 @@ import {
 	transformProviderHeaders,
 	transformProviderPayload,
 } from "./durable/provider-hooks.ts";
-import type { PromptSection } from "./durable/registry.ts";
 import { derivedEntryId, plannedContextEdit } from "./durable/session-format.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
@@ -145,13 +154,7 @@ import type { CacheWarmingMode, SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
-import {
-	buildSystemPrompt,
-	buildSystemPromptSections,
-	type NormalizedBuildSystemPromptOptions,
-	normalizeBuildSystemPromptOptions,
-	renderProjectInstructions,
-} from "./system-prompt.ts";
+import { buildSystemPrompt, type NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions, DEFAULT_ACTIVE_TOOL_NAMES, type ToolsOptions } from "./tools/index.ts";
 import { createReadStateStore, type ReadStateStore } from "./tools/read-state.ts";
@@ -455,7 +458,7 @@ export class AgentSession {
 	private _knownSessionId = "";
 	private _finalizedContextVersion = -1;
 	/** The last rendered project instructions and the files they were rendered from. */
-	private _projectInstructions?: { files: { path: string; content: string }[]; text: string | undefined };
+	private readonly _projectInstructions = new ProjectInstructionsRenderer();
 	/** The one valid context usage: of which manager, at which tree revision, for which context window. */
 	private _contextUsageCache?: {
 		manager: SessionManager;
@@ -672,7 +675,9 @@ export class AgentSession {
 				// A boundary hook can commit a compaction before its events are delivered.
 				await this._syncFinalizedContext();
 				const transformed = await this._extensionRunner.emitContext(messages);
-				return this._withProjectInstructions(this._projectForcedPrompt(transformed));
+				return this._withProjectInstructions(
+					projectForcedPrompt(transformed, this._runSystemPromptOptions?.forceSystemPrompt),
+				);
 			},
 			toolCall: async (event) => {
 				if (!this._extensionRunner.hasHandlers("tool_call")) return undefined;
@@ -1922,12 +1927,6 @@ export class AgentSession {
 		await this._emitExtensionTurnStart();
 	}
 
-	/** Pi's structured prompt sections for `options`, in order; a forced prompt is one opaque section. */
-	/** The structured prompt sections the transcript records; a forced prompt only shapes requests. */
-	private _promptSections(options: NormalizedBuildSystemPromptOptions): PromptSection[] {
-		return Object.entries(buildSystemPromptSections(options)).map(([key, value]) => ({ key, value }));
-	}
-
 	/** The active tools, in order. */
 	private _activeAgentTools(): AgentTool[] {
 		return [...this.agent.state.tools];
@@ -1943,15 +1942,10 @@ export class AgentSession {
 		engine.setTools(this._activeAgentTools());
 		const runOptions = this._runSystemPromptOptions;
 		if (!this._isAgentRunActive || runOptions === undefined) return;
-		const options = normalizeBuildSystemPromptOptions({
-			...runOptions,
-			selectedTools: this.getActiveToolNames(),
-			toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
-			toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
-		});
+		const options = runPromptOptionsForTools(runOptions, this._baseSystemPromptOptions, this.getActiveToolNames());
 		// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 		this._runSystemPromptOptions = options;
-		this._trackDelivery(engine.setPrompt(this._promptSections(options)), "set_active_tools");
+		this._trackDelivery(engine.setPrompt(promptSections(options)), "set_active_tools");
 	}
 
 	/** Whether compaction or branch summarization is currently running */
@@ -2008,117 +2002,27 @@ export class AgentSession {
 		return this._resourceLoader.getPrompts().prompts;
 	}
 
-	private _normalizePromptSnippet(text: string | undefined): string | undefined {
-		if (!text) return undefined;
-		const oneLine = text
-			.replace(/[\r\n]+/g, " ")
-			.replace(/\s+/g, " ")
-			.trim();
-		return oneLine.length > 0 ? oneLine : undefined;
-	}
-
-	private _normalizePromptGuidelines(guidelines: string[] | undefined): string[] {
-		if (!guidelines || guidelines.length === 0) {
-			return [];
-		}
-
-		const unique = new Set<string>();
-		for (const guideline of guidelines) {
-			const normalized = guideline.trim();
-			if (normalized.length > 0) {
-				unique.add(normalized);
-			}
-		}
-		return Array.from(unique);
-	}
-
 	private _rebuildSystemPrompt(toolNames: string[]): void {
-		const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
-		const toolSnippets: Record<string, string> = {};
-		for (const name of this._toolRegistry.keys()) {
-			const snippet = this._toolPromptSnippets.get(name);
-			if (snippet) toolSnippets[name] = snippet;
-		}
-
-		const loaderSystemPrompt = this._resourceLoader.getSystemPrompt();
-		const loaderAppendSystemPrompt = this._resourceLoader.getAppendSystemPrompt();
-		const appendSystemPrompt = loaderAppendSystemPrompt.length > 0 ? loaderAppendSystemPrompt.join("\n\n") : "";
-		const loadedSkills = this._resourceLoader.getSkills().skills;
-		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
-
-		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
+		this._baseSystemPromptOptions = buildBaseSystemPromptOptions({
 			cwd: this._cwd,
-			skills: loadedSkills,
-			contextFiles: loadedContextFiles,
-			customPrompt: loaderSystemPrompt,
-			appendSystemPrompt,
-			selectedTools: validToolNames,
-			toolSnippets,
-			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
+			toolNames,
+			registeredToolNames: this._toolRegistry.keys(),
+			isRegistered: (name) => this._toolRegistry.has(name),
+			toolPromptSnippets: this._toolPromptSnippets,
+			toolPromptGuidelines: this._toolPromptGuidelines,
+			resourceLoader: this._resourceLoader,
 		});
 	}
 
 	/**
-	 * Send a forced prompt as the provider's leading system prompt without recording it.
-	 *
-	 * A `before_agent_start` handler that returns `systemPrompt` needs that exact text at the
-	 * head of the request; a mid-conversation system message would leave the original prompt
-	 * in place. The forced text is a rendering of the current prompt, so the transcript keeps
-	 * its structured sections and the request is projected instead: the system messages
-	 * collapse into one head holding the forced text and the current tools. Runs after the
-	 * `context` extension handlers.
-	 */
-	/**
-	 * Insert the `<project_instructions>` message (AGENTS.md files) right after the leading system message of one
-	 * request. It is request-only, never persisted, and identical across the session's requests, so it extends the
-	 * cached prefix. A forced prompt replaces the whole prompt, project instructions included.
+	 * Insert the `<project_instructions>` message (AGENTS.md files) into one request. A forced prompt replaces the
+	 * whole prompt, project instructions included.
 	 */
 	private _withProjectInstructions(messages: AgentMessage[]): AgentMessage[] {
 		const options = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
 		if (options.forceSystemPrompt !== undefined) return messages;
-		const text = this._renderProjectInstructions(options.contextFiles);
-		if (text === undefined) return messages;
-		const index = messages[0]?.role === "system" ? 1 : 0;
-		const instructions: AgentMessage = {
-			role: "user",
-			content: [{ type: "text", text }],
-			timestamp: messages[0]?.timestamp ?? 0,
-		};
-		return [...messages.slice(0, index), instructions, ...messages.slice(index)];
-	}
-
-	/**
-	 * The project instructions message text, rendered again only when the files changed: every request of a run sends
-	 * the same files. Compared by path and content, since prompt options are shared with extensions and mutable.
-	 */
-	private _renderProjectInstructions(
-		contextFiles: ReadonlyArray<{ path: string; content: string }>,
-	): string | undefined {
-		const cached = this._projectInstructions;
-		if (
-			cached !== undefined &&
-			cached.files.length === contextFiles.length &&
-			cached.files.every(
-				(file, index) => file.path === contextFiles[index]!.path && file.content === contextFiles[index]!.content,
-			)
-		)
-			return cached.text;
-		const text = renderProjectInstructions(contextFiles);
-		this._projectInstructions = { files: contextFiles.map(({ path, content }) => ({ path, content })), text };
-		return text;
-	}
-
-	private _projectForcedPrompt(messages: AgentMessage[]): AgentMessage[] {
-		const forced = this._runSystemPromptOptions?.forceSystemPrompt;
-		if (forced === undefined) return messages;
-		const current = getCurrentSystemMessage(messages);
-		const head: SystemMessage = {
-			role: "system",
-			content: forced,
-			...(current?.toolsAdded ? { toolsAdded: current.toolsAdded } : {}),
-			timestamp: current?.timestamp ?? Date.now(),
-		};
-		return [head, ...messages.filter((message) => message.role !== "system")];
+		const text = this._projectInstructions.render(options.contextFiles);
+		return text === undefined ? messages : insertProjectInstructions(messages, text);
 	}
 
 	/** Restore the active tool loadout declared by the session transcript, if it declares one. */
@@ -2393,7 +2297,7 @@ export class AgentSession {
 			await this._emitRunStartEarly();
 			await this._alignEngineBranch(engine);
 			engine.setTools(this._activeAgentTools());
-			await engine.setPrompt(this._promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions));
+			await engine.setPrompt(promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions));
 			after.push(...this._takeStartingRunMessages());
 			submission = await engine.appendMessage(message, { trigger: true, after });
 		} catch (error) {
@@ -2561,7 +2465,7 @@ export class AgentSession {
 			await this._alignEngineBranch(engine);
 			messages.push(...this._takeStartingRunMessages());
 			submission = await engine.prompt(content, {
-				systemPrompt: this._promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
+				systemPrompt: promptSections(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
 				tools: this._activeAgentTools(),
 				messages,
 				whenBusy: "reject",
@@ -4026,7 +3930,7 @@ export class AgentSession {
 		this._toolPromptSnippets = new Map(
 			Array.from(definitionRegistry.values())
 				.map(({ definition }) => {
-					const snippet = this._normalizePromptSnippet(definition.promptSnippet);
+					const snippet = normalizePromptSnippet(definition.promptSnippet);
 					return snippet ? ([definition.name, snippet] as const) : undefined;
 				})
 				.filter((entry): entry is readonly [string, string] => entry !== undefined),
@@ -4034,7 +3938,7 @@ export class AgentSession {
 		this._toolPromptGuidelines = new Map(
 			Array.from(definitionRegistry.values())
 				.map(({ definition }) => {
-					const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
+					const guidelines = normalizePromptGuidelines(definition.promptGuidelines);
 					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
 				})
 				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
