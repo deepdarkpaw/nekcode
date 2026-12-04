@@ -246,7 +246,8 @@ function layoutComponent(
 	return box;
 }
 
-function replaceScrollbarCell(
+/** Draw the scrollbar glyph `replacement` into one screen line at `column`. Exported for tests. */
+export function replaceScrollbarCell(
 	line: string,
 	column: number,
 	totalWidth: number,
@@ -254,6 +255,14 @@ function replaceScrollbarCell(
 	preserveTargetBackground: boolean,
 ): string {
 	if (isImageLine(line)) return line;
+
+	// Nothing at or after the scrollbar column (always the case with `always`, which reserves the column): the cell
+	// is appended after padding, exactly as slicing the empty target would place it.
+	const lineWidth = visibleWidth(line);
+	if (lineWidth <= column) {
+		const targetStyle = `\x1b[0m\x1b]8;;\x07${preserveTargetBackground ? getActiveBackgroundAnsi("") : ""}`;
+		return `${line}${" ".repeat(column - lineWidth)}${targetStyle}${replacement}`;
+	}
 
 	const graphemeRange = getGraphemeCellRange(line, column);
 	const start = graphemeRange?.start ?? column;
@@ -306,10 +315,38 @@ export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false):
 	};
 }
 
+/** A painted scrollbar row: the line it was painted on, with what it was painted with. */
+interface PaintedScrollbarCell {
+	readonly column: number;
+	readonly totalWidth: number;
+	readonly replacement: string;
+	readonly preserveTargetBackground: boolean;
+	readonly result: string;
+}
+
+/**
+ * Rows painted in the last two frames of each scroll view, keyed by line. Scrolling by a line repaints mostly the same
+ * lines, so their slicing is reused; each generation holds at most one viewport of rows.
+ */
+interface ScrollbarCellCache {
+	current: Map<string, PaintedScrollbarCell>;
+	previous: Map<string, PaintedScrollbarCell>;
+}
+
+const scrollbarCellCaches = new WeakMap<ScrollView, ScrollbarCellCache>();
+
 function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): void {
 	const geometry = getScrollbarGeometry(box);
 	if (!geometry || !box.scrollView) return;
 
+	let cache = scrollbarCellCaches.get(box.scrollView);
+	if (cache === undefined) {
+		cache = { current: new Map(), previous: new Map() };
+		scrollbarCellCaches.set(box.scrollView, cache);
+	}
+	cache.previous = cache.current;
+	cache.current = new Map();
+	const preserveTargetBackground = box.scrollView.scrollbar !== "always";
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {
 		const row = geometry.trackTop + offset;
 		if (row < box.clip.y || row >= box.clip.y + box.clip.height || row < 0 || row >= screen.length) continue;
@@ -317,13 +354,28 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 		const replacement = isThumb
 			? box.scrollView.scrollbarThumbStyle(box.scrollView.isScrollbarActive ? "█" : "┃")
 			: box.scrollView.scrollbarTrackStyle("│");
-		screen[row] = replaceScrollbarCell(
-			screen[row] ?? "",
-			geometry.column,
+		const line = screen[row] ?? "";
+		const painted = cache.current.get(line) ?? cache.previous.get(line);
+		if (
+			painted !== undefined &&
+			painted.column === geometry.column &&
+			painted.totalWidth === totalWidth &&
+			painted.replacement === replacement &&
+			painted.preserveTargetBackground === preserveTargetBackground
+		) {
+			cache.current.set(line, painted);
+			screen[row] = painted.result;
+			continue;
+		}
+		const result = replaceScrollbarCell(line, geometry.column, totalWidth, replacement, preserveTargetBackground);
+		cache.current.set(line, {
+			column: geometry.column,
 			totalWidth,
 			replacement,
-			box.scrollView.scrollbar !== "always",
-		);
+			preserveTargetBackground,
+			result,
+		});
+		screen[row] = result;
 	}
 }
 
