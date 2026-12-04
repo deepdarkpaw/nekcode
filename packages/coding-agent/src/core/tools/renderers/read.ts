@@ -11,7 +11,7 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { getReadmePath } from "../../../config.ts";
 import { keyHint, keyText } from "../../../modes/interactive/components/keybinding-hints.ts";
-import { getLanguageFromPath, highlightCode, type Theme } from "../../../modes/interactive/theme/theme.ts";
+import { CodeHighlighter, getLanguageFromPath, type Theme } from "../../../modes/interactive/theme/theme.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { resolveToCwd } from "../path-utils.ts";
@@ -40,7 +40,7 @@ function formatReadCall(args: ReadRenderArgs | undefined, theme: Theme, cwd: str
 		arg: pathDisplay + formatReadLineRange(args, theme),
 	});
 }
-function trimTrailingEmptyLines(lines: string[]): string[] {
+function trimTrailingEmptyLines(lines: readonly string[]): string[] {
 	let end = lines.length;
 	while (end > 0 && lines[end - 1] === "") {
 		end--;
@@ -111,14 +111,23 @@ function formatCompactReadCall(
 		suffix: theme.fg("dim", ` (${keyText("app.tools.expand")} to expand)`),
 	});
 }
+/** The result row of a read call. It keeps the highlighted output, so toggling expansion does not highlight again. */
+class ReadResultComponent extends Text {
+	readonly highlighter = new CodeHighlighter();
+
+	constructor() {
+		super("", 0, 0);
+	}
+}
+
 function formatReadResult(
 	args: ReadRenderArgs | undefined,
 	result: { content: (TextContent | ImageContent)[]; details?: ReadToolDetails },
 	options: ToolRenderResultOptions,
 	theme: Theme,
 	showImages: boolean,
-	_cwd: string,
 	isError: boolean,
+	highlighter: CodeHighlighter,
 ): string {
 	const unsupportedModel = result.details?.imageUnsupportedByModel;
 	const imageWarning = unsupportedModel
@@ -131,7 +140,7 @@ function formatReadResult(
 	const rawPath = str(args?.file_path ?? args?.path);
 	const output = stripLineNumberPrefixes(getTextOutput(result, showImages));
 	const lang = !isError && rawPath ? getLanguageFromPath(rawPath) : undefined;
-	const renderedLines = lang ? highlightCode(replaceTabs(output), lang) : output.split("\n");
+	const renderedLines = lang ? highlighter.highlight(replaceTabs(output), lang) : output.split("\n");
 	const lines = trimTrailingEmptyLines(renderedLines);
 	const maxLines = options.expanded ? lines.length : 10;
 	const displayLines = lines.slice(0, maxLines);
@@ -168,7 +177,8 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 		return text;
 	},
 	renderResult(result, options, theme, context) {
-		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+		const text =
+			context.lastComponent instanceof ReadResultComponent ? context.lastComponent : new ReadResultComponent();
 		text.setText(
 			formatReadResult(
 				context.args as ReadRenderArgs | undefined,
@@ -176,8 +186,8 @@ export const readRenderers: Pick<ToolDefinition<any, ReadToolDetails | undefined
 				options,
 				theme,
 				context.showImages,
-				context.cwd,
 				context.isError,
+				text.highlighter,
 			),
 		);
 		return text;
