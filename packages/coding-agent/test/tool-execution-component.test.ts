@@ -114,6 +114,37 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("custom result");
 	});
 
+	test("renders an expanded result when it is next rendered, not when expanded", () => {
+		const expansions: boolean[] = [];
+		const toolDefinition: ToolDefinition = {
+			...createBaseToolDefinition(),
+			renderResult: (_result, options) => {
+				expansions.push(options.expanded);
+				return new Text(options.expanded ? "full result" : "preview", 0, 0);
+			},
+		};
+		const component = new ToolExecutionComponent(
+			"custom_tool",
+			"lazy-expand",
+			{},
+			{},
+			toolDefinition,
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [{ type: "text", text: "done" }], details: {}, isError: false });
+		expect(expansions).toEqual([false]);
+
+		// Ctrl+O expands every message; only the ones a frame lays out pay for it.
+		component.setExpanded(true);
+		component.setExpanded(true);
+		expect(expansions).toEqual([false]);
+		expect(stripAnsi(component.render(120).join("\n"))).toContain("full result");
+		expect(expansions).toEqual([false, true]);
+		component.render(120);
+		expect(expansions).toEqual([false, true]);
+	});
+
 	test("shows non-vision image warnings only in UI details, including collapsed output", async () => {
 		const definition = createReadToolDefinition(process.cwd(), {
 			autoResizeImages: false,

@@ -321,12 +321,61 @@ type OverlayFocusRestoreState = { status: "inactive" } | ActiveOverlayFocusResto
 type OverlayFocusRestorePolicy = "clear" | "preserve";
 
 /**
+ * Rows a progressive render must lay out at the requested width: `rows` rows from row `top` of the last render, or
+ * the last `rows` rows.
+ */
+export interface ProgressiveWindow {
+	readonly top: number | "end";
+	readonly rows: number;
+}
+
+/** One progressive frame, shared by every container it renders. */
+export interface ProgressiveFrame {
+	/** From this `performance.now()` time on, children outside their window keep the lines of their last render. */
+	readonly deadline: number;
+	/** Number of the frame; every frame has a larger one. */
+	readonly stamp: number;
+}
+
+/** What a progressive render produced, and what changed around its window. */
+export interface ProgressiveRender {
+	readonly lines: string[];
+	/** Rows added (negative: removed) above the window's top row since the last render; 0 for an "end" window. */
+	readonly shift: number;
+	/** Rows outside the window still show an earlier render: another frame should continue. */
+	readonly pending: boolean;
+	/** A child outside the window was laid out again at another height. */
+	readonly reflowed: boolean;
+}
+
+/** No rows: a progressive render that only continues with the children outside its window. */
+const NO_WINDOW: ProgressiveWindow = { top: 0, rows: 0 };
+
+/**
+ * Whether `component` is a `Container` itself, which renders progressively. A subclass is a component of its own
+ * (a message, a tool call) and always renders as a whole.
+ */
+export function isPlainContainer(component: Component): component is Container {
+	return Object.getPrototypeOf(component) === Container.prototype;
+}
+
+/**
  * Container - a component that contains other components
  */
 export class Container implements Component {
 	children: Component[] = [];
 	private mouseLayout?: { width: number; children: Array<{ component: Component; height: number }> };
-	private renderCache?: { width: number; children: Component[]; childLines: string[][]; lines: string[] };
+	private renderCache?: {
+		width: number;
+		children: Component[];
+		childLines: string[][];
+		lines: string[];
+		/** Progressive renders only: the width each child's lines were rendered at, and the frame that did it. */
+		progress?: { widths: number[]; stamps: number[] };
+	};
+	/** Progressive renders: the child to continue with, and the frame since which children wait for their turn. */
+	private progressiveCursor = 0;
+	private progressiveSweep: number | undefined;
 
 	addChild(component: Component): void {
 		this.children.push(component);
@@ -410,7 +459,189 @@ export class Container implements Component {
 		}
 		this.mouseLayout = { width, children: mouseChildren };
 		this.renderCache = { width, children: children.slice(), childLines: rendered, lines };
+		this.progressiveSweep = undefined;
 		return lines;
+	}
+
+	/**
+	 * Render as {@link render} does, but only the rows of `window` are sure to be laid out at `width`. Children
+	 * outside it render in turn while the frame's time lasts and otherwise keep the lines of their last render, which
+	 * may be at another width or older than a change; later frames continue where this one stopped until every child
+	 * has rendered once. Children without an earlier render always render, and plain child containers render
+	 * progressively too.
+	 */
+	renderProgressive(width: number, window: ProgressiveWindow, frame: ProgressiveFrame): ProgressiveRender {
+		const children = this.children;
+		const count = children.length;
+		const cache = this.renderCache;
+		let sameChildren = cache !== undefined && cache.children.length === count;
+		for (let index = 0; index < count && sameChildren; index++) {
+			sameChildren = cache!.children[index] === children[index];
+		}
+		// What each child showed in the last render, by its index now: its lines (none for a new child), their width,
+		// and the frame that rendered them.
+		let lastLines: ReadonlyArray<string[] | undefined>;
+		let lastWidths: ReadonlyArray<number> | undefined;
+		let lastStamps: ReadonlyArray<number> | undefined;
+		// Index of each child in the last render, when the children changed.
+		let lastIndex: Array<number | undefined> | undefined;
+		if (cache === undefined) {
+			lastLines = new Array(count);
+		} else if (sameChildren) {
+			lastLines = cache.childLines;
+			lastWidths = cache.progress?.widths;
+			lastStamps = cache.progress?.stamps;
+		} else {
+			const indexes = new Map(cache.children.map((child, index) => [child, index]));
+			lastIndex = children.map((child) => indexes.get(child));
+			lastLines = lastIndex.map((at) => (at === undefined ? undefined : cache.childLines[at]));
+			const progress = cache.progress;
+			if (progress !== undefined) {
+				lastWidths = lastIndex.map((at) => (at === undefined ? width : progress.widths[at]!));
+				lastStamps = lastIndex.map((at) => (at === undefined ? 0 : progress.stamps[at]!));
+			}
+		}
+		const lastWidth = cache?.width ?? width;
+
+		// First row of each child in the last render, by its index now; only a window from a row needs them.
+		let lastTops: number[] | undefined;
+		if (window.rows > 0 && window.top !== "end" && cache !== undefined) {
+			const tops: number[] = new Array(cache.children.length);
+			let top = 0;
+			for (let at = 0; at < cache.children.length; at++) {
+				tops[at] = top;
+				top += cache.childLines[at]!.length;
+			}
+			lastTops = lastIndex === undefined ? tops : lastIndex.map((at) => (at === undefined ? 0 : tops[at]!));
+		}
+
+		const fresh: Array<string[] | undefined> = new Array(count);
+		let pending = false;
+		let reflowed = false;
+		let anchor = -1;
+		let anchorShift = 0;
+		const renderChild = (index: number, childWindow: ProgressiveWindow): void => {
+			const child = children[index]!;
+			if (!isPlainContainer(child)) {
+				fresh[index] = child.render(width);
+				return;
+			}
+			const result = child.renderProgressive(width, childWindow, frame);
+			fresh[index] = result.lines;
+			pending ||= result.pending;
+			reflowed ||= result.reflowed;
+			if (index === anchor) anchorShift = result.shift;
+		};
+
+		// The window: from the child holding its top row down, or from the end up.
+		if (lastTops !== undefined) {
+			for (let index = 0; index < count; index++) {
+				const lines = lastLines[index];
+				if (lines !== undefined && lastTops[index]! + lines.length > (window.top as number)) {
+					anchor = index;
+					break;
+				}
+			}
+		}
+		if (anchor >= 0) {
+			// Rows of the window above the current child's top, and window rows still to cover.
+			let start = (window.top as number) - lastTops![anchor]!;
+			let remaining = window.rows;
+			for (let index = anchor; index < count && remaining > 0; index++) {
+				renderChild(index, { top: Math.max(0, start), rows: remaining });
+				const length = fresh[index]!.length;
+				if (start < length) remaining -= length - Math.max(0, start);
+				start = Math.max(0, start - length);
+			}
+		} else if (window.rows > 0) {
+			let remaining = window.rows;
+			for (let index = count - 1; index >= 0 && remaining > 0; index--) {
+				renderChild(index, { top: "end", rows: remaining });
+				remaining -= fresh[index]!.length;
+			}
+		}
+
+		// The other children, continuing where the last frame stopped, while the frame's time lasts; at least one, so
+		// that a frame whose window alone outlasts its time still makes progress.
+		let firstSkipped = -1;
+		let continued = false;
+		const cursor = this.progressiveCursor < count ? this.progressiveCursor : 0;
+		for (let step = 0, index = cursor; step < count; step++, index = index + 1 === count ? 0 : index + 1) {
+			if (fresh[index] !== undefined) continue;
+			const lines = lastLines[index];
+			if (lines !== undefined && !isPlainContainer(children[index]!)) {
+				if (continued && performance.now() >= frame.deadline) {
+					if (firstSkipped < 0) firstSkipped = index;
+					continue;
+				}
+				continued = true;
+			}
+			renderChild(index, NO_WINDOW);
+			if (lines !== undefined && lines.length !== fresh[index]!.length) reflowed = true;
+		}
+		this.progressiveCursor = firstSkipped < 0 ? 0 : firstSkipped;
+
+		// Every child rendered at this width and returned its last lines: nothing to lay out or remember.
+		if (firstSkipped < 0 && sameChildren && lastWidth === width && this.mouseLayout?.width === width) {
+			let same = true;
+			for (let index = 0; index < count && same; index++) same = fresh[index] === lastLines[index];
+			if (same && joinedLinesUnchanged(cache!.childLines, cache!.lines)) {
+				cache!.progress = undefined;
+				this.progressiveSweep = undefined;
+				return { lines: cache!.lines, shift: anchorShift, pending, reflowed };
+			}
+		}
+
+		const childLines: string[][] = new Array(count);
+		const widths: number[] = new Array(count);
+		const stamps: number[] = new Array(count);
+		let unchanged = sameChildren && lastWidth === width && this.mouseLayout?.width === width;
+		for (let index = 0; index < count; index++) {
+			const lines = fresh[index];
+			if (lines !== undefined) {
+				childLines[index] = lines;
+				widths[index] = width;
+				stamps[index] = frame.stamp;
+			} else {
+				childLines[index] = lastLines[index]!;
+				widths[index] = lastWidths?.[index] ?? lastWidth;
+				stamps[index] = lastStamps?.[index] ?? 0;
+			}
+			if (unchanged && childLines[index] !== lastLines[index]) unchanged = false;
+		}
+		// A sweep lasts until every child rendered at this width since a frame first had to skip one.
+		if (firstSkipped >= 0) this.progressiveSweep ??= frame.stamp;
+		const sweep = this.progressiveSweep;
+		if (sweep !== undefined) {
+			let waiting = false;
+			for (let index = 0; index < count && !waiting; index++) {
+				waiting = widths[index] !== width || stamps[index]! < sweep;
+			}
+			if (waiting) pending = true;
+			else this.progressiveSweep = undefined;
+		}
+
+		let lines: string[];
+		if (unchanged && joinedLinesUnchanged(cache!.childLines, cache!.lines)) {
+			// Nothing to lay out again: keep the joined lines and the mouse layout.
+			lines = cache!.lines;
+			cache!.progress = { widths, stamps };
+		} else {
+			lines = ([] as string[]).concat(...childLines);
+			this.mouseLayout = {
+				width,
+				children: children.map((component, index) => ({ component, height: childLines[index]!.length })),
+			};
+			this.renderCache = { width, children: children.slice(), childLines, lines, progress: { widths, stamps } };
+		}
+
+		let shift = 0;
+		if (anchor >= 0) {
+			let top = 0;
+			for (let index = 0; index < anchor; index++) top += childLines[index]!.length;
+			shift = top - lastTops![anchor]! + anchorShift;
+		}
+		return { lines, shift, pending, reflowed };
 	}
 }
 

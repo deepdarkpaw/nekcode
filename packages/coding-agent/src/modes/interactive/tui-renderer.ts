@@ -20,6 +20,12 @@ export interface InteractiveTuiOptions {
  */
 const RESIZE_DEBOUNCE_MS = 100;
 
+/**
+ * Fullscreen lays out the transcript rows on screen first after a width change or a change to many messages (Ctrl+O),
+ * and spends at most this long per frame on the rest, which follows in the next frames.
+ */
+const PROGRESSIVE_LAYOUT_MS = 8;
+
 /** Composition root shared by coding-agent presentations. */
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "fullscreen" }): TuiAltScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "regular" }): TuiMainScreen;
@@ -27,6 +33,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
 export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen {
 	const tui = createTui(options);
 	tui.resizeDebounceMs = RESIZE_DEBOUNCE_MS;
+	if (tui instanceof TuiAltScreen) tui.progressiveLayoutMs = PROGRESSIVE_LAYOUT_MS;
 	return tui;
 }
 

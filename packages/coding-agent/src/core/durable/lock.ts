@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
-import { pidPostdatesLock } from "./process-start.ts";
+import { pidPostdatesLock, primeProcessStarts } from "./process-start.ts";
 
 /** How the process that holds a session is driven; recorded so other processes can describe the holder. */
 export type SessionLockKind = "tui" | "rpc" | "print" | "json";
@@ -155,13 +155,16 @@ function readOwner(path: string): LockOwner | undefined {
 	}
 }
 
-/** A lock is stale when its owner process is gone, or when it stayed unreadable past the creation grace period. */
+/**
+ * A lock is stale when its owner process is gone, when its PID now belongs to a process that demonstrably started
+ * after the lock was written, or when it stayed unreadable past the creation grace period. A start-time probe that
+ * cannot answer proves nothing, so the lock stays held: acquiring, deleting, renaming, and importing refuse it, and
+ * listings report it locked.
+ */
 function isStale(path: string, owner: LockOwner | undefined, fresh = false): boolean {
 	if (owner !== undefined) {
 		if (!isProcessAlive(owner.pid)) return true;
-		// Older locks omit hostname; like their PID check, interpret their timestamps on this host.
-		const local = owner.hostname === undefined || owner.hostname.toLowerCase() === hostname().toLowerCase();
-		return local && pidPostdatesLock(owner.pid, owner.createdAt, fresh);
+		return isLocal(owner) && pidPostdatesLock(owner.pid, owner.createdAt, fresh);
 	}
 	try {
 		return Date.now() - statSync(path).mtimeMs > UNREADABLE_LOCK_GRACE_MS;
@@ -169,6 +172,11 @@ function isStale(path: string, owner: LockOwner | undefined, fresh = false): boo
 		// Removed between the failed create and this check: free to retry.
 		return errorCode(error) === "ENOENT";
 	}
+}
+
+/** Whether the owner's PID and timestamps are this host's. Older locks omit hostname; like their PID, read them here. */
+function isLocal(owner: LockOwner): boolean {
+	return owner.hostname === undefined || owner.hostname.toLowerCase() === hostname().toLowerCase();
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -196,6 +204,21 @@ function errorCode(error: unknown): string | undefined {
 /** Lock file guarding a session database against a second process. */
 export function sessionLockPath(path: string): string {
 	return `${path}.lock`;
+}
+
+/**
+ * Probe at once the start of every live local holder of these sessions' locks, so that checking each session
+ * afterwards does not run one probe per holder. For listings; waits without blocking the event loop.
+ */
+export async function primeSessionLocks(paths: Iterable<string>): Promise<void> {
+	const pids: number[] = [];
+	for (const path of paths) {
+		const lockPath = sessionLockPath(path);
+		if (!existsSync(lockPath)) continue;
+		const owner = readOwner(lockPath);
+		if (owner !== undefined && isLocal(owner) && isProcessAlive(owner.pid)) pids.push(owner.pid);
+	}
+	await primeProcessStarts(pids);
 }
 
 /** Whether a live process holds the lock of the session at `path`. A stale lock does not count. */

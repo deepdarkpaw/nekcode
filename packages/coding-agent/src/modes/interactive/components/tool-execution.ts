@@ -70,7 +70,8 @@ export class ToolExecutionComponent extends Container {
 	private cwd: string;
 	private executionStarted = false;
 	private argsComplete = false;
-	private argsPending = false;
+	/** The display is rebuilt at the next render: arguments streamed in, or the expansion changed. */
+	private displayPending = false;
 	private result?: {
 		content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
 		isError: boolean;
@@ -188,7 +189,7 @@ export class ToolExecutionComponent extends Container {
 
 	updateArgs(args: any): void {
 		this.args = args;
-		this.argsPending = true;
+		this.displayPending = true;
 		this.ui.requestRender();
 	}
 
@@ -248,9 +249,14 @@ export class ToolExecutionComponent extends Container {
 		}
 	}
 
+	/**
+	 * Expanding renders the full output, which can be costly (highlighting); it waits for the next render, so
+	 * expanding every message (Ctrl+O) costs only for the messages a frame lays out.
+	 */
 	setExpanded(expanded: boolean): void {
+		if (expanded === this.expanded) return;
 		this.expanded = expanded;
-		this.updateDisplay();
+		this.displayPending = true;
 	}
 
 	setShowImages(show: boolean): void {
@@ -269,7 +275,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override render(width: number): string[] {
-		if (this.argsPending) this.updateDisplay();
+		if (this.displayPending) this.updateDisplay();
 		if (this.hideComponent) {
 			return [];
 		}
@@ -314,7 +320,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	private updateDisplay(): void {
-		this.argsPending = false;
+		this.displayPending = false;
 		const bgFn = this.isPartial
 			? (text: string) => theme.bg("toolPendingBg", text)
 			: this.result?.isError

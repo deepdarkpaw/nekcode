@@ -3,11 +3,12 @@ import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/com
 import { type JsonRpcRequest, LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import type { SessionManager } from "../../src/core/session-manager.ts";
 import type { McpExposure, McpServerEntry } from "../../src/extensions/mcp/config.ts";
 import { createMcpExtension, MCP_SERVERS_SECTION } from "../../src/extensions/mcp/index.ts";
+import { loadMcpRuntime } from "../../src/extensions/mcp/runtime.lazy.ts";
 import { createMcpToolName } from "../../src/extensions/mcp/tools.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
@@ -19,6 +20,13 @@ import {
 	type Harness,
 	getToolResult as toolResult,
 } from "./harness.ts";
+
+// The extension imports its client runtime lazily, on the first enabled server. Load it once here, so the short
+// waits below measure connecting and registering tools (milliseconds) rather than the first, cold import of that
+// module graph, which takes 0.3 s idle and over 1 s on a loaded machine.
+beforeAll(async () => {
+	await loadMcpRuntime();
+});
 
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
