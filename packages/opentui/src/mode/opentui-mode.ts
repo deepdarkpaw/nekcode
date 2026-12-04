@@ -44,7 +44,6 @@ import {
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
-import { DynamicBorder } from "@earendil-works/pi-coding-agent/modes/interactive/components/dynamic-border";
 import { FooterComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/footer";
 import {
 	formatKeyText,
@@ -140,6 +139,7 @@ import {
 	submitFollowUp,
 	submitPrompt,
 } from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
+import { reloadSession } from "@earendil-works/pi-coding-agent/modes/shared/reload";
 import { createStartupHeader } from "@earendil-works/pi-coding-agent/modes/shared/startup-header";
 import {
 	createTranscriptState,
@@ -1933,69 +1933,41 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	// --- ModeContext: session lifecycle ----------------------------------------------------------
 
-	/** `/reload`: shows a progress box in the editor slot while resources reload. */
+	/** `/reload` (shared orchestration; the steps below are this frontend's). */
 	async reload(): Promise<void> {
-		if (this.session.isStreaming) {
-			this.showWarning("Wait for the current response to finish before reloading.");
-			return;
-		}
-		if (this.session.isCompacting) {
-			this.showWarning("Wait for compaction to finish before reloading.");
-			return;
-		}
-		this.resetExtensionUI();
-		const reloadBox = new Container();
-		const borderColor = (text: string) => theme.fg("border", text);
-		reloadBox.addChild(new DynamicBorder(borderColor));
-		reloadBox.addChild(new Spacer(1));
-		reloadBox.addChild(
-			new Text(
-				theme.fg("muted", "Reloading keybindings, extensions, skills, prompts, themes, and context files..."),
-				1,
-				0,
-			),
-		);
-		reloadBox.addChild(new Spacer(1));
-		reloadBox.addChild(new DynamicBorder(borderColor));
-		const previousEditor = this.currentEditor;
-		this.setEditorSlot(reloadBox);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		let chatRestored = false;
-		const restoreChatBeforeSessionStart = () => {
-			if (chatRestored) return;
-			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
-			this.outputPad = this.settingsManager.getOutputPad();
-			this.transcript.clear();
-			this.renderSessionEntries(this.sessionManager.buildContextEntries());
-			chatRestored = true;
-		};
-		let reloadBoxDismissed = false;
-		try {
-			await this.session.reload({ beforeSessionStart: restoreChatBeforeSessionStart });
-			restoreChatBeforeSessionStart();
-			this.keybindings.reload();
-			const activeHeader = this.customHeader ?? this.builtInHeader;
-			if (isExpandable(activeHeader)) activeHeader.setExpanded(this.toolOutputExpanded);
-			setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
-			this.applySettings();
-			await this.themeController.applyFromSettings();
-			this.setupAutocompleteProvider();
-			this.setupExtensionShortcuts(this.session.extensionRunner);
-			this.showLoadedResources();
-			const savedImplicitProjectTrust = this.maybeSaveImplicitProjectTrustAfterReload();
-			const modelsJsonError = this.session.modelRuntime.getError();
-			if (modelsJsonError) this.showError(`models.json error: ${modelsJsonError}`);
-			this.showStatus(
-				savedImplicitProjectTrust
-					? "Reloaded keybindings, extensions, skills, prompts, themes, and context files; saved project trust"
-					: "Reloaded keybindings, extensions, skills, prompts, themes, and context files",
-			);
-			this.restoreEditorSlot();
-			reloadBoxDismissed = true;
-		} catch (error) {
-			if (!reloadBoxDismissed) this.setEditorSlot(previousEditor);
-			this.showError(`Reload failed: ${errorText(error)}`);
-		}
+		await reloadSession({
+			session: this.session,
+			keybindings: this.keybindings,
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			resetExtensionUI: () => this.resetExtensionUI(),
+			showReloadBox: async (box) => {
+				const previousEditor = this.currentEditor;
+				this.setEditorSlot(box);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				return {
+					restoreCurrentEditor: () => this.restoreEditorSlot(),
+					restorePreviousEditor: () => this.setEditorSlot(previousEditor),
+				};
+			},
+			rebuildTranscript: () => {
+				this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+				this.outputPad = this.settingsManager.getOutputPad();
+				this.transcript.clear();
+				this.renderSessionEntries(this.sessionManager.buildContextEntries());
+			},
+			syncHeaderExpansion: () => {
+				const activeHeader = this.customHeader ?? this.builtInHeader;
+				if (isExpandable(activeHeader)) activeHeader.setExpanded(this.toolOutputExpanded);
+			},
+			applySettings: () => this.applySettings(),
+			applyThemeFromSettings: () => this.themeController.applyFromSettings(),
+			setupAutocomplete: () => this.setupAutocompleteProvider(),
+			setupExtensionShortcuts: () => this.setupExtensionShortcuts(this.session.extensionRunner),
+			showLoadedResources: () => this.showLoadedResources(),
+			saveImplicitProjectTrust: () => this.maybeSaveImplicitProjectTrustAfterReload(),
+		});
 	}
 
 	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
