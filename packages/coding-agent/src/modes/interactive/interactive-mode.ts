@@ -59,7 +59,7 @@ import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { type CacheMiss, collectCacheMisses, detectCacheMiss } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
-import { findExtensionStackMatches, recordCrash, takeUnnotifiedCrash } from "../../core/crash-log.ts";
+import { takeUnnotifiedCrash } from "../../core/crash-log.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 import type {
 	AutocompleteProviderFactory,
@@ -99,11 +99,19 @@ import { copyToClipboard, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
-import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
 import { ExpandableText, isExpandable } from "../shared/expandable-text.ts";
+import {
+	crashExtensionHint,
+	crashReportInstructions,
+	exitForDeadTerminal,
+	exitForUncaughtException,
+	recordCrashSafely,
+	registerProcessLifecycleHandlers,
+	suspendToBackground,
+} from "../shared/lifecycle.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { ArminComponent } from "./components/armin.ts";
@@ -212,32 +220,7 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 
 type CompactionQueuedMessage = PendingInput.CompactionQueuedMessage;
 
-const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
-
-function isDeadTerminalError(error: unknown): boolean {
-	if (!error || typeof error !== "object" || !("code" in error)) {
-		return false;
-	}
-	const code = (error as NodeJS.ErrnoException).code;
-	return code !== undefined && DEAD_TERMINAL_ERROR_CODES.has(code);
-}
-
-export function formatCrashExtensionHint(extensionMatches: readonly string[] | undefined): string | undefined {
-	const matches = Array.isArray(extensionMatches)
-		? extensionMatches.filter((match): match is string => typeof match === "string" && match.length > 0)
-		: [];
-	if (matches.length === 0) return undefined;
-	const quoted = matches.map((match) => `\`${match}\``);
-	const labels =
-		quoted.length === 1
-			? quoted[0]
-			: quoted.length === 2
-				? quoted.join(" and ")
-				: `${quoted.slice(0, -1).join(", ")}, and ${quoted[quoted.length - 1]}`;
-	const noun = matches.length === 1 ? "extension" : "extensions";
-	const pronoun = matches.length === 1 ? "it" : "them";
-	return `A stack frame came from loaded ${noun} ${labels}, which may be involved. Run \`${APP_NAME}\` without the matching \`-e\` ${pronoun === "it" ? "option" : "options"} to confirm.`;
-}
+export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
 
 function isUnknownModel(model: Model<any> | undefined): boolean {
 	return !!model && model.provider === "unknown" && model.id === "unknown" && model.api === "unknown";
@@ -1636,37 +1619,18 @@ export class InteractiveMode {
 	}
 
 	private getCrashExtensionHint(error: unknown): string | undefined {
-		try {
-			return formatCrashExtensionHint(
-				findExtensionStackMatches(
-					error instanceof Error ? error.stack : undefined,
-					this.session.resourceLoader.getExtensions().extensions,
-				),
-			);
-		} catch {
-			return undefined;
-		}
+		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
 	}
 
-	/** Persist a crash for inspection on the next start. Returns false when nothing was written. */
 	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		try {
-			return (
-				recordCrash({
-					kind,
-					error,
-					sessionFile: this.session.sessionFile,
-					cwd: this.session.sessionManager.getCwd(),
-				}) !== undefined
-			);
-		} catch {
-			return false;
-		}
+		return recordCrashSafely(kind, error, () => ({
+			sessionFile: this.session.sessionFile,
+			cwd: this.session.sessionManager.getCwd(),
+		}));
 	}
 
 	private crashReportInstructions(): string {
-		const resume = this.session.sessionFile ? `run \`${APP_NAME} -r\` to resume the session.` : "restart nek.";
-		return `A crash occurred: ${resume}`;
+		return crashReportInstructions(this.session.sessionFile);
 	}
 
 	private renderCurrentSessionState(): void {
@@ -3583,11 +3547,7 @@ export class InteractiveMode {
 
 	private emergencyTerminalExit(): never {
 		this.isShuttingDown = true;
-		this.unregisterSignalHandlers();
-		killTrackedDetachedChildren();
-		// The terminal is gone. Do not run normal shutdown because TUI and
-		// extension cleanup can write restore sequences and re-trigger EIO.
-		process.exit(129);
+		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
 	}
 
 	/**
@@ -3606,23 +3566,13 @@ export class InteractiveMode {
 			process.exit(1);
 		}
 		this.isShuttingDown = true;
-		try {
-			this.unregisterSignalHandlers();
-		} catch {}
-		try {
-			killTrackedDetachedChildren();
-		} catch {}
-		try {
-			this.ui.stop();
-		} catch {}
-		console.error(`${APP_NAME} exiting due to uncaughtException:`);
-		console.error(error);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint) console.error(`\n${extensionHint}`);
-		if (this.recordCrash("uncaught_exception", error)) {
-			console.error(`\n${this.crashReportInstructions()}`);
-		}
-		process.exit(1);
+		return exitForUncaughtException(error, {
+			unregister: () => this.unregisterSignalHandlers(),
+			restoreTerminal: () => this.ui.stop(),
+			extensionHint: (cause) => this.getCrashExtensionHint(cause),
+			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
+			crashReportInstructions: () => this.crashReportInstructions(),
+		});
 	}
 
 	/**
@@ -3635,42 +3585,13 @@ export class InteractiveMode {
 
 	private registerSignalHandlers(): void {
 		this.unregisterSignalHandlers();
-
-		const signals: NodeJS.Signals[] = ["SIGTERM"];
-		if (process.platform !== "win32") {
-			signals.push("SIGHUP");
-		}
-
-		for (const signal of signals) {
-			const handler = () => {
-				// SIGHUP no longer hard-exits: graceful shutdown emits session_shutdown
-				// first, then attempts terminal restore. A genuinely dead terminal
-				// surfaces as an EIO on the restore writes, which the stdout/stderr
-				// error handler converts into emergencyTerminalExit (see #4144, #5080).
-				killTrackedDetachedChildren();
-				void this.shutdown({ fromSignal: true });
-			};
-			process.prependListener(signal, handler);
-			this.signalCleanupHandlers.push(() => process.off(signal, handler));
-		}
-
-		const terminalErrorHandler = (error: Error) => {
-			if (isDeadTerminalError(error)) {
-				this.emergencyTerminalExit();
-			}
-			throw error;
-		};
-		process.stdout.on("error", terminalErrorHandler);
-		process.stderr.on("error", terminalErrorHandler);
-		this.signalCleanupHandlers.push(() => process.stdout.off("error", terminalErrorHandler));
-		this.signalCleanupHandlers.push(() => process.stderr.off("error", terminalErrorHandler));
-
-		// Restore the terminal before the process dies on any uncaught throw.
-		// Without this, an unhandled exception from extension code (or anywhere
-		// in nekcode) leaves the terminal in raw mode with no cursor.
-		const uncaughtExceptionHandler = (error: Error) => this.uncaughtCrash(error);
-		process.prependListener("uncaughtException", uncaughtExceptionHandler);
-		this.signalCleanupHandlers.push(() => process.off("uncaughtException", uncaughtExceptionHandler));
+		this.signalCleanupHandlers.push(
+			registerProcessLifecycleHandlers({
+				onSignal: () => void this.shutdown({ fromSignal: true }),
+				onDeadTerminal: () => this.emergencyTerminalExit(),
+				onUncaughtException: (error) => this.uncaughtCrash(error),
+			}),
+		);
 	}
 
 	private unregisterSignalHandlers(): void {
@@ -3681,40 +3602,14 @@ export class InteractiveMode {
 	}
 
 	private handleCtrlZ(): void {
-		if (process.platform === "win32") {
-			this.showStatus("Suspend to background is not supported on Windows");
-			return;
-		}
-
-		// Keep the event loop alive while suspended. Without this, stopping the TUI
-		// can leave Node with no ref'ed handles, causing the process to exit on fg
-		// before the SIGCONT handler gets a chance to restore the terminal.
-		const suspendKeepAlive = setInterval(() => {}, 2 ** 30);
-
-		// Ignore SIGINT while suspended so Ctrl+C in the terminal does not
-		// kill the backgrounded process. The handler is removed on resume.
-		const ignoreSigint = () => {};
-		process.on("SIGINT", ignoreSigint);
-
-		// Set up handler to restore TUI when resumed
-		process.once("SIGCONT", () => {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			this.ui.start();
-			this.ui.requestRender(true);
+		suspendToBackground({
+			showStatus: (message) => this.showStatus(message),
+			suspend: () => this.ui.stop(),
+			resume: () => {
+				this.ui.start();
+				this.ui.requestRender(true);
+			},
 		});
-
-		try {
-			// Stop the TUI (restore terminal to normal mode)
-			this.ui.stop();
-
-			// Send SIGTSTP to process group (pid=0 means all processes in group)
-			process.kill(0, "SIGTSTP");
-		} catch (error) {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			throw error;
-		}
 	}
 
 	private async handleFollowUp(): Promise<void> {
