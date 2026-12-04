@@ -57,6 +57,8 @@ nek --mode rpc --control
 
 可能同时有多条未完成的命令时，使用唯一的 ID。命令是异步处理的，请按 ID 而不是按响应顺序对应。
 
+nek 同时最多处理 16 条命令，其余按到达顺序等待。`abort`、`abort_bash`、`abort_retry` 和 `extension_ui_response` 不等待、收到就处理，所以中止和对话框回答不会排在它们要停止或放行的命令后面。已有 1024 条命令在等待时，新命令立即失败，错误为 `nek is busy: …`，等部分命令完成后重试。控制进程使用同样的上限。
+
 会话事件一般没有命令 ID。例外是 `bash_execution_update`：发起的 [`bash`](/reference/rpc-commands#bash) 命令带 ID 时，它的输出事件会带上同一个 ID。
 
 `extension_ui_response` 使用对应 `extension_ui_request` 的 ID，不会产生普通的命令响应。

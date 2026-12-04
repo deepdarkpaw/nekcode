@@ -37,6 +37,7 @@ import type { RpcExtensionEvent } from "./gui/protocol.ts";
 import { createUiRequester } from "./gui/ui-requests.ts";
 import { createHistoryStreamEmitter, type HistoryStreamSource } from "./history-stream.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
+import { createRpcRequestScheduler, RPC_REQUESTS_BUSY_MESSAGE } from "./request-scheduler.ts";
 import type {
 	RpcCommand,
 	RpcExtensionUIRequest,
@@ -59,6 +60,9 @@ export type {
  * Run in RPC mode.
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
+/** Commands that stop work in progress; they never wait for a request slot. */
+const RPC_CONTROL_COMMANDS: ReadonlySet<string> = new Set(["abort", "abort_bash", "abort_retry"]);
+
 export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<never> {
 	takeOverStdout();
 	let session = runtimeHost.session;
@@ -784,7 +788,13 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		await shutdown();
 	}
 
-	const handleInputLine = async (line: string) => {
+	const requests = createRpcRequestScheduler();
+
+	/**
+	 * Answer a dialog at once, start a control command at once, and start other commands when a request slot frees:
+	 * an abort or a dialog answer must not wait behind the requests it is meant to stop or unblock.
+	 */
+	const handleInputLine = (line: string): void => {
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(line);
@@ -796,7 +806,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					`Failed to parse command: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
 				),
 			);
-			await waitForRawStdoutBackpressure();
 			return;
 		}
 
@@ -812,6 +821,13 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 
 		const command = parsed as RpcCommand;
+		const control = typeof command?.type === "string" && RPC_CONTROL_COMMANDS.has(command.type);
+		if (!requests.submit(() => runCommand(command), control)) {
+			output(error(command.id, command.type, RPC_REQUESTS_BUSY_MESSAGE));
+		}
+	};
+
+	const runCommand = async (command: RpcCommand): Promise<void> => {
 		try {
 			const response = await handleCommand(command);
 			if (response) {
@@ -838,7 +854,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 	detachInput = (() => {
 		const detachJsonl = attachJsonlLineReader(process.stdin, (line) => {
-			void handleInputLine(line);
+			handleInputLine(line);
 		});
 		return () => {
 			detachJsonl();
