@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import {
+	createPromptInputState,
 	flushPendingBash,
 	type PromptInputHost,
 	queueCompactionMessage,
@@ -38,8 +39,7 @@ function fakeHost(session: Record<string, unknown> = {}) {
 		tui: { requestRender: vi.fn() } as never,
 		chat,
 		pendingArea,
-		bash: { component: undefined, pending: [] },
-		compactionQueue: [],
+		state: createPromptInputState(),
 		editor: () => editor,
 		isExtensionCommand: () => false,
 		runBashCommand: (command, exclude) => runBashCommand(host, command, exclude),
@@ -61,7 +61,7 @@ describe("shared prompt input", () => {
 	it("keeps bash output deferred while streaming visible until the next prompt moves it to the chat", async () => {
 		const { host, chat, pendingArea, delivered } = fakeHost({ isStreaming: true });
 		await submitPrompt(host, "!ls");
-		const [bash] = host.bash.pending;
+		const [bash] = host.state.pendingBash;
 		expect(bash).toBeInstanceOf(BashExecutionComponent);
 		expect(pendingArea.children).toContain(bash);
 		expect(host.leaveBashMode).toHaveBeenCalledOnce();
@@ -87,7 +87,7 @@ describe("shared prompt input", () => {
 	it("queues text while compacting and steers or follows up while streaming", async () => {
 		const compacting = fakeHost({ isCompacting: true });
 		await submitPrompt(compacting.host, "later");
-		expect(compacting.host.compactionQueue).toEqual([{ text: "later", mode: "steer" }]);
+		expect(compacting.host.state.compactionQueue).toEqual([{ text: "later", mode: "steer" }]);
 		expect(compacting.host.showStatus).toHaveBeenCalledWith("Queued message for after compaction");
 
 		const streaming = fakeHost({ isStreaming: true });

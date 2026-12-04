@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
-import type { AssistantMessage, ImageContent, Model } from "@earendil-works/pi-ai/compat";
+import type { ImageContent, Model } from "@earendil-works/pi-ai/compat";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -86,7 +86,7 @@ import { showModelSelector } from "../shared/commands/model-commands.ts";
 import { resumeSession, showSessionSelector, showTreeSelector } from "../shared/commands/navigation-commands.ts";
 import { debugCommand, newCommand } from "../shared/commands/session-commands.ts";
 import type { SettingsEffect } from "../shared/commands/settings-command.ts";
-import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
+import { EscapeHandlerStack } from "../shared/escape-stack.ts";
 import { ExpandableText, isExpandable } from "../shared/expandable-text.ts";
 import {
 	bindExtensionShortcuts,
@@ -123,6 +123,7 @@ import {
 } from "../shared/lifecycle.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import {
+	createPromptInputState,
 	flushCompactionQueue,
 	flushPendingBash,
 	type PromptInputHost,
@@ -134,14 +135,15 @@ import {
 } from "../shared/prompt-input.ts";
 import {
 	containerSink,
+	createTranscriptState,
 	handleSessionEvent,
 	renderSessionEntries,
+	resetTranscriptStreaming,
 	type TranscriptHost,
 } from "../shared/transcript-controller.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
-import type { BashExecutionComponent } from "./components/bash-execution.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
@@ -203,8 +205,6 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 		typeof editor.setWorkingStatusIndicator === "function"
 	);
 }
-
-type CompactionQueuedMessage = PendingInput.CompactionQueuedMessage;
 
 export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
 
@@ -377,12 +377,8 @@ export class InteractiveMode {
 	private managedToolStatusStarted = false;
 
 	// Streaming message tracking
-	private streamingComponent: AssistantMessageComponent | undefined = undefined;
-	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
-	private streamingMessage: AssistantMessage | undefined = undefined;
 
 	// Tool execution tracking: toolCallId -> component
-	private pendingTools = new Map<string, ToolExecutionComponent>();
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -408,18 +404,17 @@ export class InteractiveMode {
 	private isPlanMode = false;
 
 	// Track current bash execution component
-	private bashComponent: BashExecutionComponent | undefined = undefined;
 
 	// Track pending bash components (shown in pending area, moved to chat on submit)
-	private pendingBashComponents: BashExecutionComponent[] = [];
 
 	// Temporary Escape handlers (retry, compaction, branch summary); the main logic runs when empty.
 	private readonly escapeStack = new EscapeHandlerStack();
-	private releaseCompactionEscape?: ReleaseEscapeHandler;
-	private releaseRetryEscape?: ReleaseEscapeHandler;
+	/** Streaming message, pending tool rows and summary escape handlers (shared transcript controller). */
+	private readonly transcriptState = createTranscriptState();
+	/** Deferred bash output and the compaction queue (shared prompt input). */
+	private readonly promptState = createPromptInputState();
 
 	// Messages queued while compaction is running
-	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
 
 	// Shutdown state
 	private shutdownRequested = false;
@@ -1608,10 +1603,8 @@ export class InteractiveMode {
 		this.loadedResourcesContainer.clear();
 		this.chatContainer.clear();
 		this.pendingMessagesContainer.clear();
-		this.compactionQueuedMessages = [];
-		this.streamingComponent = undefined;
-		this.streamingMessage = undefined;
-		this.pendingTools.clear();
+		this.promptState.compactionQueue = [];
+		resetTranscriptStreaming(this.transcriptState);
 		this.renderInitialMessages();
 	}
 
@@ -1763,8 +1756,8 @@ export class InteractiveMode {
 				child.setHiddenThinkingLabel(this.hiddenThinkingLabel);
 			}
 		}
-		if (this.streamingComponent) {
-			this.streamingComponent.setHiddenThinkingLabel(this.hiddenThinkingLabel);
+		if (this.transcriptState.streamingComponent) {
+			this.transcriptState.streamingComponent.setHiddenThinkingLabel(this.hiddenThinkingLabel);
 		}
 		this.ui.requestRender();
 	}
@@ -2399,37 +2392,8 @@ export class InteractiveMode {
 			get chat() {
 				return containerSink(mode.chatContainer);
 			},
-			state: {
-				get pendingTools() {
-					return mode.pendingTools;
-				},
-				get streamingComponent() {
-					return mode.streamingComponent;
-				},
-				set streamingComponent(component) {
-					mode.streamingComponent = component;
-				},
-				get streamingMessage() {
-					return mode.streamingMessage;
-				},
-				set streamingMessage(message) {
-					mode.streamingMessage = message;
-				},
-				get entriesRenderedByBoundaryCompaction() {
-					return mode.entriesRenderedByBoundaryCompaction;
-				},
-				get releaseRetryEscape() {
-					return mode.releaseRetryEscape;
-				},
-				set releaseRetryEscape(release) {
-					mode.releaseRetryEscape = release;
-				},
-				get releaseCompactionEscape() {
-					return mode.releaseCompactionEscape;
-				},
-				set releaseCompactionEscape(release) {
-					mode.releaseCompactionEscape = release;
-				},
+			get state() {
+				return mode.transcriptState;
 			},
 			get tui() {
 				return mode.ui;
@@ -2735,25 +2699,8 @@ export class InteractiveMode {
 			get pendingArea() {
 				return mode.pendingMessagesContainer;
 			},
-			bash: {
-				get component() {
-					return mode.bashComponent;
-				},
-				set component(component) {
-					mode.bashComponent = component;
-				},
-				get pending() {
-					return mode.pendingBashComponents;
-				},
-				set pending(components) {
-					mode.pendingBashComponents = components;
-				},
-			},
-			get compactionQueue() {
-				return mode.compactionQueuedMessages;
-			},
-			set compactionQueue(messages) {
-				mode.compactionQueuedMessages = messages;
+			get state() {
+				return mode.promptState;
 			},
 			editor: () => mode.editor,
 			isExtensionCommand: (text) => mode.isExtensionCommand(text),
@@ -2914,8 +2861,8 @@ export class InteractiveMode {
 	 * Clears both session queue and compaction queue.
 	 */
 	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.compactionQueuedMessages);
-		this.compactionQueuedMessages = [];
+		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.promptState.compactionQueue);
+		this.promptState.compactionQueue = [];
 		return messages;
 	}
 
@@ -3035,7 +2982,7 @@ export class InteractiveMode {
 			case "outputPad": {
 				const padding = settings.getOutputPad();
 				this.outputPad = padding;
-				if (this.streamingComponent || this.session.isStreaming) {
+				if (this.transcriptState.streamingComponent || this.session.isStreaming) {
 					for (const child of this.chatContainer.children) {
 						if (
 							child instanceof AssistantMessageComponent ||
@@ -3045,7 +2992,7 @@ export class InteractiveMode {
 							child.setOutputPad(padding);
 						}
 					}
-					this.streamingComponent?.setOutputPad(padding);
+					this.transcriptState.streamingComponent?.setOutputPad(padding);
 					this.ui.requestRender();
 					break;
 				}

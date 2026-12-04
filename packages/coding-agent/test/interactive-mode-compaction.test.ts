@@ -240,7 +240,11 @@ describe("InteractiveMode compaction events", () => {
 
 	test("preserves steering behavior when flushing into an active agent run", async () => {
 		const fakeThis = {
-			compactionQueuedMessages: [{ text: "change direction", mode: "steer" as const }],
+			promptState: {
+				compactionQueue: [{ text: "change direction", mode: "steer" as const }],
+				pendingBash: [],
+				bashComponent: undefined,
+			},
 			session: {
 				clearQueue: vi.fn(),
 				prompt: vi.fn().mockResolvedValue(undefined),
@@ -260,7 +264,7 @@ describe("InteractiveMode compaction events", () => {
 		await flushCompactionQueue.call(fakeThis, { willRetry: false });
 
 		expect(fakeThis.session.prompt).toHaveBeenCalledWith("change direction", { streamingBehavior: "steer" });
-		expect(fakeThis.compactionQueuedMessages).toEqual([]);
+		expect(fakeThis.promptState.compactionQueue).toEqual([]);
 		expect(fakeThis.showError).not.toHaveBeenCalled();
 	});
 });

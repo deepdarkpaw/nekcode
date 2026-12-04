@@ -41,9 +41,12 @@ describe("InteractiveMode error completion after bug reporting removal", () => {
 				isInitialized: true,
 				ui: { requestRender: vi.fn() },
 				session: { retryAttempt },
-				streamingComponent: { updateContent } as { updateContent: typeof updateContent } | undefined,
-				streamingMessage: undefined as AssistantMessage | undefined,
-				pendingTools: new Map([["pending-call", { updateResult }]]),
+				transcriptState: {
+					streamingComponent: { updateContent } as { updateContent: typeof updateContent } | undefined,
+					streamingMessage: undefined as AssistantMessage | undefined,
+					pendingTools: new Map([["pending-call", { updateResult }]]),
+					entriesRenderedByBoundaryCompaction: new Set<string>(),
+				},
 			};
 			const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
 				this: typeof context,
@@ -55,9 +58,9 @@ describe("InteractiveMode error completion after bug reporting removal", () => {
 
 			expect(updateContent).toHaveBeenCalledWith(message, false);
 			expect(updateResult).toHaveBeenCalledWith({ content: [{ type: "text", text: expected }], isError: true });
-			expect(context.pendingTools.size).toBe(0);
-			expect(context.streamingComponent).toBeUndefined();
-			expect(context.streamingMessage).toBeUndefined();
+			expect(context.transcriptState.pendingTools.size).toBe(0);
+			expect(context.transcriptState.streamingComponent).toBeUndefined();
+			expect(context.transcriptState.streamingMessage).toBeUndefined();
 			expect(context.ui.requestRender).toHaveBeenCalledOnce();
 		},
 	);

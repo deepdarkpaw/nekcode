@@ -13,7 +13,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/agent-session";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent/core/agent-session-runtime";
@@ -43,7 +43,6 @@ import {
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent/core/trust-manager";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
-import type { BashExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/bash-execution";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent/modes/interactive/components/dynamic-border";
@@ -67,7 +66,6 @@ import {
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
-import type { ToolExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/tool-execution";
 import { editInExternalEditor } from "@earendil-works/pi-coding-agent/modes/interactive/external-editor";
 import {
 	formatResumeCommand,
@@ -134,6 +132,7 @@ import {
 	suspendToBackground,
 } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
 import {
+	createPromptInputState,
 	flushCompactionQueue,
 	flushPendingBash,
 	type PromptInputHost,
@@ -144,8 +143,10 @@ import {
 	submitPrompt,
 } from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
 import {
+	createTranscriptState,
 	handleSessionEvent,
 	renderSessionEntries,
+	resetTranscriptStreaming,
 	type TranscriptHost,
 } from "@earendil-works/pi-coding-agent/modes/shared/transcript-controller";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
@@ -217,8 +218,6 @@ const TERMINAL_PROGRESS_CLEAR = "\x1b]9;4;0\x07";
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 
 type DisposableComponent = Component & { dispose?(): void };
-
-type CompactionQueuedMessage = PendingInput.CompactionQueuedMessage;
 
 interface WorkingStatusEditor extends EditorComponent {
 	readonly embedWorkingStatus: boolean;
@@ -304,22 +303,17 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined;
 	private hiddenThinkingLabel = DEFAULT_HIDDEN_THINKING_LABEL;
 	private readonly escapeStack = new EscapeHandlerStack();
-	private releaseCompactionEscape: ReleaseEscapeHandler | undefined;
-	private releaseRetryEscape: ReleaseEscapeHandler | undefined;
+	/** Streaming message, pending tool rows and summary escape handlers (shared transcript controller). */
+	private readonly transcriptState = createTranscriptState();
+	/** Deferred bash output and the compaction queue (shared prompt input). */
+	private readonly promptState = createPromptInputState();
 
 	// Transcript state.
-	private streamingComponent: AssistantMessageComponent | undefined;
-	private streamingMessage: AssistantMessage | undefined;
-	private readonly pendingTools = new Map<string, ToolExecutionComponent>();
-	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private toolOutputExpanded = false;
 	private hideThinkingBlock: boolean;
 	private outputPad: number;
 	private managedToolStatusStarted = false;
 	private readonly mermaidMarkdownTransformer: MarkdownTransformer;
-	private bashComponent: BashExecutionComponent | undefined;
-	private pendingBashComponents: BashExecutionComponent[] = [];
-	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
 
 	// Input and lifecycle state.
 	private isBashMode = false;
@@ -878,10 +872,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.transcript.resourcesContainer.clear();
 		this.transcript.clear();
 		this.pendingMessagesContainer.clear();
-		this.compactionQueuedMessages = [];
-		this.streamingComponent = undefined;
-		this.streamingMessage = undefined;
-		this.pendingTools.clear();
+		this.promptState.compactionQueue = [];
+		resetTranscriptStreaming(this.transcriptState);
 		this.renderInitialMessages();
 	}
 
@@ -1383,25 +1375,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			get pendingArea() {
 				return mode.pendingMessagesContainer;
 			},
-			bash: {
-				get component() {
-					return mode.bashComponent;
-				},
-				set component(component) {
-					mode.bashComponent = component;
-				},
-				get pending() {
-					return mode.pendingBashComponents;
-				},
-				set pending(components) {
-					mode.pendingBashComponents = components;
-				},
-			},
-			get compactionQueue() {
-				return mode.compactionQueuedMessages;
-			},
-			set compactionQueue(messages) {
-				mode.compactionQueuedMessages = messages;
+			get state() {
+				return mode.promptState;
 			},
 			editor: () => mode.currentEditor,
 			isExtensionCommand: (text) => mode.isExtensionCommand(text),
@@ -1462,8 +1437,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	// --- Queues ----------------------------------------------------------------------------------
 
 	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.compactionQueuedMessages);
-		this.compactionQueuedMessages = [];
+		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.promptState.compactionQueue);
+		this.promptState.compactionQueue = [];
 		return messages;
 	}
 
@@ -1507,37 +1482,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			get chat() {
 				return mode.transcript.chat;
 			},
-			state: {
-				get pendingTools() {
-					return mode.pendingTools;
-				},
-				get streamingComponent() {
-					return mode.streamingComponent;
-				},
-				set streamingComponent(component) {
-					mode.streamingComponent = component;
-				},
-				get streamingMessage() {
-					return mode.streamingMessage;
-				},
-				set streamingMessage(message) {
-					mode.streamingMessage = message;
-				},
-				get entriesRenderedByBoundaryCompaction() {
-					return mode.entriesRenderedByBoundaryCompaction;
-				},
-				get releaseRetryEscape() {
-					return mode.releaseRetryEscape;
-				},
-				set releaseRetryEscape(release) {
-					mode.releaseRetryEscape = release;
-				},
-				get releaseCompactionEscape() {
-					return mode.releaseCompactionEscape;
-				},
-				set releaseCompactionEscape(release) {
-					mode.releaseCompactionEscape = release;
-				},
+			get state() {
+				return mode.transcriptState;
 			},
 			get tui() {
 				return mode.tui as unknown as TUI;
@@ -1887,7 +1833,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 				if (child instanceof AssistantMessageComponent) child.setHiddenThinkingLabel(this.hiddenThinkingLabel);
 			}
 		}
-		this.streamingComponent?.setHiddenThinkingLabel(this.hiddenThinkingLabel);
+		this.transcriptState.streamingComponent?.setHiddenThinkingLabel(this.hiddenThinkingLabel);
 		this.ui?.regular.replay();
 		this.requestRender();
 	}
@@ -2002,8 +1948,9 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		const ui = this.ui;
 		if (!ui) return true;
 		if (!this.transcriptReady) return true;
-		if (component === this.streamingComponent || component === this.bashComponent) return true;
-		for (const tool of this.pendingTools.values()) if (tool === component) return true;
+		if (component === this.transcriptState.streamingComponent || component === this.promptState.bashComponent)
+			return true;
+		for (const tool of this.transcriptState.pendingTools.values()) if (tool === component) return true;
 		return ui.transcript.isReplaceableStatus(component);
 	}
 

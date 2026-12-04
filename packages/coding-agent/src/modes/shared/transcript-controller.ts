@@ -82,7 +82,7 @@ export function containerSink(container: Container): TranscriptSink {
 	};
 }
 
-/** Streaming and tool state the controller reads and updates (the modes keep the fields). */
+/** Streaming and tool state of the transcript; a mode holds one (`createTranscriptState`). */
 export interface TranscriptState {
 	readonly pendingTools: Map<string, ToolExecutionComponent>;
 	streamingComponent: AssistantMessageComponent | undefined;
@@ -91,6 +91,24 @@ export interface TranscriptState {
 	readonly entriesRenderedByBoundaryCompaction: Set<string>;
 	releaseRetryEscape: (() => void) | undefined;
 	releaseCompactionEscape: (() => void) | undefined;
+}
+
+export function createTranscriptState(): TranscriptState {
+	return {
+		pendingTools: new Map(),
+		streamingComponent: undefined,
+		streamingMessage: undefined,
+		entriesRenderedByBoundaryCompaction: new Set(),
+		releaseRetryEscape: undefined,
+		releaseCompactionEscape: undefined,
+	};
+}
+
+/** Forget the streaming message and pending tools (the session was replaced). */
+export function resetTranscriptStreaming(state: TranscriptState): void {
+	state.streamingComponent = undefined;
+	state.streamingMessage = undefined;
+	state.pendingTools.clear();
 }
 
 export interface TranscriptHost {

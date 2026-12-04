@@ -36,12 +36,18 @@ export interface PendingArea {
 	clear(): void;
 }
 
-/** Bash state the mode keeps as fields. */
-export interface BashState {
+/** Prompt input state; a mode holds one (`createPromptInputState`). */
+export interface PromptInputState {
 	/** The running (or just finished) user bash command's output block. */
-	component: BashExecutionComponent | undefined;
+	bashComponent: BashExecutionComponent | undefined;
 	/** Output blocks shown in the pending area while the agent streams; moved to the chat on the next prompt. */
-	pending: BashExecutionComponent[];
+	pendingBash: BashExecutionComponent[];
+	/** Messages submitted while compacting, sent when the compaction ends. */
+	compactionQueue: PendingInput.CompactionQueuedMessage[];
+}
+
+export function createPromptInputState(): PromptInputState {
+	return { bashComponent: undefined, pendingBash: [], compactionQueue: [] };
 }
 
 export interface PromptInputHost {
@@ -50,8 +56,7 @@ export interface PromptInputHost {
 	readonly tui: TUI;
 	readonly chat: { addChild(component: Component): void };
 	readonly pendingArea: PendingArea;
-	readonly bash: BashState;
-	compactionQueue: PendingInput.CompactionQueuedMessage[];
+	readonly state: PromptInputState;
 	editor(): PromptEditor;
 	/** Whether `text` runs an extension command (those run at once, even while compacting). */
 	isExtensionCommand(text: string): boolean;
@@ -168,10 +173,10 @@ export async function runBashCommand(
 	}
 
 	const component = new BashExecutionComponent(command, host.tui, excludeFromContext);
-	host.bash.component = component;
+	host.state.bashComponent = component;
 	if (host.session.isStreaming) {
 		host.pendingArea.addChild(component);
-		host.bash.pending.push(component);
+		host.state.pendingBash.push(component);
 	} else {
 		host.chat.addChild(component);
 	}
@@ -184,7 +189,7 @@ export async function runBashCommand(
 		if (result.output) component.appendOutput(result.output);
 		component.setComplete(result.exitCode, result.cancelled, truncation(result), result.fullOutputPath);
 		host.session.recordBashResult(command, result, { excludeFromContext });
-		host.bash.component = undefined;
+		host.state.bashComponent = undefined;
 		host.requestRender();
 		return;
 	}
@@ -194,28 +199,33 @@ export async function runBashCommand(
 		const result = await host.session.executeBash(
 			command,
 			(chunk) => {
-				if (!host.bash.component) return;
-				host.bash.component.appendOutput(chunk);
+				if (!host.state.bashComponent) return;
+				host.state.bashComponent.appendOutput(chunk);
 				host.requestRender();
 			},
 			{ excludeFromContext, operations: eventResult?.operations },
 		);
-		host.bash.component?.setComplete(result.exitCode, result.cancelled, truncation(result), result.fullOutputPath);
+		host.state.bashComponent?.setComplete(
+			result.exitCode,
+			result.cancelled,
+			truncation(result),
+			result.fullOutputPath,
+		);
 	} catch (error) {
-		host.bash.component?.setComplete(undefined, false);
+		host.state.bashComponent?.setComplete(undefined, false);
 		host.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
 	}
-	host.bash.component = undefined;
+	host.state.bashComponent = undefined;
 	host.requestRender();
 }
 
 /** Move deferred bash output from the pending area into the chat. */
 export function flushPendingBash(host: PromptInputHost): void {
-	for (const component of host.bash.pending) {
+	for (const component of host.state.pendingBash) {
 		host.pendingArea.removeChild(component);
 		host.chat.addChild(component);
 	}
-	host.bash.pending = [];
+	host.state.pendingBash = [];
 }
 
 /**
@@ -228,7 +238,7 @@ export function renderPendingArea(host: PromptInputHost): void {
 	area.clear();
 	const { steering, followUp } = PendingInput.collectPendingMessages(
 		{ steering: host.session.getSteeringMessages(), followUp: host.session.getFollowUpMessages() },
-		host.compactionQueue,
+		host.state.compactionQueue,
 	);
 	if (steering.length > 0 || followUp.length > 0) {
 		area.addChild(new Spacer(1));
@@ -243,7 +253,7 @@ export function renderPendingArea(host: PromptInputHost): void {
 
 /** Queue editor text until the running compaction ends. */
 export function queueCompactionMessage(host: PromptInputHost, text: string, mode: "steer" | "followUp"): void {
-	PendingInput.enqueueCompactionInput(host.compactionQueue, { text, mode }, host.editor());
+	PendingInput.enqueueCompactionInput(host.state.compactionQueue, { text, mode }, host.editor());
 	host.updatePendingMessagesDisplay();
 	host.showStatus("Queued message for after compaction");
 }
@@ -252,9 +262,9 @@ export function queueCompactionMessage(host: PromptInputHost, text: string, mode
 export function flushCompactionQueue(host: PromptInputHost, options?: { willRetry?: boolean }): Promise<void> {
 	return PendingInput.flushCompactionInput(
 		{
-			getMessages: () => host.compactionQueue,
+			getMessages: () => host.state.compactionQueue,
 			setMessages: (messages) => {
-				host.compactionQueue = messages;
+				host.state.compactionQueue = messages;
 			},
 			session: host.session,
 			isCommand: (text) => host.isExtensionCommand(text),
