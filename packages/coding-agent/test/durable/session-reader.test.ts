@@ -66,9 +66,11 @@ describe("committed-record reads of a pinned session", () => {
 		const user = { role: "user", content: "written by the engine", timestamp: 3 } as const;
 		await root.submit({ type: "write", entry: { kind: "pi.user", model: [user] } }, BACKGROUND_CONTEXT);
 		const changes = await session.refreshChanges();
-		expect(changes.added.map((entry) => entry.type === "message" && entry.message.content)).toEqual([
-			"written by the engine",
-		]);
+		expect(
+			changes.added.map(
+				(entry) => entry.type === "message" && entry.message.role === "user" && entry.message.content,
+			),
+		).toEqual(["written by the engine"]);
 		expect(reads.opened - opened).toBe(0);
 
 		unpinned = true;
