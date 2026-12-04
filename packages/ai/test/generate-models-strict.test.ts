@@ -111,6 +111,7 @@ describe("strict model generation", () => {
 			"src/models.generated.ts",
 			"src/providers/qwen-token-plan-individual.models.ts",
 			"src/providers/data/qwen-token-plan-individual.json",
+			"src/providers/data/qwen-token-plan-individual.index.cjs",
 			"src/providers/data/.manifest.json",
 		];
 		const sourceBefore = generatedPaths.map((path) => readFileSync(join(packageRoot, path), "utf8"));
