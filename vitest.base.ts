@@ -17,7 +17,6 @@ export const workspaceSourcePaths = {
 	aiUtils: fileURLToPath(new URL("./packages/ai/src/utils", import.meta.url)),
 	durableSrc: fileURLToPath(new URL("./packages/durable/src", import.meta.url)),
 	agentIndex: fileURLToPath(new URL("./packages/agent/src/index.ts", import.meta.url)),
-	agentNode: fileURLToPath(new URL("./packages/agent/src/node.ts", import.meta.url)),
 	codingAgentIndex: fileURLToPath(new URL("./packages/coding-agent/src/index.ts", import.meta.url)),
 	tuiIndex: fileURLToPath(new URL("./packages/tui/src/index.ts", import.meta.url)),
 } as const;
@@ -65,7 +64,6 @@ export default defineConfig({
 			},
 			...durableAliases,
 			{ find: /^@earendil-works\/pi-agent-core$/, replacement: workspaceSourcePaths.agentIndex },
-			{ find: /^@earendil-works\/pi-agent-core\/node$/, replacement: workspaceSourcePaths.agentNode },
 			{ find: /^@earendil-works\/pi-tui$/, replacement: workspaceSourcePaths.tuiIndex },
 		],
 	},

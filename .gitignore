@@ -58,7 +58,6 @@ plans/
 .pi/hf-sessions/
 .pi/hf-sessions-backup/
 collect.sh
-packages/agent/docs/extensions/pi-server-artifact/index.md
 
 # Local tests (tracked CI tests stay tracked; use git add -f for new CI coverage)
 test/
