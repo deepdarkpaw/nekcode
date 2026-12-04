@@ -30,6 +30,7 @@ import {
 	thinkingCommand,
 	trustCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
+import { resumeCommand, treeCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/navigation-commands";
 import {
 	compactCommand,
 	copyCommand,
@@ -49,9 +50,7 @@ import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
 import { reloadCommand } from "./reload.ts";
-import { resumeCommand } from "./resume.ts";
 import { settingsCommand } from "./settings.ts";
-import { treeCommand } from "./tree.ts";
 
 /** A parsed command line. */
 export interface CommandInvocation {
@@ -91,7 +90,7 @@ const forkCommand = createForkCommand("before");
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	settingsCommand,
 	fromShared(modelCommand, { getArgumentCompletions: modelArgumentCompletions }),
-	treeCommand,
+	fromShared(treeCommand),
 	fromShared(thinkingCommand, { getArgumentCompletions: thinkingArgumentCompletions }),
 	fromShared(scopedModelsCommand),
 	fromShared(exportCommand, { getArgumentCompletions: (_ctx, prefix) => existingPathCompletion(prefix) }),
@@ -109,7 +108,7 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	logoutCommand,
 	fromShared(newCommand),
 	fromShared(compactCommand),
-	resumeCommand,
+	fromShared(resumeCommand),
 	reloadCommand,
 	fromShared(quitCommand),
 	fromShared(debugCommand),

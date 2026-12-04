@@ -7,12 +7,14 @@
 
 import { showForkSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
 import { showModelSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
+import {
+	showSessionSelector,
+	showTreeSelector,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/navigation-commands";
 import { newCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import { copyToClipboard } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import type { ModeContext } from "../mode/mode-context.ts";
-import type { CommandDefinition, CommandInvocation, KeyActionDefinition } from "./registry.ts";
-import { resumeCommand } from "./resume.ts";
-import { treeCommand } from "./tree.ts";
+import type { KeyActionDefinition } from "./registry.ts";
 
 /** The copy key: the last assistant message, confirmed with a flash (as the built-in TUI's key action). */
 async function copyLastAssistantMessage(ctx: ModeContext): Promise<void> {
@@ -27,14 +29,6 @@ async function copyLastAssistantMessage(ctx: ModeContext): Promise<void> {
 	} catch (error) {
 		ctx.showError(error instanceof Error ? error.message : String(error));
 	}
-}
-
-function invocationOf(command: CommandDefinition): CommandInvocation {
-	return { name: command.name, args: undefined, text: `/${command.name}` };
-}
-
-function runCommand(command: CommandDefinition): KeyActionDefinition["run"] {
-	return (ctx) => command.run(ctx, invocationOf(command));
 }
 
 async function cycleModel(
@@ -70,7 +64,7 @@ export const BUILTIN_KEY_ACTIONS: readonly KeyActionDefinition[] = [
 	{ id: "app.model.select", run: (ctx) => showModelSelector(ctx.commandContext()) },
 	{ id: "app.message.copy", run: copyLastAssistantMessage },
 	{ id: "app.session.new", run: (ctx) => newCommand.run(ctx.commandContext(), { args: undefined, text: "/new" }) },
-	{ id: "app.session.tree", run: runCommand(treeCommand) },
+	{ id: "app.session.tree", run: (ctx) => showTreeSelector(ctx.commandContext()) },
 	{ id: "app.session.fork", run: (ctx) => showForkSelector(ctx.commandContext()) },
-	{ id: "app.session.resume", run: runCommand(resumeCommand) },
+	{ id: "app.session.resume", run: (ctx) => showSessionSelector(ctx.commandContext()) },
 ];

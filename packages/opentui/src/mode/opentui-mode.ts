@@ -29,6 +29,7 @@ import type {
 	EditorFactory,
 	ExtensionRunner,
 	ExtensionUIContext,
+	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
@@ -2150,7 +2151,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			showStatus: (message) => this.showStatus(message),
 			showWarning: (message) => this.showWarning(message),
 			showError: (message) => this.showError(message),
-			clearStatusIndicator: () => this.clearStatusIndicator(),
+			clearStatusIndicator: (kind) => this.clearStatusIndicator(kind),
 			shutdown: () => this.shutdown(),
 			runtimeHost: this.runtimeHost,
 			confirm: (title, message) => this.dialogs.confirm({ title, message }),
@@ -2163,6 +2164,16 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			},
 			refreshChrome: () => this.refreshChrome(),
 			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
+			createProjectTrustContext: (cwd) => this.createProjectTrustContext(cwd),
+			select: (title, options) => this.selectDialog(title, options),
+			editor: (title, prefill) => this.editorDialog(title, prefill),
+			pushEscapeHandler: (handler) => this.pushEscapeHandler(handler),
+			showBranchSummaryIndicator: () => this.showStatusIndicator({ kind: "branchSummary" }),
+			restoreQueuedMessagesToEditor: () => this.restoreQueuedMessagesToEditor(),
+			flushCompactionQueue: (options) => this.flushCompactionQueue(options),
+			reloadTranscript: () => this.transcript.rebuildFromSession(),
+			getEditorText: () => this.editor.getText(),
+			terminalRows: () => this.requireUi().renderer.height,
 		};
 	}
 
@@ -2670,15 +2681,36 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	// --- Extension UI ----------------------------------------------------------------------------
 
+	/** Pick one of `options` (extension `ui.select` and shared commands). */
+	private selectDialog(
+		title: string,
+		options: string[],
+		opts?: ExtensionUIDialogOptions,
+	): Promise<string | undefined> {
+		return this.dialogs.select({
+			title,
+			items: options.map((option) => ({ value: option, label: option })),
+			signal: opts?.signal,
+			timeoutMs: opts?.timeout,
+		});
+	}
+
+	/** Multi-line editor dialog with the external-editor key (extension `ui.editor` and shared commands). */
+	private editorDialog(title: string, prefill?: string): Promise<string | undefined> {
+		return this.dialogs.editor({
+			title,
+			prefill,
+			openExternalEditor: async (text) => {
+				const command = this.settingsManager.getExternalEditorCommand();
+				const result = await this.runExternal(() => editInExternalEditor({ command, content: text }));
+				return result.status === "complete" ? result.content : undefined;
+			},
+		});
+	}
+
 	private createExtensionUIContext(): ExtensionUIContext {
 		return {
-			select: (title, options, opts) =>
-				this.dialogs.select({
-					title,
-					items: options.map((option) => ({ value: option, label: option })),
-					signal: opts?.signal,
-					timeoutMs: opts?.timeout,
-				}),
+			select: (title, options, opts) => this.selectDialog(title, options, opts),
 			confirm: (title, message, opts) =>
 				this.dialogs.confirm({ title, message, signal: opts?.signal, timeoutMs: opts?.timeout }),
 			input: (title, placeholder, opts) =>
@@ -2708,16 +2740,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			pasteToEditor: (text) => this.currentEditor.handleInput(`\x1b[200~${text}\x1b[201~`),
 			setEditorText: (text) => this.currentEditor.setText(text),
 			getEditorText: () => this.currentEditor.getExpandedText?.() ?? this.currentEditor.getText(),
-			editor: (title, prefill) =>
-				this.dialogs.editor({
-					title,
-					prefill,
-					openExternalEditor: async (text) => {
-						const command = this.settingsManager.getExternalEditorCommand();
-						const result = await this.runExternal(() => editInExternalEditor({ command, content: text }));
-						return result.status === "complete" ? result.content : undefined;
-					},
-				}),
+			editor: (title, prefill) => this.editorDialog(title, prefill),
 			addAutocompleteProvider: (factory) => {
 				this.autocompleteProviderWrappers.push(factory);
 				this.setupAutocompleteProvider();

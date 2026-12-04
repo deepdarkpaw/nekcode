@@ -1,4 +1,4 @@
-import { Container } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -7,6 +7,8 @@ import type { StatusIndicator } from "../src/modes/interactive/components/status
 import type { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import type { CommandContext } from "../src/modes/shared/commands/context.ts";
+import { showTreeSelector } from "../src/modes/shared/commands/navigation-commands.ts";
 import { EscapeHandlerStack } from "../src/modes/shared/escape-stack.ts";
 import { assistantMsg, userMsg } from "./utilities.ts";
 
@@ -128,41 +130,39 @@ describe("InteractiveMode Escape stack", () => {
 		sessionManager.appendMessage(assistantMsg("reply"));
 		const calls: string[] = [];
 		let selector: TreeSelectorComponent | undefined;
-		let fake: Record<string, unknown> & { escapeStack: EscapeHandlerStack };
-		const navigateTree = vi.fn(async () => {
-			Reflect.apply(handleEscape, fake, []);
-			return { aborted: true };
-		});
-		fake = {
-			escapeStack: new EscapeHandlerStack(),
+		const session = {
 			sessionManager,
+			isStreaming: false,
+			isCompacting: false,
+			isBashRunning: false,
+			abortBranchSummary: () => calls.push("abortBranchSummary"),
+			navigateTree: vi.fn(async () => {
+				Reflect.apply(handleEscape, mode, []);
+				return { aborted: true };
+			}),
+		};
+		// The real handleEscape on a minimal fake InteractiveMode; /tree is the shared command.
+		const mode = { escapeStack: new EscapeHandlerStack(), session, editor: { getText: () => "text" } };
+		const ctx = {
+			session,
 			settingsManager: SettingsManager.inMemory(),
-			session: {
-				isStreaming: false,
-				isCompacting: false,
-				isBashRunning: false,
-				abortBranchSummary: () => calls.push("abortBranchSummary"),
-				navigateTree,
+			terminalRows: () => 24,
+			requestRender() {},
+			showSelector: (create: (done: () => void) => { component: Component }) => {
+				selector = create(() => {}).component as TreeSelectorComponent;
 			},
-			editor: { getText: () => "text", setText() {} },
-			chatContainer: new Container(),
-			ui: { terminal: { rows: 24 }, requestRender() {} },
-			showSelector: (create: (done: () => void) => { component: TreeSelectorComponent }) => {
-				selector = create(() => {}).component;
-			},
-			showExtensionSelector: async () => "Summarize",
-			showStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
+			select: async () => "Summarize",
+			pushEscapeHandler: (handler: () => void) => mode.escapeStack.push(handler),
+			showBranchSummaryIndicator() {},
 			clearStatusIndicator() {},
 			showStatus() {},
 			showError() {},
-			// Re-showing the selector after an aborted summary is not under test.
-			showTreeSelector() {},
 		};
-		Reflect.apply(Reflect.get(InteractiveMode.prototype, "showTreeSelector"), fake, []);
+		showTreeSelector(ctx as unknown as CommandContext);
 		await selector!.getTreeList().onSelect!(targetId);
 
-		expect(navigateTree).toHaveBeenCalledOnce();
+		expect(session.navigateTree).toHaveBeenCalledOnce();
 		expect(calls).toEqual(["abortBranchSummary"]);
-		expect(fake.escapeStack.size).toBe(0);
+		expect(mode.escapeStack.size).toBe(0);
 	});
 });

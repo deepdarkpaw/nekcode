@@ -24,6 +24,7 @@ import {
 	thinkingCommand,
 	trustCommand,
 } from "../../shared/commands/model-commands.ts";
+import { resumeCommand, treeCommand } from "../../shared/commands/navigation-commands.ts";
 import {
 	compactCommand,
 	copyCommand,
@@ -39,11 +40,9 @@ export interface InteractiveCommandHost {
 	/** Context for the commands shared with OpenTUI. */
 	commandContext(): CommandContext;
 	showSettingsSelector(): void;
-	showTreeSelector(): void;
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
 	showLogoutSelector(): void;
 	handleReloadCommand(): Promise<void>;
-	showSessionSelector(): void;
 }
 
 /** Wraps a command shared with OpenTUI. */
@@ -90,7 +89,7 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	fromShared(hotkeysCommand),
 	fromShared(createForkCommand("after")),
 	fromShared(cloneCommand),
-	{ name: "tree", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTreeSelector() },
+	fromShared(treeCommand),
 	fromShared(trustCommand),
 	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },
 	{ name: "logout", acceptsArgs: false, clearEditor: "after", run: (host) => host.showLogoutSelector() },
@@ -100,7 +99,7 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	fromShared(debugCommand),
 	fromShared(arminsayshiCommand),
 	fromShared(dementedelvesCommand),
-	{ name: "resume", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSessionSelector() },
+	fromShared(resumeCommand),
 	fromShared(quitCommand),
 ];
 

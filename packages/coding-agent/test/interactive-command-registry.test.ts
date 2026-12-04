@@ -38,8 +38,8 @@ describe("built-in TUI command table", () => {
 	test("clears the editor before or after the handler like the former inline dispatch", async () => {
 		const calls: string[] = [];
 		await runInteractiveCommand(host(calls), matchInteractiveCommand("/login openai")!);
-		await runInteractiveCommand(host(calls), matchInteractiveCommand("/tree")!);
-		expect(calls).toEqual(["clearEditor", "handleLoginCommand:openai", "showTreeSelector", "clearEditor"]);
+		await runInteractiveCommand(host(calls), matchInteractiveCommand("/logout")!);
+		expect(calls).toEqual(["clearEditor", "handleLoginCommand:openai", "showLogoutSelector", "clearEditor"]);
 	});
 
 	test("synchronous handlers clear the editor synchronously", () => {

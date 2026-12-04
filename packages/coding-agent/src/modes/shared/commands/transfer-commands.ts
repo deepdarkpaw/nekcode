@@ -44,7 +44,7 @@ export const exportCommand: SharedCommand = {
 };
 
 /** Asks whether to continue in the fallback directory when a session's cwd no longer exists. */
-async function promptForMissingSessionCwd(
+export async function promptForMissingSessionCwd(
 	ctx: CommandContext,
 	error: MissingSessionCwdError,
 ): Promise<string | undefined> {

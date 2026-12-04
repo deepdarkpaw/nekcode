@@ -8,8 +8,10 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Component, MarkdownTheme, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../../core/agent-session-runtime.ts";
+import type { ProjectTrustContext } from "../../../core/extensions/index.ts";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { SettingsManager } from "../../../core/settings-manager.ts";
+import type { StatusIndicatorKind } from "../../interactive/components/status-indicator.ts";
 import type { ShareLoader } from "../../interactive/session-share.ts";
 import { getMarkdownTheme } from "../../interactive/theme/theme.ts";
 import type { DebugSnapshot } from "./session-commands.ts";
@@ -32,7 +34,8 @@ export interface CommandContext {
 	showStatus(message: string): void;
 	showWarning(message: string): void;
 	showError(message: string): void;
-	clearStatusIndicator(): void;
+	/** Clear the status indicator, or only when it is of `kind`. */
+	clearStatusIndicator(kind?: StatusIndicatorKind): void;
 	shutdown(): Promise<void>;
 	/** Owns the current session: new, import, fork, switch. */
 	readonly runtimeHost: AgentSessionRuntime;
@@ -52,6 +55,25 @@ export interface CommandContext {
 	refreshChrome(): void;
 	/** Warn once per run when an Anthropic model uses subscription auth (unless disabled). */
 	maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api>): Promise<void>;
+	/** Trust prompts for a session that switches to another project directory. */
+	createProjectTrustContext(cwd: string): ProjectTrustContext;
+	/** Pick one of `options`; resolves undefined when dismissed. */
+	select(title: string, options: string[]): Promise<string | undefined>;
+	/** Multi-line text editor dialog; resolves undefined when dismissed. */
+	editor(title: string, prefill?: string): Promise<string | undefined>;
+	/** Route the interrupt key to `handler` until the returned function restores the previous one. */
+	pushEscapeHandler(handler: () => void): () => void;
+	/** Show the "summarizing branch" status indicator. */
+	showBranchSummaryIndicator(): void;
+	/** Move queued steering/follow-up messages back into the editor. */
+	restoreQueuedMessagesToEditor(): number;
+	/** Send messages queued while compacting or navigating. */
+	flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void>;
+	/** Clear the chat and render the current session again (after tree navigation). */
+	reloadTranscript(): void;
+	getEditorText(): string;
+	/** Terminal height in rows. */
+	terminalRows(): number;
 }
 
 /** A selector component, the component that receives keys, and optional cleanup on close. */
