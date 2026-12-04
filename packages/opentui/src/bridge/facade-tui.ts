@@ -54,9 +54,16 @@ export interface FacadeTuiOptions extends Omit<VirtualTerminalOptions, "size"> {
 	showHardwareCursor?: boolean;
 	/** Longest a host scrolled out of view leaves render requests unanswered (see `deferRender`). Default 500 ms. */
 	deferredRenderLimitMs?: number;
+	/** How long each frame lets hosts out of view catch up (see `mayCatchUp`). Default 12 ms. */
+	catchUpBudgetMs?: number;
 }
 
 const DEFERRED_RENDER_LIMIT_MS = 500;
+const CATCH_UP_BUDGET_MS = 12;
+/** Width changes this close together are one burst (dragging a window edge); hosts lay out once it settles. */
+const RESIZE_SETTLE_MS = 100;
+/** Longest a burst of resizes defers its layout. */
+const RESIZE_MAX_WAIT_MS = 500;
 
 /** What a host registers so focus requests can find the renderable that shows a component. */
 export interface FacadeHost {
@@ -74,12 +81,21 @@ export class FacadeTui extends TuiMainScreen {
 	private catchUps = 0;
 	private catchUpTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly deferredRenderLimitMs: number;
+	private readonly catchUpBudgetMs: number;
+	/** End of this frame's time for hosts out of view; undefined until a host asks in a frame. */
+	private catchUpEnd: number | undefined;
+	private seenColumns: number | undefined;
+	private settlingWidth = false;
+	private widthBurstStart: number | undefined;
+	private widthSettleUntil = 0;
+	private widthTimer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(options: FacadeTuiOptions) {
 		const terminal = new VirtualTerminal(options);
 		super(terminal, options.showHardwareCursor ?? false);
 		this.virtualTerminal = terminal;
 		this.deferredRenderLimitMs = options.deferredRenderLimitMs ?? DEFERRED_RENDER_LIMIT_MS;
+		this.catchUpBudgetMs = options.catchUpBudgetMs ?? CATCH_UP_BUDGET_MS;
 	}
 
 	/** Connect the facade to the OpenTUI host. */
@@ -116,9 +132,66 @@ export class FacadeTui extends TuiMainScreen {
 		}, this.deferredRenderLimitMs);
 	}
 
+	/**
+	 * Whether a host out of view may lay out now. Each frame gives hosts out of view a few milliseconds, and at least
+	 * one host, so a long transcript lays out over several frames instead of stalling one; a host refused asks for
+	 * the next frame.
+	 */
+	mayCatchUp(): boolean {
+		if (this.catchUpEnd === undefined) {
+			this.catchUpEnd = performance.now() + this.catchUpBudgetMs;
+			// A frame's lifecycle pass runs in one go: the next frame starts a new budget.
+			queueMicrotask(() => {
+				this.catchUpEnd = undefined;
+			});
+			return true;
+		}
+		return performance.now() < this.catchUpEnd;
+	}
+
+	/**
+	 * A host saw a new width. The first terminal resize in a while lays out at once; resizes right after it are a burst
+	 * (dragging a window edge), during which hosts keep their lines (`widthSettling`) until the burst has been quiet
+	 * for 100 ms, or for at most 500 ms. Every host of one resize reports it; the terminal width counts it once.
+	 */
+	noteWidthChange(): void {
+		const columns = this.virtualTerminal.columns;
+		if (columns === this.seenColumns) return;
+		const first = this.seenColumns === undefined;
+		this.seenColumns = columns;
+		// The first layout is no resize.
+		if (first) return;
+		const now = performance.now();
+		if (!this.settlingWidth && now >= this.widthSettleUntil) {
+			this.widthSettleUntil = now + RESIZE_SETTLE_MS;
+			return;
+		}
+		this.settlingWidth = true;
+		this.widthBurstStart ??= now;
+		clearTimeout(this.widthTimer);
+		const wait = Math.min(RESIZE_SETTLE_MS, this.widthBurstStart + RESIZE_MAX_WAIT_MS - now);
+		this.widthTimer = setTimeout(() => this.settleWidth(), Math.max(0, wait));
+	}
+
+	/** A burst of resizes is settling: hosts keep their lines, which the text view crops or pads to the new width. */
+	get widthSettling(): boolean {
+		return this.settlingWidth;
+	}
+
+	private settleWidth(): void {
+		this.widthTimer = undefined;
+		this.widthBurstStart = undefined;
+		this.settlingWidth = false;
+		this.widthSettleUntil = performance.now() + RESIZE_SETTLE_MS;
+		this.hooks.onRenderRequest();
+	}
+
 	override stop(options?: TuiStopOptions): void {
 		clearTimeout(this.catchUpTimer);
 		this.catchUpTimer = undefined;
+		clearTimeout(this.widthTimer);
+		this.widthTimer = undefined;
+		this.settlingWidth = false;
 		super.stop(options);
 	}
 

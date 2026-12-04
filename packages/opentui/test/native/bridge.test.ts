@@ -41,14 +41,17 @@ class LinesProbe implements Component {
 	lines: string[];
 	label: string | undefined;
 	renders = 0;
+	/** The width of each render. */
+	readonly widths: number[] = [];
 	private shown: string[] = [];
 
 	constructor(lines: string[]) {
 		this.lines = lines;
 	}
 
-	render(): string[] {
+	render(width: number): string[] {
 		this.renders++;
+		this.widths.push(width);
 		if (this.label === undefined) return this.lines;
 		const label = this.label;
 		const lines = this.lines.map((line, index) => (index === 0 ? line.replace(/^\S+/, label) : line));
@@ -243,13 +246,22 @@ describe("ComponentHostRenderable", () => {
 	});
 
 	/** 30 two-line blocks in a 10-row transcript view; blocks 0-4 are on screen. */
-	async function transcript(deferredRenderLimitMs: number) {
-		ui = await createTestUi({ width: 40, height: 10, deferredRenderLimitMs });
+	async function transcript(
+		deferredRenderLimitMs: number,
+		options: { catchUpBudgetMs?: number; followEnd?: boolean } = {},
+	) {
+		ui = await createTestUi({
+			width: 40,
+			height: 10,
+			deferredRenderLimitMs,
+			...(options.catchUpBudgetMs === undefined ? {} : { catchUpBudgetMs: options.catchUpBudgetMs }),
+		});
 		const scrollBox = new ScrollBoxRenderable(ui.renderer, {
 			flexGrow: 1,
 			scrollY: true,
 			viewportCulling: true,
 			contentOptions: { flexDirection: "column" },
+			...(options.followEnd ? { stickyScroll: true, stickyStart: "bottom" as const } : {}),
 		});
 		ui.root.add(scrollBox);
 		const components = Array.from({ length: 30 }, (_, index) => new LinesProbe([`block ${index}`, ""]));
@@ -295,6 +307,62 @@ describe("ComponentHostRenderable", () => {
 		await settle(ui);
 		expect(rerendered()).toHaveLength(30);
 		expect(hosts[20]!.height).toBe(height + 2);
+	});
+
+	test("after a width change, hosts near the screen lay out at once and the others over the next frames", async () => {
+		const { ui, components, hosts, rerendered } = await transcript(60_000, { catchUpBudgetMs: 0 });
+		ui.resize(30, 10);
+		await settle(ui);
+		// Blocks 0-9 are within a screen of it; of the others, one per frame.
+		const first = rerendered();
+		expect(first.slice(0, 10)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+		expect(first.length).toBeLessThan(14);
+		for (let frame = 0; frame < 40 && rerendered().length < 30; frame++) await ui.renderOnce();
+		expect(rerendered()).toHaveLength(30);
+		const width = Math.floor(hosts[0]!.width);
+		expect(components.every((component) => component.widths.at(-1) === width)).toBe(true);
+	});
+
+	test("above a view that follows its end, hosts lay out at a new width over the next frames", async () => {
+		const { ui, rerendered } = await transcript(60_000, { catchUpBudgetMs: 0, followEnd: true });
+		ui.resize(30, 10);
+		await settle(ui);
+		// Blocks 25-29 are on screen and 20-24 a screen above it; of the others, one per frame.
+		const first = rerendered();
+		expect(first.slice(-10)).toEqual([20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+		expect(first.length).toBeLessThan(14);
+		for (let frame = 0; frame < 40 && rerendered().length < 30; frame++) await ui.renderOnce();
+		expect(rerendered()).toHaveLength(30);
+	});
+
+	test("above a view that does not follow its end, hosts lay out at a new width at once", async () => {
+		const { ui, scrollBox, hosts, rerendered } = await transcript(60_000, { catchUpBudgetMs: 0 });
+		scrollBox.scrollTo(hosts[25]!.y - scrollBox.content.y);
+		await settle(ui);
+		ui.resize(30, 10);
+		await settle(ui);
+		// Rows added above the screen would move it: blocks 0-24 lay out with it.
+		expect(rerendered()).toEqual(Array.from({ length: 30 }, (_, index) => index));
+	});
+
+	test("during a burst of resizes hosts keep their lines and lay out once it settles", async () => {
+		const { ui, components, hosts } = await transcript(60_000);
+		const widths = () => new Set(components.flatMap((component) => component.widths));
+		ui.resize(39, 10);
+		await settle(ui);
+		// The first resize in a while lays out at once.
+		expect(widths().size).toBe(2);
+		for (const width of [36, 33, 30]) {
+			ui.resize(width, 10);
+			await settle(ui);
+		}
+		expect(widths().size).toBe(2);
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		await settle(ui);
+		for (let frame = 0; frame < 10; frame++) await ui.renderOnce();
+		const width = Math.floor(hosts[0]!.width);
+		expect(widths().size).toBe(3);
+		expect(components.every((component) => component.widths.at(-1) === width)).toBe(true);
 	});
 
 	test("hidden hosts render again once shown", async () => {
