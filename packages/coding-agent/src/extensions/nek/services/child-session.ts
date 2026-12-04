@@ -53,7 +53,8 @@ export async function createChildSession(spec: ChildSessionSpec): Promise<AgentS
 		extensionFactories: [{ name: "nek", factory: spec.extension, hidden: true }],
 		appendSystemPrompt: [],
 	});
-	await resourceLoader.reload({ resolveProjectTrust: async () => projectTrusted });
+	// Trust was inherited from the parent, so there is no pre-trust decision to make.
+	await resourceLoader.reload();
 	const { session } = await createAgentSession({
 		cwd,
 		agentDir: spec.agentDir,

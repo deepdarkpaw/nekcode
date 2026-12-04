@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,6 +33,43 @@ describe("DefaultResourceLoader", () => {
 	});
 
 	describe("reload", () => {
+		it("does not scan unrelated resources before trust or auto extension directories with noExtensions", async () => {
+			const auto = join(agentDir, "extensions");
+			const skills = join(agentDir, "skills");
+			const cliPackage = join(tempDir, "cli-package");
+			const cliSkills = join(cliPackage, "skills");
+			const projectAuto = join(cwd, CONFIG_DIR_NAME, "extensions");
+			for (const dir of [auto, projectAuto, skills, cliSkills, join(cliPackage, "extensions")])
+				mkdirSync(dir, { recursive: true });
+			writeFileSync(join(cliPackage, "extensions", "cli.ts"), "export default function () {};");
+			const loader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				noExtensions: true,
+				additionalExtensionPaths: [cliPackage],
+			});
+			const reads = vi.spyOn(fs, "readdirSync");
+			syncBuiltinESMExports();
+			const dirs = () => reads.mock.calls.map(([dir]) => String(dir));
+			try {
+				await loader.reload({
+					resolveProjectTrust: async ({ extensionsResult }) => {
+						expect(extensionsResult.extensions).toHaveLength(1);
+						expect(dirs()).not.toContain(skills);
+						expect(dirs()).not.toContain(cliSkills);
+						return true;
+					},
+				});
+				expect(dirs()).toContain(skills);
+				expect(dirs()).toContain(cliSkills);
+				expect(dirs()).not.toContain(auto);
+				expect(dirs()).not.toContain(projectAuto);
+			} finally {
+				reads.mockRestore();
+				syncBuiltinESMExports();
+			}
+		});
+
 		it("should initialize with empty results before reload", () => {
 			const loader = new DefaultResourceLoader({ cwd, agentDir });
 

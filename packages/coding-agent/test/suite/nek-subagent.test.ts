@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import type { AgentSession } from "../../src/core/agent-session.ts";
 import type { ToolCallMemo, ToolCallMemoValue } from "../../src/core/extensions/types.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { DEFAULT_NEK_CONFIG, type NekConfig } from "../../src/extensions/nek/config.ts";
 import { createNekExtension } from "../../src/extensions/nek/index.ts";
@@ -255,7 +256,9 @@ describe("nek subagents", () => {
 		router.parent.push(reply(subagentCall({})), reply(fauxAssistantMessage("ok")));
 		router.child.push(reply(fauxAssistantMessage("findings")));
 
+		const preTrust = vi.spyOn(DefaultResourceLoader.prototype, "loadProjectTrustExtensions");
 		await harness.session.prompt("explore the code");
+		expect(preTrust).not.toHaveBeenCalled();
 
 		const [result] = toolResults(harness, "subagent");
 		expect(result.isError).toBe(false);
