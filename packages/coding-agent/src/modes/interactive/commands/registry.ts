@@ -32,6 +32,7 @@ import {
 	newCommand,
 	quitCommand,
 } from "../../shared/commands/session-commands.ts";
+import { settingsCommand } from "../../shared/commands/settings-command.ts";
 import { exportCommand, importCommand, shareCommand } from "../../shared/commands/transfer-commands.ts";
 
 /** What the built-in commands call on the interactive mode. */
@@ -39,7 +40,6 @@ export interface InteractiveCommandHost {
 	clearEditor(): void;
 	/** Context for the commands shared with OpenTUI. */
 	commandContext(): CommandContext;
-	showSettingsSelector(): void;
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
 	showLogoutSelector(): void;
 	handleReloadCommand(): Promise<void>;
@@ -75,7 +75,7 @@ export interface InteractiveCommand {
 
 /** Built-in commands in dispatch order. */
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
-	{ name: "settings", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSettingsSelector() },
+	fromShared(settingsCommand),
 	fromShared(scopedModelsCommand),
 	fromShared(modelCommand),
 	fromShared(thinkingCommand),

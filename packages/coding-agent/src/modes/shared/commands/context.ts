@@ -5,7 +5,7 @@
  */
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { Component, MarkdownTheme, TUI } from "@earendil-works/pi-tui";
+import type { Component, MarkdownTheme, TUI, TuiMode } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../../core/agent-session-runtime.ts";
 import type { ProjectTrustContext } from "../../../core/extensions/index.ts";
@@ -15,6 +15,7 @@ import type { StatusIndicatorKind } from "../../interactive/components/status-in
 import type { ShareLoader } from "../../interactive/session-share.ts";
 import { getMarkdownTheme } from "../../interactive/theme/theme.ts";
 import type { DebugSnapshot } from "./session-commands.ts";
+import type { SettingsEffect } from "./settings-command.ts";
 
 /** The chat part of the transcript (`chatContainer` in the built-in TUI, `ChatList` in OpenTUI). */
 export interface CommandChat {
@@ -74,6 +75,28 @@ export interface CommandContext {
 	getEditorText(): string;
 	/** Terminal height in rows. */
 	terminalRows(): number;
+	/** Theme selection and preview. */
+	readonly theme: CommandTheme;
+	getHideThinkingBlock(): boolean;
+	/** The TUI mode in use (it can differ from the saved setting). */
+	getTuiMode(): TuiMode;
+	/** Switch the TUI mode now. Returns false (no change) while overlays are open. */
+	switchTuiMode(mode: TuiMode): boolean;
+	/** Apply a setting that /settings just saved; `undefined` for settings without a visible effect. */
+	applySettingsChange(effect: SettingsEffect | undefined): void;
+}
+
+/** Theme control (the built-in TUI's theme controller; OpenTUI's ThemeApi). */
+export interface CommandTheme {
+	/** Current theme setting (a name, or an automatic light/dark setting). */
+	getThemeSelection(): string | undefined;
+	/** Terminal background detected for automatic themes. */
+	getTerminalTheme(): "dark" | "light";
+	/** Apply a theme setting. The caller persists it with `settingsManager.setTheme`. */
+	setThemeSetting(setting: string): Promise<void>;
+	/** Show a theme without persisting it (selector highlight). */
+	preview(name: string): void;
+	availableThemes(): string[];
 }
 
 /** A selector component, the component that receives keys, and optional cleanup on close. */

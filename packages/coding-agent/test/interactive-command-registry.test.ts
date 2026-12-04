@@ -44,8 +44,8 @@ describe("built-in TUI command table", () => {
 
 	test("synchronous handlers clear the editor synchronously", () => {
 		const calls: string[] = [];
-		void runInteractiveCommand(host(calls), matchInteractiveCommand("/settings")!);
-		expect(calls).toEqual(["showSettingsSelector", "clearEditor"]);
+		void runInteractiveCommand(host(calls), matchInteractiveCommand("/logout")!);
+		expect(calls).toEqual(["showLogoutSelector", "clearEditor"]);
 	});
 
 	test("a failing asynchronous handler leaves the editor text alone", async () => {

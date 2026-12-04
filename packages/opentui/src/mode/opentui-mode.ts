@@ -2174,6 +2174,17 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			reloadTranscript: () => this.transcript.rebuildFromSession(),
 			getEditorText: () => this.editor.getText(),
 			terminalRows: () => this.requireUi().renderer.height,
+			theme: this.theme,
+			getHideThinkingBlock: () => this.getHideThinkingBlock(),
+			getTuiMode: () => this.getTuiMode(),
+			switchTuiMode: (mode) => this.switchTuiMode(mode),
+			applySettingsChange: (effect) => {
+				if (effect === "hideThinkingBlock") this.setHideThinkingBlock(this.settingsManager.getHideThinkingBlock());
+				// Every other setting is read back by applySettings / the autocomplete and chrome refresh.
+				this.applySettings();
+				this.refreshAutocomplete();
+				this.refreshChrome();
+			},
 		};
 	}
 

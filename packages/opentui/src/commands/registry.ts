@@ -38,6 +38,7 @@ import {
 	newCommand,
 	quitCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
+import { settingsCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/settings-command";
 import {
 	exportCommand,
 	importCommand,
@@ -50,7 +51,6 @@ import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
 import { reloadCommand } from "./reload.ts";
-import { settingsCommand } from "./settings.ts";
 
 /** A parsed command line. */
 export interface CommandInvocation {
@@ -88,7 +88,7 @@ const forkCommand = createForkCommand("before");
 
 /** All built-in commands, in autocomplete order. */
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
-	settingsCommand,
+	fromShared(settingsCommand),
 	fromShared(modelCommand, { getArgumentCompletions: modelArgumentCompletions }),
 	fromShared(treeCommand),
 	fromShared(thinkingCommand, { getArgumentCompletions: thinkingArgumentCompletions }),
