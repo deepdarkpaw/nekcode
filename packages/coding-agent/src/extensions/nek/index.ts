@@ -33,7 +33,6 @@ export interface NekExtensionOptions {
 
 /** Per-instance state shared by the tools, hooks, and UI of one nek extension. */
 export interface NekRuntime {
-	role: NekRole;
 	config: NekConfig;
 	/** Branch-scoped state, rebuilt by replayBranch() on session_start and session_tree. */
 	session: NekSessionState;
@@ -112,7 +111,6 @@ function registerNekRpcHandlers(pi: ExtensionAPI, nek: NekRuntime, planWiring: P
 export function createNekExtension(options: NekExtensionOptions): ExtensionFactory {
 	return (pi) => {
 		const nek: NekRuntime = {
-			role: options.role,
 			config: options.config ?? DEFAULT_NEK_CONFIG,
 			session: createSessionState(),
 			settleReminderSent: false,

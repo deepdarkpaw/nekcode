@@ -36,7 +36,6 @@ function fakeApi() {
 
 function nekRuntime(): NekRuntime {
 	return {
-		role: "root",
 		config: DEFAULT_NEK_CONFIG,
 		session: createSessionState(),
 		settleReminderSent: false,
