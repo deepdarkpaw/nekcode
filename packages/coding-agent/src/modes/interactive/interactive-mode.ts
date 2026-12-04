@@ -31,7 +31,6 @@ import {
 	setKeybindings,
 	type Terminal,
 	Text,
-	TruncatedText,
 	type TUI,
 	TuiAltScreen,
 	TuiMainScreen,
@@ -61,7 +60,6 @@ import type {
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
-	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
@@ -74,7 +72,6 @@ import type { SessionEntry, SessionManager } from "../../core/session-manager.ts
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
-import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardText } from "../../utils/clipboard.ts";
@@ -126,6 +123,16 @@ import {
 } from "../shared/lifecycle.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import {
+	flushCompactionQueue,
+	flushPendingBash,
+	type PromptInputHost,
+	queueCompactionMessage,
+	renderPendingArea,
+	runBashCommand,
+	submitFollowUp,
+	submitPrompt,
+} from "../shared/prompt-input.ts";
+import {
 	containerSink,
 	handleSessionEvent,
 	renderSessionEntries,
@@ -134,7 +141,7 @@ import {
 import { createChatViewport } from "./chat-viewport.ts";
 import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
-import { BashExecutionComponent } from "./components/bash-execution.ts";
+import type { BashExecutionComponent } from "./components/bash-execution.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
@@ -2366,57 +2373,7 @@ export class InteractiveMode {
 				return;
 			}
 
-			// Handle bash command (! for normal, !! for excluded from context)
-			if (text.startsWith("!")) {
-				const isExcluded = text.startsWith("!!");
-				const command = isExcluded ? text.slice(2).trim() : text.slice(1).trim();
-				if (command) {
-					if (this.session.isBashRunning) {
-						this.showWarning("A bash command is already running. Press Esc to cancel it first.");
-						this.editor.setText(text);
-						return;
-					}
-					this.editor.addToHistory?.(text);
-					await this.handleBashCommand(command, isExcluded);
-					this.isBashMode = false;
-					this.updateEditorBorderColor();
-					return;
-				}
-			}
-
-			// Queue input during compaction (extension commands execute immediately)
-			if (this.session.isCompacting) {
-				if (this.isExtensionCommand(text)) {
-					this.editor.addToHistory?.(text);
-					this.editor.setText("");
-					await this.session.prompt(text);
-				} else {
-					this.queueCompactionMessage(text, "steer");
-				}
-				return;
-			}
-
-			// If streaming, use prompt() with steer behavior
-			// This handles extension commands (execute immediately), prompt template expansion, and queueing
-			if (this.session.isStreaming) {
-				this.editor.addToHistory?.(text);
-				this.editor.setText("");
-				await this.session.prompt(text, { streamingBehavior: "steer" });
-				this.updatePendingMessagesDisplay();
-				this.ui.requestRender();
-				return;
-			}
-
-			// Normal message submission
-			// First, move any pending bash components to chat
-			this.flushPendingBashComponents();
-
-			if (this.onInputCallback) {
-				this.onInputCallback(text);
-			} else {
-				this.pendingUserInputs.push(text);
-			}
-			this.editor.addToHistory?.(text);
+			await submitPrompt(InteractiveMode.promptInputHost(this), text);
 		};
 	}
 
@@ -2751,36 +2708,70 @@ export class InteractiveMode {
 		});
 	}
 
+	/** The follow-up key (queue while streaming, else submit). */
 	private async handleFollowUp(): Promise<void> {
-		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
-		if (!text) return;
+		await submitFollowUp(InteractiveMode.promptInputHost(this));
+	}
 
-		// Queue input during compaction (extension commands execute immediately)
-		if (this.session.isCompacting) {
-			if (this.isExtensionCommand(text)) {
-				this.editor.addToHistory?.(text);
-				this.editor.setText("");
-				await this.session.prompt(text);
-			} else {
-				this.queueCompactionMessage(text, "followUp");
-			}
-			return;
-		}
-
-		// Alt+Enter queues a follow-up message (waits until agent finishes)
-		// This handles extension commands (execute immediately), prompt template expansion, and queueing
-		if (this.session.isStreaming) {
-			this.editor.addToHistory?.(text);
-			this.editor.setText("");
-			await this.session.prompt(text, { streamingBehavior: "followUp" });
-			this.updatePendingMessagesDisplay();
-			this.ui.requestRender();
-		}
-		// If not streaming, Alt+Enter acts like regular Enter (trigger onSubmit)
-		else if (this.editor.onSubmit) {
-			this.editor.setText("");
-			this.editor.onSubmit(text);
-		}
+	/**
+	 * The shared prompt input's view of a mode. Static so it also works on the partial modes tests
+	 * build; every member reads the mode lazily.
+	 */
+	private static promptInputHost(mode: InteractiveMode): PromptInputHost {
+		return {
+			get session() {
+				return mode.session;
+			},
+			get sessionManager() {
+				return mode.sessionManager;
+			},
+			get tui() {
+				return mode.ui;
+			},
+			chat: { addChild: (component) => mode.chatContainer.addChild(component) },
+			get pendingArea() {
+				return mode.pendingMessagesContainer;
+			},
+			bash: {
+				get component() {
+					return mode.bashComponent;
+				},
+				set component(component) {
+					mode.bashComponent = component;
+				},
+				get pending() {
+					return mode.pendingBashComponents;
+				},
+				set pending(components) {
+					mode.pendingBashComponents = components;
+				},
+			},
+			get compactionQueue() {
+				return mode.compactionQueuedMessages;
+			},
+			set compactionQueue(messages) {
+				mode.compactionQueuedMessages = messages;
+			},
+			editor: () => mode.editor,
+			isExtensionCommand: (text) => mode.isExtensionCommand(text),
+			runBashCommand: (command, excludeFromContext) => mode.handleBashCommand(command, excludeFromContext),
+			flushPendingBash: () => mode.flushPendingBashComponents(),
+			queueCompactionMessage: (text, queueMode) => mode.queueCompactionMessage(text, queueMode),
+			leaveBashMode: () => {
+				mode.isBashMode = false;
+				mode.updateEditorBorderColor();
+			},
+			deliverInput: (text) => {
+				if (mode.onInputCallback) mode.onInputCallback(text);
+				else mode.pendingUserInputs.push(text);
+			},
+			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
+			keyText: (action) => mode.getAppKeyDisplay(action),
+			showStatus: (message) => mode.showStatus(message),
+			showWarning: (message) => mode.showWarning(message),
+			showError: (message) => mode.showError(message),
+			requestRender: () => mode.ui.requestRender(),
+		};
 	}
 
 	private handleDequeue(): void {
@@ -2916,17 +2907,6 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Get all queued messages (read-only).
-	 * Combines session queue and compaction queue.
-	 */
-	private getAllQueuedMessages(): { steering: string[]; followUp: string[] } {
-		return PendingInput.collectPendingMessages(
-			{ steering: this.session.getSteeringMessages(), followUp: this.session.getFollowUpMessages() },
-			this.compactionQueuedMessages,
-		);
-	}
-
-	/**
 	 * Clear all queued messages and return their contents.
 	 * Clears both session queue and compaction queue.
 	 */
@@ -2937,22 +2917,7 @@ export class InteractiveMode {
 	}
 
 	private updatePendingMessagesDisplay(): void {
-		this.pendingMessagesContainer.clear();
-		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
-		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
-			this.pendingMessagesContainer.addChild(new Spacer(1));
-			for (const message of steeringMessages) {
-				const text = theme.fg("dim", `Steering: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			for (const message of followUpMessages) {
-				const text = theme.fg("dim", `Follow-up: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
-			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
-			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
-		}
+		renderPendingArea(InteractiveMode.promptInputHost(this));
 	}
 
 	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
@@ -2963,9 +2928,7 @@ export class InteractiveMode {
 	}
 
 	private queueCompactionMessage(text: string, mode: "steer" | "followUp"): void {
-		PendingInput.enqueueCompactionInput(this.compactionQueuedMessages, { text, mode }, this.editor);
-		this.updatePendingMessagesDisplay();
-		this.showStatus("Queued message for after compaction");
+		queueCompactionMessage(InteractiveMode.promptInputHost(this), text, mode);
 	}
 
 	private isExtensionCommand(text: string): boolean {
@@ -2973,29 +2936,13 @@ export class InteractiveMode {
 		return name !== undefined && !!this.session.extensionRunner.getCommand(name);
 	}
 
-	private async flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {
-		return PendingInput.flushCompactionInput(
-			{
-				getMessages: () => this.compactionQueuedMessages,
-				setMessages: (messages) => {
-					this.compactionQueuedMessages = messages;
-				},
-				session: this.session,
-				isCommand: (text) => this.isExtensionCommand(text),
-				changed: () => this.updatePendingMessagesDisplay(),
-				failed: (message) => this.showError(message),
-			},
-			options,
-		);
+	private flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {
+		return flushCompactionQueue(InteractiveMode.promptInputHost(this), options);
 	}
 
-	/** Move pending bash components from pending area to chat */
+	/** Move deferred bash output from the pending area into the chat. */
 	private flushPendingBashComponents(): void {
-		for (const component of this.pendingBashComponents) {
-			this.pendingMessagesContainer.removeChild(component);
-			this.chatContainer.addChild(component);
-		}
-		this.pendingBashComponents = [];
+		flushPendingBash(InteractiveMode.promptInputHost(this));
 	}
 
 	// =========================================================================
@@ -3875,96 +3822,7 @@ export class InteractiveMode {
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {
-		const extensionRunner = this.session.extensionRunner;
-
-		// Emit user_bash event to let extensions intercept
-		let eventResult: UserBashEventResult | undefined;
-		try {
-			eventResult = await extensionRunner.emitUserBash({
-				type: "user_bash",
-				command,
-				excludeFromContext,
-				cwd: this.sessionManager.getCwd(),
-			});
-		} catch {
-			// The extension runner already reported the error. Do not fall back to local execution.
-			return;
-		}
-
-		// If extension returned a full result, use it directly
-		if (eventResult?.result) {
-			const result = eventResult.result;
-
-			// Create UI component for display
-			this.bashComponent = new BashExecutionComponent(command, this.ui, excludeFromContext);
-			if (this.session.isStreaming) {
-				this.pendingMessagesContainer.addChild(this.bashComponent);
-				this.pendingBashComponents.push(this.bashComponent);
-			} else {
-				this.chatContainer.addChild(this.bashComponent);
-			}
-
-			// Show output and complete
-			if (result.output) {
-				this.bashComponent.appendOutput(result.output);
-			}
-			this.bashComponent.setComplete(
-				result.exitCode,
-				result.cancelled,
-				result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
-				result.fullOutputPath,
-			);
-
-			// Record the result in session
-			this.session.recordBashResult(command, result, { excludeFromContext });
-			this.bashComponent = undefined;
-			this.ui.requestRender();
-			return;
-		}
-
-		// Normal execution path (possibly with custom operations)
-		const isDeferred = this.session.isStreaming;
-		this.bashComponent = new BashExecutionComponent(command, this.ui, excludeFromContext);
-
-		if (isDeferred) {
-			// Show in pending area when agent is streaming
-			this.pendingMessagesContainer.addChild(this.bashComponent);
-			this.pendingBashComponents.push(this.bashComponent);
-		} else {
-			// Show in chat immediately when agent is idle
-			this.chatContainer.addChild(this.bashComponent);
-		}
-		this.ui.requestRender();
-
-		try {
-			const result = await this.session.executeBash(
-				command,
-				(chunk) => {
-					if (this.bashComponent) {
-						this.bashComponent.appendOutput(chunk);
-						this.ui.requestRender();
-					}
-				},
-				{ excludeFromContext, operations: eventResult?.operations },
-			);
-
-			if (this.bashComponent) {
-				this.bashComponent.setComplete(
-					result.exitCode,
-					result.cancelled,
-					result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
-					result.fullOutputPath,
-				);
-			}
-		} catch (error) {
-			if (this.bashComponent) {
-				this.bashComponent.setComplete(undefined, false);
-			}
-			this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
-		}
-
-		this.bashComponent = undefined;
-		this.ui.requestRender();
+		await runBashCommand(InteractiveMode.promptInputHost(this), command, excludeFromContext);
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {

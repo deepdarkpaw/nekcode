@@ -26,7 +26,6 @@ import type {
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
-	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "@earendil-works/pi-coding-agent/core/extensions/index";
 import {
@@ -39,13 +38,12 @@ import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/re
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
 import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
-import type { TruncationResult } from "@earendil-works/pi-coding-agent/core/tools/truncate";
 import {
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent/core/trust-manager";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
-import { BashExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/bash-execution";
+import type { BashExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/bash-execution";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent/modes/interactive/components/dynamic-border";
@@ -136,6 +134,16 @@ import {
 	suspendToBackground,
 } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
 import {
+	flushCompactionQueue,
+	flushPendingBash,
+	type PromptInputHost,
+	queueCompactionMessage,
+	renderPendingArea,
+	runBashCommand,
+	submitFollowUp,
+	submitPrompt,
+} from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
+import {
 	handleSessionEvent,
 	renderSessionEntries,
 	type TranscriptHost,
@@ -159,7 +167,6 @@ import {
 	setCapabilityOverrides,
 	setKeybindings,
 	Text,
-	TruncatedText,
 	type TUI,
 	type TuiMode,
 } from "@earendil-works/pi-tui";
@@ -1346,72 +1353,73 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	private async submitText(text: string): Promise<void> {
 		if (await dispatchBuiltinCommand(this, text)) return;
-		// Bash command: `!` runs with context, `!!` excludes the output from context.
-		if (text.startsWith("!")) {
-			const isExcluded = text.startsWith("!!");
-			const command = isExcluded ? text.slice(2).trim() : text.slice(1).trim();
-			if (command) {
-				if (this.session.isBashRunning) {
-					this.showWarning("A bash command is already running. Press Esc to cancel it first.");
-					this.currentEditor.setText(text);
-					return;
-				}
-				this.currentEditor.addToHistory?.(text);
-				await this.handleBashCommand(command, isExcluded);
-				this.isBashMode = false;
-				this.updateEditorBorderColor();
-				return;
-			}
-		}
-		// Queue input during compaction (extension commands run immediately).
-		if (this.session.isCompacting) {
-			if (this.isExtensionCommand(text)) {
-				this.currentEditor.addToHistory?.(text);
-				this.currentEditor.setText("");
-				await this.session.prompt(text);
-			} else {
-				this.queueCompactionMessage(text, "steer");
-			}
-			return;
-		}
-		if (this.session.isStreaming) {
-			this.currentEditor.addToHistory?.(text);
-			this.currentEditor.setText("");
-			await this.session.prompt(text, { streamingBehavior: "steer" });
-			this.updatePendingMessagesDisplay();
-			this.requestRender();
-			return;
-		}
-		this.flushPendingBashComponents();
-		const callback = this.onInputCallback;
-		if (callback) callback(text);
-		else this.pendingUserInputs.push(text);
-		this.currentEditor.addToHistory?.(text);
+		await submitPrompt(OpenTuiMode.promptInputHost(this), text);
 	}
 
+	/** The follow-up key (queue while streaming, else submit). */
 	private async handleFollowUp(): Promise<void> {
-		const text = (this.currentEditor.getExpandedText?.() ?? this.currentEditor.getText()).trim();
-		if (!text) return;
-		if (this.session.isCompacting) {
-			if (this.isExtensionCommand(text)) {
-				this.currentEditor.addToHistory?.(text);
-				this.currentEditor.setText("");
-				await this.session.prompt(text);
-			} else {
-				this.queueCompactionMessage(text, "followUp");
-			}
-			return;
-		}
-		if (this.session.isStreaming) {
-			this.currentEditor.addToHistory?.(text);
-			this.currentEditor.setText("");
-			await this.session.prompt(text, { streamingBehavior: "followUp" });
-			this.updatePendingMessagesDisplay();
-			this.requestRender();
-		} else if (this.currentEditor.onSubmit) {
-			this.currentEditor.setText("");
-			this.currentEditor.onSubmit(text);
-		}
+		await submitFollowUp(OpenTuiMode.promptInputHost(this));
+	}
+
+	/**
+	 * The shared prompt input's view of a mode. Static so it also works on the partial modes tests
+	 * build; every member reads the mode lazily.
+	 */
+	private static promptInputHost(mode: OpenTuiMode): PromptInputHost {
+		return {
+			get session() {
+				return mode.session;
+			},
+			get sessionManager() {
+				return mode.sessionManager;
+			},
+			get tui() {
+				return mode.tui as unknown as TUI;
+			},
+			chat: { addChild: (component) => mode.transcript.chat.addChild(component) },
+			get pendingArea() {
+				return mode.pendingMessagesContainer;
+			},
+			bash: {
+				get component() {
+					return mode.bashComponent;
+				},
+				set component(component) {
+					mode.bashComponent = component;
+				},
+				get pending() {
+					return mode.pendingBashComponents;
+				},
+				set pending(components) {
+					mode.pendingBashComponents = components;
+				},
+			},
+			get compactionQueue() {
+				return mode.compactionQueuedMessages;
+			},
+			set compactionQueue(messages) {
+				mode.compactionQueuedMessages = messages;
+			},
+			editor: () => mode.currentEditor,
+			isExtensionCommand: (text) => mode.isExtensionCommand(text),
+			runBashCommand: (command, excludeFromContext) => mode.handleBashCommand(command, excludeFromContext),
+			flushPendingBash: () => mode.flushPendingBashComponents(),
+			queueCompactionMessage: (text, queueMode) => mode.queueCompactionMessage(text, queueMode),
+			leaveBashMode: () => {
+				mode.isBashMode = false;
+				mode.updateEditorBorderColor();
+			},
+			deliverInput: (text) => {
+				if (mode.onInputCallback) mode.onInputCallback(text);
+				else mode.pendingUserInputs.push(text);
+			},
+			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
+			keyText: (action) => keyDisplayText(action),
+			showStatus: (message) => mode.showStatus(message),
+			showWarning: (message) => mode.showWarning(message),
+			showError: (message) => mode.showError(message),
+			requestRender: () => mode.requestRender(),
+		};
 	}
 
 	private handleDequeue(): void {
@@ -1440,82 +1448,15 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {
-		let eventResult: UserBashEventResult | undefined;
-		try {
-			eventResult = await this.session.extensionRunner.emitUserBash({
-				type: "user_bash",
-				command,
-				excludeFromContext,
-				cwd: this.sessionManager.getCwd(),
-			});
-		} catch {
-			// The extension runner already reported the error. Do not fall back to local execution.
-			return;
-		}
-		const component = new BashExecutionComponent(command, this.tui, excludeFromContext);
-		this.bashComponent = component;
-		if (this.session.isStreaming) {
-			this.pendingMessagesContainer.addChild(component);
-			this.pendingBashComponents.push(component);
-		} else {
-			this.transcript.chat.addChild(component);
-		}
-		if (eventResult?.result) {
-			const result = eventResult.result;
-			if (result.output) component.appendOutput(result.output);
-			component.setComplete(
-				result.exitCode,
-				result.cancelled,
-				result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
-				result.fullOutputPath,
-			);
-			this.session.recordBashResult(command, result, { excludeFromContext });
-			this.bashComponent = undefined;
-			this.requestRender();
-			return;
-		}
-		this.requestRender();
-		try {
-			const result = await this.session.executeBash(
-				command,
-				(chunk) => {
-					if (!this.bashComponent) return;
-					this.bashComponent.appendOutput(chunk);
-					this.requestRender();
-				},
-				{ excludeFromContext, operations: eventResult?.operations },
-			);
-			this.bashComponent?.setComplete(
-				result.exitCode,
-				result.cancelled,
-				result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
-				result.fullOutputPath,
-			);
-		} catch (error) {
-			this.bashComponent?.setComplete(undefined, false);
-			this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
-		}
-		this.bashComponent = undefined;
-		this.requestRender();
+		await runBashCommand(OpenTuiMode.promptInputHost(this), command, excludeFromContext);
 	}
 
 	/** Move deferred bash output from the pending area into the chat. */
 	private flushPendingBashComponents(): void {
-		for (const component of this.pendingBashComponents) {
-			this.pendingMessagesContainer.removeChild(component);
-			this.transcript.chat.addChild(component);
-		}
-		this.pendingBashComponents = [];
+		flushPendingBash(OpenTuiMode.promptInputHost(this));
 	}
 
 	// --- Queues ----------------------------------------------------------------------------------
-
-	private getAllQueuedMessages(): { steering: string[]; followUp: string[] } {
-		return PendingInput.collectPendingMessages(
-			{ steering: this.session.getSteeringMessages(), followUp: this.session.getFollowUpMessages() },
-			this.compactionQueuedMessages,
-		);
-	}
 
 	private clearAllQueues(): { steering: string[]; followUp: string[] } {
 		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.compactionQueuedMessages);
@@ -1524,27 +1465,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private updatePendingMessagesDisplay(): void {
-		for (const child of [...this.pendingMessagesContainer.children]) {
-			if (!(child instanceof BashExecutionComponent)) this.pendingMessagesContainer.removeChild(child);
-		}
-		const bashComponents = [...this.pendingMessagesContainer.children];
-		this.pendingMessagesContainer.clear();
-		const { steering, followUp } = this.getAllQueuedMessages();
-		if (steering.length > 0 || followUp.length > 0) {
-			this.pendingMessagesContainer.addChild(new Spacer(1));
-			for (const message of steering) {
-				this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Steering: ${message}`), 1, 0));
-			}
-			for (const message of followUp) {
-				this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${message}`), 1, 0));
-			}
-			const dequeueHint = keyDisplayText("app.message.dequeue");
-			this.pendingMessagesContainer.addChild(
-				new TruncatedText(theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`), 1, 0),
-			);
-		}
-		for (const component of bashComponents) this.pendingMessagesContainer.addChild(component);
-		this.requestRender();
+		renderPendingArea(OpenTuiMode.promptInputHost(this));
 	}
 
 	restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
@@ -1555,9 +1476,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private queueCompactionMessage(text: string, mode: "steer" | "followUp"): void {
-		PendingInput.enqueueCompactionInput(this.compactionQueuedMessages, { text, mode }, this.currentEditor);
-		this.updatePendingMessagesDisplay();
-		this.showStatus("Queued message for after compaction");
+		queueCompactionMessage(OpenTuiMode.promptInputHost(this), text, mode);
 	}
 
 	private isExtensionCommand(text: string): boolean {
@@ -1565,20 +1484,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		return name !== undefined && !!this.session.extensionRunner.getCommand(name);
 	}
 
-	async flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {
-		return PendingInput.flushCompactionInput(
-			{
-				getMessages: () => this.compactionQueuedMessages,
-				setMessages: (messages) => {
-					this.compactionQueuedMessages = messages;
-				},
-				session: this.session,
-				isCommand: (text) => this.isExtensionCommand(text),
-				changed: () => this.updatePendingMessagesDisplay(),
-				failed: (message) => this.showError(message),
-			},
-			options,
-		);
+	flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {
+		return flushCompactionQueue(OpenTuiMode.promptInputHost(this), options);
 	}
 
 	// --- Session events --------------------------------------------------------------------------
