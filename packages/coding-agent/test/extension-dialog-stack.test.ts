@@ -13,6 +13,7 @@ function fixture() {
 		ui: { setFocus: vi.fn(), requestRender: vi.fn() },
 		disposeActiveSelector: vi.fn(),
 		updateEditorBorderColor: vi.fn(),
+		status: { reattach: vi.fn() },
 	});
 	const open = (signal?: AbortSignal) => {
 		let finish!: (value: string | undefined) => void;

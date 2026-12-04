@@ -1,20 +1,23 @@
+import type { Container, TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentSession } from "../../../src/core/agent-session.ts";
+import type { CustomEditor } from "../../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { StatusSlot } from "../../../src/modes/interactive/status-slot.ts";
+import { createTranscriptState } from "../../../src/modes/shared/transcript-controller.ts";
 
-/** What `rebindCurrentSession` and `showResumedRunStatus` read from the mode. */
+/** What `rebindCurrentSession` reads from the mode; the status slot is real. */
 type RebindContext = {
 	session: { isStreaming: boolean };
-	workingVisible: boolean;
-	activeStatusIndicator: { kind: string } | undefined;
+	status: StatusSlot;
 	settingsManager: { getShowTerminalProgress: () => boolean };
 	ui: { requestRender: () => void; terminal: { setProgress: (active: boolean) => void } };
-	showWorkingStatusIndicator: () => void;
+	showWorking: ReturnType<typeof vi.fn>;
 	unsubscribe?: () => void;
 	applyRuntimeSettings: () => void;
 	renderCurrentSessionState: () => void;
 	bindCurrentSessionExtensions: () => Promise<void>;
 	subscribeToAgent: () => void;
-	showResumedRunStatus: () => void;
 	updateAvailableProviderCount: () => Promise<void>;
 	updateEditorBorderColor: () => void;
 	updateTerminalTitle: () => void;
@@ -22,29 +25,39 @@ type RebindContext = {
 
 type InteractiveModePrototype = {
 	rebindCurrentSession(this: RebindContext, options?: { renderBeforeBind?: boolean }): Promise<void>;
-	showResumedRunStatus(this: RebindContext): void;
 };
 
 const prototype = InteractiveMode.prototype as unknown as InteractiveModePrototype;
 
 /** A mode whose session binding resumes a run (`resumes`), as reopening a session stopped mid-run does. */
 function createContext(resumes: boolean, workingVisible = true): RebindContext {
+	const session = { isStreaming: false };
+	const ui = { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } };
+	const status = new StatusSlot({
+		ui: ui as unknown as TUI,
+		statusContainer: {} as Container,
+		chat: {} as Container,
+		defaultEditor: {} as CustomEditor,
+		transcriptState: createTranscriptState(),
+		editor: () => ({}) as CustomEditor,
+		session: () => session as AgentSession,
+		isRegularMode: () => true,
+		showTerminalProgress: () => true,
+	});
+	status.workingVisible = workingVisible;
+	const showWorking = vi.spyOn(status, "showWorking").mockImplementation(() => {});
 	const context: RebindContext = {
-		session: { isStreaming: false },
-		workingVisible,
-		activeStatusIndicator: undefined,
+		session,
+		status,
+		showWorking: showWorking as unknown as ReturnType<typeof vi.fn>,
 		settingsManager: { getShowTerminalProgress: () => true },
-		ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
-		showWorkingStatusIndicator: vi.fn(() => {
-			context.activeStatusIndicator = { kind: "working" };
-		}),
+		ui,
 		applyRuntimeSettings: () => {},
 		renderCurrentSessionState: () => {},
 		bindCurrentSessionExtensions: async () => {
 			context.session.isStreaming = resumes;
 		},
 		subscribeToAgent: () => {},
-		showResumedRunStatus: () => prototype.showResumedRunStatus.call(context),
 		updateAvailableProviderCount: async () => {},
 		updateEditorBorderColor: () => {},
 		updateTerminalTitle: () => {},
@@ -60,7 +73,7 @@ describe("resumed run status after session binding", () => {
 
 			await prototype.rebindCurrentSession.call(context, options);
 
-			expect(context.showWorkingStatusIndicator).toHaveBeenCalledTimes(1);
+			expect(context.showWorking).toHaveBeenCalledTimes(1);
 			expect(context.ui.terminal.setProgress).toHaveBeenCalledWith(true);
 		},
 	);
@@ -70,7 +83,7 @@ describe("resumed run status after session binding", () => {
 
 		await prototype.rebindCurrentSession.call(context);
 
-		expect(context.showWorkingStatusIndicator).not.toHaveBeenCalled();
+		expect(context.showWorking).not.toHaveBeenCalled();
 		expect(context.ui.terminal.setProgress).not.toHaveBeenCalled();
 	});
 
@@ -79,7 +92,7 @@ describe("resumed run status after session binding", () => {
 
 		await prototype.rebindCurrentSession.call(context);
 
-		expect(context.showWorkingStatusIndicator).not.toHaveBeenCalled();
+		expect(context.showWorking).not.toHaveBeenCalled();
 		expect(context.ui.terminal.setProgress).toHaveBeenCalledWith(true);
 	});
 });

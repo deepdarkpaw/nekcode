@@ -49,7 +49,6 @@ import type {
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
-	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
@@ -140,15 +139,10 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FooterComponent } from "./components/footer.ts";
-import { formatKeyText, keyDisplayText, keyText } from "./components/keybinding-hints.ts";
+import { formatKeyText, keyDisplayText } from "./components/keybinding-hints.ts";
 import { type MentionLinks, sessionMentionLinks } from "./components/mention-style.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
-import {
-	BranchSummaryStatusIndicator,
-	IdleStatus,
-	type StatusIndicator,
-	WorkingStatusIndicator,
-} from "./components/status-indicator.ts";
+import { BranchSummaryStatusIndicator } from "./components/status-indicator.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { editInExternalEditor } from "./external-editor.ts";
@@ -157,6 +151,7 @@ import * as PendingInput from "./pending-input.ts";
 import { ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, isAnthropicSubscriptionAuthKey } from "./session-notices.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
+import { StatusSlot } from "./status-slot.ts";
 import {
 	getAvailableThemes,
 	getEditorTheme,
@@ -170,23 +165,8 @@ import {
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
-export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
-
-interface WorkingStatusEditor extends EditorComponent {
-	readonly embedWorkingStatus: boolean;
-	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void;
-}
-
-function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatusEditor {
-	return (
-		"embedWorkingStatus" in editor &&
-		editor.embedWorkingStatus === true &&
-		"setWorkingStatusIndicator" in editor &&
-		typeof editor.setWorkingStatusIndicator === "function"
-	);
-}
-
 export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
+export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
 function quoteIfNeeded(value: string): string {
 	if (value.length > 0 && !/[^a-zA-Z0-9_\-./~:@]/.test(value)) {
@@ -279,15 +259,7 @@ export class InteractiveMode {
 	private isInitialized = false;
 	private onInputCallback?: (text: string) => void;
 	private pendingUserInputs: string[] = [];
-	private activeStatusIndicator: StatusIndicator | undefined = undefined;
-	private activeWorkingIndicatorEmbedded = false;
-	private readonly idleStatus = new IdleStatus();
-	private workingMessage: string | undefined = undefined;
-	private workingVisible = true;
-	private workingIndicatorOptions: WorkingIndicatorOptions | undefined = undefined;
-	private readonly defaultWorkingMessage = "Working";
-	private readonly defaultHiddenThinkingLabel = "Thinking...";
-	private hiddenThinkingLabel = this.defaultHiddenThinkingLabel;
+	private readonly status: StatusSlot;
 
 	private lastSigintTime = 0;
 	private lastEscapeTime = 0;
@@ -432,6 +404,17 @@ export class InteractiveMode {
 		this.editor = this.defaultEditor;
 		this.editorContainer = new Container();
 		this.editorContainer.addChild(this.editor as Component);
+		this.status = new StatusSlot({
+			ui: this.ui,
+			statusContainer: this.statusContainer,
+			chat: this.chatContainer,
+			defaultEditor: this.defaultEditor,
+			transcriptState: this.transcriptState,
+			editor: () => this.editor,
+			session: () => this.session,
+			isRegularMode: () => this.options.tuiMode === "regular",
+			showTerminalProgress: () => this.settingsManager.getShowTerminalProgress(),
+		});
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = new FooterComponent(this.session, this.footerDataProvider);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
@@ -974,7 +957,7 @@ export class InteractiveMode {
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
 				newSession: async (options) => {
-					this.clearStatusIndicator();
+					this.status.clear();
 					try {
 						return await this.runtimeHost.newSession(options);
 					} catch (error: unknown) {
@@ -1059,9 +1042,7 @@ export class InteractiveMode {
 		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
 		const clearOnShrink = this.settingsManager.getClearOnShrink();
 		this.ui.setClearOnShrink(clearOnShrink);
-		if (!clearOnShrink && !this.activeStatusIndicator) {
-			this.statusContainer.clear();
-		}
+		if (!clearOnShrink) this.status.clearIdle();
 		const editorPaddingX = this.settingsManager.getEditorPaddingX();
 		const autocompleteMaxVisible = this.settingsManager.getAutocompleteMaxVisible();
 		this.defaultEditor.setPaddingX(editorPaddingX);
@@ -1093,7 +1074,7 @@ export class InteractiveMode {
 		if (!options.renderBeforeBind) {
 			this.subscribeToAgent();
 		}
-		this.showResumedRunStatus();
+		this.status.showResumedRun();
 
 		await this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
@@ -1188,111 +1169,6 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private setEditorWorkingStatusIndicator(indicator: StatusIndicator | undefined): boolean {
-		this.defaultEditor.setWorkingStatusIndicator(undefined);
-		if (!isWorkingStatusEditor(this.editor)) return false;
-		this.editor.setWorkingStatusIndicator(indicator);
-		return true;
-	}
-
-	private showStatusIndicator(indicator: StatusIndicator): void {
-		this.activeStatusIndicator?.dispose();
-		this.activeStatusIndicator = indicator;
-		this.activeWorkingIndicatorEmbedded = false;
-		this.statusContainer.clear();
-		this.setEditorWorkingStatusIndicator(undefined);
-		if (this.setEditorWorkingStatusIndicator(indicator)) {
-			this.activeWorkingIndicatorEmbedded = true;
-			return;
-		}
-		this.statusContainer.addChild(indicator);
-	}
-
-	private clearStatusIndicator(kind?: StatusIndicator["kind"]): void {
-		if (kind && this.activeStatusIndicator?.kind !== kind) {
-			return;
-		}
-		const clearedIndicator = this.activeStatusIndicator;
-		const clearedIndicatorWasEmbedded = this.activeWorkingIndicatorEmbedded;
-		clearedIndicator?.dispose();
-		this.activeStatusIndicator = undefined;
-		this.activeWorkingIndicatorEmbedded = false;
-		this.statusContainer.clear();
-		this.setEditorWorkingStatusIndicator(undefined);
-		if (
-			clearedIndicator &&
-			!clearedIndicatorWasEmbedded &&
-			this.options.tuiMode === "regular" &&
-			this.ui.getClearOnShrink()
-		) {
-			this.statusContainer.addChild(this.idleStatus);
-		}
-	}
-
-	private showWorkingStatusIndicator(): void {
-		const colorFn = isWorkingStatusEditor(this.editor)
-			? (text: string) =>
-					(this.editor.borderColor ?? theme.getThinkingBorderColor(this.session.thinkingLevel || "off"))(text)
-			: undefined;
-		this.showStatusIndicator(
-			new WorkingStatusIndicator(
-				this.ui,
-				this.workingMessage ?? this.defaultWorkingMessage,
-				this.workingIndicatorOptions,
-				colorFn,
-			),
-		);
-	}
-
-	/**
-	 * A run resumed from the session database (the process stopped mid-run) is already in progress when the session
-	 * is bound, so no `turn_start` announces it; show the status of a running turn, as `turn_start` would.
-	 */
-	private showResumedRunStatus(): void {
-		if (!this.session.isStreaming) return;
-		if (this.settingsManager.getShowTerminalProgress()) {
-			this.ui.terminal.setProgress(true);
-		}
-		if (this.workingVisible && this.activeStatusIndicator?.kind !== "working") {
-			this.showWorkingStatusIndicator();
-		}
-		this.ui.requestRender();
-	}
-
-	private setWorkingVisible(visible: boolean): void {
-		this.workingVisible = visible;
-		if (!visible) {
-			this.clearStatusIndicator("working");
-			this.ui.requestRender();
-			return;
-		}
-		if (this.session.isStreaming && this.activeStatusIndicator?.kind !== "working") {
-			this.showWorkingStatusIndicator();
-		}
-		this.ui.requestRender();
-	}
-
-	private setWorkingIndicator(options?: WorkingIndicatorOptions): void {
-		this.workingIndicatorOptions = options;
-		if (this.activeStatusIndicator?.kind === "working") {
-			this.activeStatusIndicator.setIndicator(options);
-		}
-		this.ui.requestRender();
-	}
-
-	private setHiddenThinkingLabel(label?: string): void {
-		this.hiddenThinkingLabel = label ?? this.defaultHiddenThinkingLabel;
-		for (const child of this.chatContainer.children) {
-			if (child instanceof AssistantMessageComponent) {
-				child.setHiddenThinkingLabel(this.hiddenThinkingLabel);
-			}
-		}
-		if (this.transcriptState.streamingComponent) {
-			this.transcriptState.streamingComponent.setHiddenThinkingLabel(this.hiddenThinkingLabel);
-		}
-		this.ui.requestRender();
-	}
-
 	/** Set an extension widget (string array or custom component). */
 	private setExtensionWidget(
 		key: string,
@@ -1323,15 +1199,7 @@ export class InteractiveMode {
 		this.setupAutocompleteProvider();
 		this.defaultEditor.onExtensionShortcut = undefined;
 		this.updateTerminalTitle();
-		this.workingMessage = undefined;
-		this.workingVisible = true;
-		this.setWorkingIndicator();
-		if (this.activeStatusIndicator?.kind === "working") {
-			this.activeStatusIndicator.setMessage(
-				`${this.defaultWorkingMessage} (${keyText("app.interrupt")} to interrupt)`,
-			);
-		}
-		this.setHiddenThinkingLabel();
+		this.status.resetExtensionSettings();
 	}
 
 	/** Render all extension widgets to the widget containers. */
@@ -1422,15 +1290,10 @@ export class InteractiveMode {
 			showError: (message) => this.showError(message),
 			addTerminalInputListener: (handler) => this.addExtensionTerminalInputListener(handler),
 			setStatus: (key, text) => this.setExtensionStatus(key, text),
-			setWorkingMessage: (message) => {
-				this.workingMessage = message;
-				if (this.activeStatusIndicator?.kind === "working") {
-					this.activeStatusIndicator.setMessage(message ?? this.defaultWorkingMessage);
-				}
-			},
-			setWorkingVisible: (visible) => this.setWorkingVisible(visible),
-			setWorkingIndicator: (options) => this.setWorkingIndicator(options),
-			setHiddenThinkingLabel: (label) => this.setHiddenThinkingLabel(label),
+			setWorkingMessage: (message) => this.status.setWorkingMessage(message),
+			setWorkingVisible: (visible) => this.status.setWorkingVisible(visible),
+			setWorkingIndicator: (options) => this.status.setWorkingIndicator(options),
+			setHiddenThinkingLabel: (label) => this.status.setHiddenThinkingLabel(label),
 			setWidget: (key: string, content: unknown, options?: ExtensionWidgetOptions) =>
 				this.setExtensionWidget(key, content as Parameters<InteractiveMode["setExtensionWidget"]>[1], options),
 			setFooter: (factory) => this.setExtensionFooter(factory),
@@ -1581,13 +1444,7 @@ export class InteractiveMode {
 
 		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
 		this.updateEditorBorderColor();
-		if (this.activeStatusIndicator) {
-			this.statusContainer.clear();
-			this.activeWorkingIndicatorEmbedded = this.setEditorWorkingStatusIndicator(this.activeStatusIndicator);
-			if (!this.activeWorkingIndicatorEmbedded) {
-				this.statusContainer.addChild(this.activeStatusIndicator);
-			}
-		}
+		this.status.reattach();
 		if (!dialogOpen) this.ui.setFocus(this.editor as Component);
 		this.ui.requestRender();
 	}
@@ -1825,7 +1682,7 @@ export class InteractiveMode {
 			showStatus: (message) => this.showStatus(message),
 			showWarning: (message) => this.showWarning(message),
 			showError: (message) => this.showError(message),
-			clearStatusIndicator: (kind) => this.clearStatusIndicator(kind),
+			clearStatusIndicator: (kind) => this.status.clear(kind),
 			shutdown: () => this.shutdown(),
 			runtimeHost: this.runtimeHost,
 			confirm: (title, message) => this.showExtensionConfirm(title, message),
@@ -1849,7 +1706,7 @@ export class InteractiveMode {
 			pushEscapeHandler: (handler) => this.escapeStack.push(handler),
 			showBranchSummaryIndicator: () => {
 				this.chatContainer.addChild(new Spacer(1));
-				this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
+				this.status.show(new BranchSummaryStatusIndicator(this.ui));
 				this.ui.requestRender();
 			},
 			restoreQueuedMessagesToEditor: () => this.restoreQueuedMessagesToEditor(),
@@ -1953,7 +1810,7 @@ export class InteractiveMode {
 				return mode.settingsManager;
 			},
 			hideThinkingBlock: () => mode.hideThinkingBlock,
-			hiddenThinkingLabel: () => mode.hiddenThinkingLabel,
+			hiddenThinkingLabel: () => mode.status.hiddenThinkingLabel,
 			outputPad: () => mode.outputPad,
 			toolsExpanded: () => mode.toolOutputExpanded,
 			markdownTheme: () => mode.getMarkdownThemeWithSettings(),
@@ -1961,11 +1818,11 @@ export class InteractiveMode {
 			mentionLinks: () => mode.getMentionLinks(),
 			clearTranscript: () => mode.chatContainer.clear(),
 			pushEscapeHandler: (handler) => mode.escapeStack.push(handler),
-			showStatusIndicator: (indicator) => mode.showStatusIndicator(indicator),
-			clearStatusIndicator: (kind) => mode.clearStatusIndicator(kind),
-			activeStatusIndicatorKind: () => mode.activeStatusIndicator?.kind,
-			workingVisible: () => mode.workingVisible,
-			showWorkingStatusIndicator: () => mode.showWorkingStatusIndicator(),
+			showStatusIndicator: (indicator) => mode.status.show(indicator),
+			clearStatusIndicator: (kind) => mode.status.clear(kind),
+			activeStatusIndicatorKind: () => mode.status.activeKind,
+			workingVisible: () => mode.status.workingVisible,
+			showWorkingStatusIndicator: () => mode.status.showWorking(),
 			setTerminalProgress: (active) => mode.ui.terminal.setProgress(active),
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
 			updateTerminalTitle: () => mode.updateTerminalTitle(),
@@ -2288,7 +2145,7 @@ export class InteractiveMode {
 				: theme.getThinkingBorderColor(this.session.thinkingLevel || "off");
 		this.defaultEditor.borderColor = color;
 		this.editor.borderColor = color;
-		this.activeStatusIndicator?.invalidate();
+		this.status.invalidate();
 		this.ui.requestRender();
 	}
 
@@ -2552,11 +2409,11 @@ export class InteractiveMode {
 			case "clearOnShrink": {
 				const enabled = settings.getClearOnShrink();
 				this.ui.setClearOnShrink(enabled);
-				if (!enabled && !this.activeStatusIndicator) this.statusContainer.clear();
+				if (!enabled) this.status.clearIdle();
 				break;
 			}
 			case "tuiMode":
-				if (!this.activeStatusIndicator) this.statusContainer.clear();
+				this.status.clearIdle();
 				break;
 			case "fullscreenScrollbar":
 				this.applyFullscreenScrollbarSetting();
@@ -2746,7 +2603,7 @@ export class InteractiveMode {
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
 		}
-		this.clearStatusIndicator();
+		this.status.clear();
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();

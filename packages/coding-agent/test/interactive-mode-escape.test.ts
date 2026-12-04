@@ -43,13 +43,17 @@ async function drive(steps: Step[]): Promise<string[]> {
 		},
 		restoreQueuedMessagesToEditor: () => calls.push("main"),
 		// Dispose indicators immediately so countdown timers never leak.
-		showStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
-		clearStatusIndicator() {},
+		status: {
+			show: (indicator: StatusIndicator) => indicator.dispose(),
+			clear() {},
+			showWorking() {},
+			activeKind: undefined,
+			workingVisible: false,
+		},
 		showError() {},
 		showStatus() {},
 		flushCompactionQueue: async () => {},
 		checkShutdownRequested: async () => {},
-		workingVisible: false,
 	};
 	for (const step of steps) {
 		if (step === "escape") handleEscape.call(fake);

@@ -1,9 +1,11 @@
-import type { Component, Terminal, TUI } from "@earendil-works/pi-tui";
+import type { Component, EditorComponent, Terminal, TUI } from "@earendil-works/pi-tui";
 import { Container, getKeybindings, isViewportTUI, ScrollView, setKeybindings, Text } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { AgentSession } from "../src/core/agent-session.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { FullscreenExitOutput, TuiMode } from "../src/core/settings-manager.ts";
+import type { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import {
 	BranchSummaryStatusIndicator,
 	CompactionStatusIndicator,
@@ -17,7 +19,9 @@ import {
 	createInteractiveTuiReference,
 	InteractiveMode,
 } from "../src/modes/interactive/interactive-mode.ts";
+import { StatusSlot } from "../src/modes/interactive/status-slot.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { createTranscriptState } from "../src/modes/shared/transcript-controller.ts";
 
 const clipboardMocks = vi.hoisted(() => ({
 	copyToClipboard: vi.fn<(text: string) => Promise<void>>(),
@@ -358,42 +362,37 @@ type StatusEditor = {
 	setWorkingStatusIndicator: (indicator: StatusIndicator | undefined) => void;
 };
 
-type ClearStatusContext = {
-	activeStatusIndicator: { kind: StatusIndicatorKind; dispose: () => void } | undefined;
-	activeWorkingIndicatorEmbedded: boolean;
-	statusContainer: Container;
-	defaultEditor: StatusEditor;
-	editor: Partial<StatusEditor>;
-	options: { tuiMode?: TuiMode };
-	ui: { getClearOnShrink: () => boolean };
-	idleStatus: Component;
-	setEditorWorkingStatusIndicator(indicator: StatusIndicator | undefined): boolean;
-};
+/** A status slot over fake editors; `regular` selects main-screen mode. */
+function createStatusSlot(defaultEditor: StatusEditor, editor: Partial<StatusEditor>, tuiMode: TuiMode = "regular") {
+	const statusContainer = new Container();
+	const slot = new StatusSlot({
+		ui: { getClearOnShrink: () => true, requestRender: vi.fn() } as unknown as TUI,
+		statusContainer,
+		chat: new Container(),
+		defaultEditor: defaultEditor as unknown as CustomEditor,
+		transcriptState: createTranscriptState(),
+		editor: () => editor as unknown as EditorComponent,
+		session: () => ({}) as AgentSession,
+		isRegularMode: () => tuiMode === "regular",
+		showTerminalProgress: () => false,
+	});
+	return { slot, statusContainer };
+}
 
-type InteractiveModePrototype = {
-	showStatusIndicator(this: ClearStatusContext, indicator: StatusIndicator): void;
-	clearStatusIndicator(this: ClearStatusContext, kind?: StatusIndicatorKind): void;
-	setEditorWorkingStatusIndicator(this: ClearStatusContext, indicator: StatusIndicator | undefined): boolean;
-};
-
-const interactiveModePrototype = InteractiveMode.prototype as unknown as InteractiveModePrototype;
+/** An indicator stand-in: the slot only reads its kind and disposes it. */
+function fakeIndicator(kind: StatusIndicatorKind, dispose = vi.fn()): StatusIndicator {
+	return Object.assign(new Text("", 0, 0), { kind, dispose }) as unknown as StatusIndicator;
+}
 
 describe("clear-on-shrink status spacing", () => {
 	it.each([true, false])("routes every status through the editor opt-in (%s)", (embedWorkingStatus) => {
 		initTheme("dark");
 		const tui = { requestRender: vi.fn() } as unknown as TUI;
 		const editor: StatusEditor = { embedWorkingStatus, setWorkingStatusIndicator: vi.fn() };
-		const context: ClearStatusContext = {
-			activeStatusIndicator: undefined,
-			activeWorkingIndicatorEmbedded: false,
-			statusContainer: new Container(),
-			defaultEditor: { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() },
+		const { slot, statusContainer } = createStatusSlot(
+			{ embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() },
 			editor,
-			options: { tuiMode: "regular" },
-			ui: { getClearOnShrink: () => true },
-			idleStatus: new Text("", 0, 0),
-			setEditorWorkingStatusIndicator: interactiveModePrototype.setEditorWorkingStatusIndicator,
-		};
+		);
 		const indicators = [
 			new WorkingStatusIndicator(tui, "Working"),
 			new CompactionStatusIndicator(tui, "manual"),
@@ -404,14 +403,13 @@ describe("clear-on-shrink status spacing", () => {
 		];
 		try {
 			for (const indicator of indicators) {
-				interactiveModePrototype.showStatusIndicator.call(context, indicator);
-				expect(context.activeStatusIndicator).toBe(indicator);
-				expect(context.activeWorkingIndicatorEmbedded).toBe(embedWorkingStatus);
+				slot.show(indicator);
+				expect(slot.activeKind).toBe(indicator.kind);
 				if (embedWorkingStatus) {
 					expect(editor.setWorkingStatusIndicator).toHaveBeenLastCalledWith(indicator);
-					expect(context.statusContainer.children).toHaveLength(0);
+					expect(statusContainer.children).toHaveLength(0);
 				} else {
-					expect(context.statusContainer.children).toEqual([indicator]);
+					expect(statusContainer.children).toEqual([indicator]);
 				}
 			}
 		} finally {
@@ -424,23 +422,14 @@ describe("clear-on-shrink status spacing", () => {
 		(kind) => {
 			const dispose = vi.fn();
 			const editor: StatusEditor = { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() };
-			const context: ClearStatusContext = {
-				activeStatusIndicator: { kind, dispose },
-				activeWorkingIndicatorEmbedded: true,
-				statusContainer: new Container(),
-				defaultEditor: editor,
-				editor,
-				options: { tuiMode: "regular" },
-				ui: { getClearOnShrink: () => true },
-				idleStatus: new Text("", 0, 0),
-				setEditorWorkingStatusIndicator: interactiveModePrototype.setEditorWorkingStatusIndicator,
-			};
+			const { slot, statusContainer } = createStatusSlot(editor, editor);
+			slot.show(fakeIndicator(kind, dispose));
 
-			interactiveModePrototype.clearStatusIndicator.call(context);
+			slot.clear();
 
 			expect(dispose).toHaveBeenCalledOnce();
-			expect(editor.setWorkingStatusIndicator).toHaveBeenCalledWith(undefined);
-			expect(context.statusContainer.children).toHaveLength(0);
+			expect(editor.setWorkingStatusIndicator).toHaveBeenLastCalledWith(undefined);
+			expect(statusContainer.children).toHaveLength(0);
 		},
 	);
 
@@ -451,23 +440,14 @@ describe("clear-on-shrink status spacing", () => {
 		] as const) {
 			const defaultEditor: StatusEditor = { embedWorkingStatus: true, setWorkingStatusIndicator: vi.fn() };
 			const customEditor = { embedWorkingStatus: false, setWorkingStatusIndicator: vi.fn() };
-			const context: ClearStatusContext = {
-				activeStatusIndicator: { kind: "working", dispose: vi.fn() },
-				activeWorkingIndicatorEmbedded: false,
-				statusContainer: new Container(),
-				defaultEditor,
-				editor: customEditor,
-				options: { tuiMode },
-				ui: { getClearOnShrink: () => true },
-				idleStatus: new Text("", 0, 0),
-				setEditorWorkingStatusIndicator: interactiveModePrototype.setEditorWorkingStatusIndicator,
-			};
+			const { slot, statusContainer } = createStatusSlot(defaultEditor, customEditor, tuiMode);
+			slot.show(fakeIndicator("working"));
 
-			interactiveModePrototype.clearStatusIndicator.call(context);
+			slot.clear();
 
 			expect(defaultEditor.setWorkingStatusIndicator).toHaveBeenCalledWith(undefined);
 			expect(customEditor.setWorkingStatusIndicator).not.toHaveBeenCalled();
-			expect(context.statusContainer.children).toHaveLength(expectedChildren);
+			expect(statusContainer.children).toHaveLength(expectedChildren);
 		}
 	});
 });
