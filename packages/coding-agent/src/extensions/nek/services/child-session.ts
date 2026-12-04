@@ -3,6 +3,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import type { ExtensionContext, ExtensionFactory } from "../../../core/extensions/types.ts";
+import { splitProviderPrefix } from "../../../core/model-reference.ts";
 import { DefaultResourceLoader } from "../../../core/resource-loader.ts";
 import { createAgentSession } from "../../../core/sdk.ts";
 import { SessionManager } from "../../../core/session-manager.ts";
@@ -120,8 +121,8 @@ export function resolveChildModel(spec: string | undefined, ctx: ExtensionContex
 	};
 	const value = spec?.trim();
 	if (!value || value === "inherit") return { model: inherit() };
-	const slash = value.indexOf("/");
-	const model = slash > 0 ? ctx.modelRegistry.find(value.slice(0, slash), value.slice(slash + 1)) : undefined;
+	const ref = splitProviderPrefix(value, (id) => ctx.modelRegistry.getProvider(id)?.id, "exact");
+	const model = ref && ctx.modelRegistry.find(ref.provider, ref.modelText);
 	if (model && ctx.modelRegistry.hasConfiguredAuth(model)) return { model };
 	const parent = inherit();
 	return {
