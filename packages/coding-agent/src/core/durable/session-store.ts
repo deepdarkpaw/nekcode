@@ -31,6 +31,7 @@ import {
 	readSnapshotDelta,
 	type SessionSnapshot,
 	SnapshotProjection,
+	SnapshotReader,
 	type SnapshotWater,
 } from "./session-snapshot.ts";
 import { openSqliteStorage } from "./sqlite.ts";
@@ -134,6 +135,8 @@ export class DurableSessionStore {
 	#placementSeq: number | undefined;
 	#projection: SnapshotProjection | undefined;
 	#summary: SessionInfoBuilder | undefined;
+	/** Read-only connection reused for committed-record reads while the store is pinned; closed with the Harness. */
+	#reader: SnapshotReader | undefined;
 	#pins = 0;
 	#queue: EntryPlan[] = [];
 	#drain: Promise<void> | undefined;
@@ -228,6 +231,7 @@ export class DurableSessionStore {
 
 	/** Flush, close the Harness, and release the lock. An in-memory store keeps its Harness: it holds the session. */
 	async close(): Promise<void> {
+		this.#closeReader();
 		await this.flush();
 		if (this.path === undefined) return;
 		const harness = this.#harness;
@@ -374,11 +378,26 @@ export class DurableSessionStore {
 		}
 	}
 
-	/** Read immutable committed rows only; both backends have indexed entry/conversation ranges. */
+	/**
+	 * Read immutable committed rows only; both backends have indexed entry/conversation ranges. While pinned, reads share
+	 * one read-only connection instead of opening the database for every progress event.
+	 */
 	readDelta(water: SnapshotWater): SessionSnapshot | undefined {
-		return this.path === undefined
-			? this.#memory?.readCommittedRecordsSince(water)
-			: readSnapshotDelta(this.path, water);
+		if (this.path === undefined) return this.#memory?.readCommittedRecordsSince(water);
+		if (this.#pins === 0) return readSnapshotDelta(this.path, water);
+		this.#reader ??= new SnapshotReader(this.path);
+		try {
+			return this.#reader.readDelta(water);
+		} catch (error) {
+			this.#closeReader();
+			throw error;
+		}
+	}
+
+	#closeReader(): void {
+		const reader = this.#reader;
+		this.#reader = undefined;
+		reader?.close();
 	}
 
 	/** Full snapshot facade retained for callers that explicitly initialize a memory projection. */
