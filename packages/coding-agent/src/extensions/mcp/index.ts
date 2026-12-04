@@ -313,7 +313,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const serverStatuses = () => servers.map(serverStatus);
 		const emitChange = () => {
 			for (const listener of listeners) listener();
-			pi.emitRpcEvent("mcp.status_changed", { servers: serverStatuses() });
+			pi.emitRpcEventLazy("mcp.status_changed", () => ({ servers: serverStatuses() }));
 		};
 		const subscribe = (listener: () => void) => {
 			listeners.add(listener);

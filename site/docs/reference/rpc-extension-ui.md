@@ -186,6 +186,7 @@ RPC 模式下 `ctx.mode` 为 `"rpc"`、`ctx.hasUI` 为 `true`（对话框和即�
 
 - `pi.registerRpcHandler(method, handler)`：注册可通过 [`extension_call`](/reference/rpc-commands#extension-call) 调用的方法。处理函数接收命令的 `params`，返回值会包装为 `{ "result": ... }`。重复注册同名方法会保留第一个并报告扩展错误。
 - `pi.emitRpcEvent(name, payload)`：写出一条 [`extension_event`](/reference/json#extension-event) 记录；其他模式会忽略，因此扩展可以无条件调用。
+- `pi.emitRpcEventLazy(name, () => payload)`：同上，但只在 RPC 模式真正写出记录时才调用函数生成负载。负载构造有成本（例如每次状态变化都发送的状态快照）时用它。
 
 ## 示例
 

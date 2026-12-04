@@ -110,7 +110,7 @@ export function registerSubagents(pi: ExtensionAPI, nek: NekRuntime): void {
 	nek.getSubagents = () => wiring.registry?.list() ?? [];
 	nek.emitSubagent = (record) => {
 		try {
-			pi.emitRpcEvent("nek.subagent", rpcSubagentSnapshot(record));
+			pi.emitRpcEventLazy("nek.subagent", () => rpcSubagentSnapshot(record));
 		} catch (error) {
 			// A final throttle timer can race session disposal after the extension runtime is invalidated.
 			if (!(error instanceof Error) || !error.message.startsWith("This extension ctx is stale")) throw error;

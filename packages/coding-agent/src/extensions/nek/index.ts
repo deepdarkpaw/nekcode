@@ -137,7 +137,8 @@ export function createNekExtension(options: NekExtensionOptions): ExtensionFacto
 			emitState: () => {},
 			emitSubagent: () => {},
 		};
-		nek.emitState = () => pi.emitRpcEvent("nek.state", nekStateSnapshot(nek));
+		// The snapshot clones todos, the plan, and every subagent: build it only for an RPC client.
+		nek.emitState = () => pi.emitRpcEventLazy("nek.state", () => nekStateSnapshot(nek));
 		pi.on("session_start", (_event, ctx) => {
 			if (!options.config) nek.config = loadNekConfig(getAgentDir(), ctx.cwd, ctx.isProjectTrusted());
 			restoreSessionState(nek, ctx);

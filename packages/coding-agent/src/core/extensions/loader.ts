@@ -391,6 +391,12 @@ function createExtensionAPI(
 			runtime.emitRpcEvent?.(name, payload);
 		},
 
+		emitRpcEventLazy(name: string, payload: () => unknown): void {
+			assertActive();
+			const emit = runtime.emitRpcEvent;
+			if (emit) emit(name, payload());
+		},
+
 		// Flag access - checks extension registered it, reads from runtime
 		getFlag(name: string): boolean | string | undefined {
 			assertActive();
