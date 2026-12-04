@@ -291,6 +291,41 @@ describe("AgentSession MCP integration", () => {
 		expect(reachable()).toContain("mcp__docs__fail");
 	});
 
+	it("registers a server's tool list as one catalog update and keeps only tombstones of dropped tools", async () => {
+		const many = Array.from({ length: 40 }, (_, index) => ({
+			name: `tool_${index}`,
+			description: `Tool ${index}.`,
+			inputSchema: { type: "object", properties: { value: { type: "string" } } },
+		}));
+		let tools: unknown[] = [...SERVER_TOOLS, ...many];
+		const { harness, servers } = await setup("direct", () => tools);
+		const refresh = vi.spyOn(
+			harness.session as unknown as { _refreshToolRegistry: () => void },
+			"_refreshToolRegistry",
+		);
+		const listChanged = async () => {
+			await servers[0].send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		};
+
+		tools = [...SERVER_TOOLS, ...many.slice(20)];
+		await listChanged();
+		// 22 offered tools and 20 withdrawn ones: one registry refresh, not one per tool.
+		expect(refresh).toHaveBeenCalledTimes(1);
+		const dropped = harness.session.getToolDefinition("mcp__docs__tool_0");
+		expect(dropped?.exposure).toBe("hidden");
+		expect(Object.keys((dropped?.parameters as { properties?: object }).properties ?? {})).toEqual([]);
+		await expect(dropped!.execute("call", {}, undefined, undefined, undefined as never)).rejects.toThrow(
+			"not offered by its server",
+		);
+		expect(harness.session.getActiveToolNames()).not.toContain("mcp__docs__tool_0");
+
+		tools = [...SERVER_TOOLS, ...many];
+		await listChanged();
+		expect(harness.session.getActiveToolNames()).toContain("mcp__docs__tool_0");
+		expect(harness.session.getToolDefinition("mcp__docs__tool_0")?.exposure).toBe("direct");
+	});
+
 	it("lists and reads resources with Codex's resource tools", async () => {
 		const { harness, calls } = await setup("direct", undefined, { resources: true });
 		harness.setResponses([

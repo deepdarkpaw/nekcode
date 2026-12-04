@@ -224,6 +224,21 @@ export function createExtensionRuntime(): ExtensionRuntime {
 	return runtime;
 }
 
+/** How each extension API runs a batch of tool registrations; see `batchToolRegistrations`. */
+const toolBatches = new WeakMap<ExtensionAPI, (update: () => void) => void>();
+
+/**
+ * Run several `registerTool` calls as one catalog update: the runtime refreshes its tool registry (and notifies
+ * `tools_changed`) once, after `update` returns, instead of once per call. Registrations keep their order and
+ * first-come name ownership. For built-in extensions; it is not part of the public extension API. An API not
+ * created by the loader has no batching and refreshes per call, as `registerTool` always does.
+ */
+export function batchToolRegistrations(pi: ExtensionAPI, update: () => void): void {
+	const batch = toolBatches.get(pi);
+	if (batch === undefined) update();
+	else batch(update);
+}
+
 /**
  * Create the ExtensionAPI for an extension.
  * Registration methods write to the extension object.
@@ -239,6 +254,9 @@ function createExtensionAPI(
 	const pendingRuntimeChanges: Array<() => void> = [];
 	const loadingUnsubscribers: Array<() => void> = [];
 	let state: "loading" | "active" | "failed" = "loading";
+	/** Open `batchToolRegistrations` calls, and whether a tool was registered in them. */
+	let toolBatchDepth = 0;
+	let toolsRegisteredInBatch = false;
 	const assertActive = () => {
 		if (state === "failed") {
 			throw new Error(`Extension "${extension.path}" failed to load and its API is no longer active.`);
@@ -285,7 +303,8 @@ function createExtensionAPI(
 				definition: tool,
 				sourceInfo: extension.sourceInfo,
 			});
-			runtime.refreshTools();
+			if (toolBatchDepth > 0) toolsRegisteredInBatch = true;
+			else runtime.refreshTools();
 		},
 
 		registerCommand(name: string, options: Omit<RegisteredCommand, "name" | "sourceInfo">): void {
@@ -507,6 +526,18 @@ function createExtensionAPI(
 			},
 		},
 	} as ExtensionAPI;
+	toolBatches.set(api, (update) => {
+		toolBatchDepth++;
+		try {
+			update();
+		} finally {
+			toolBatchDepth--;
+			if (toolBatchDepth === 0 && toolsRegisteredInBatch) {
+				toolsRegisteredInBatch = false;
+				runtime.refreshTools();
+			}
+		}
+	});
 
 	return {
 		api,
