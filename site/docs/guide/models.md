@@ -81,6 +81,8 @@ nek --list-models gpt                  # 列出可用模型并退出
 - 启动参数 `--thinking high`，或在 `--model` 后加 `:high`；
 - 设置 `defaultThinkingLevel`（默认 `medium`），或用 `modelThinkingLevels` 为每个模型单独设置。
 
+Mistral 默认等待响应头 60 秒。收到响应头后，长时间推理不会因为达到这个时限而中断；你仍可以取消请求，正文停滞时则受 `httpIdleTimeoutMs` 控制。
+
 输入框边框颜色表示当前思考等级。`Ctrl+T` 显示或隐藏对话里的思考内容。
 
 ## 配置兼容接口 {#compatible-endpoint}

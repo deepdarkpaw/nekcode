@@ -10,7 +10,7 @@
  * errors (`isError`) are error results for the model, but scripts still resolve to the result.
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,16 +19,18 @@ import type { ImageContent, JsonValue, TextContent } from "@earendil-works/pi-ai
 import {
 	type CallToolResult,
 	type ContentBlock,
+	limitMcpContent as limitContent,
+	type McpOutputSaver,
 	type McpRequestOptions,
 	type Tool as McpTool,
-	toLlmContent,
+	normalizeMcpInputSchema,
+	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import type { ToolAnnotations, ToolDefinition, ToolExposure, ToolNamespace } from "../../core/extensions/types.ts";
 import { formatToolCallWithArgs, getTextOutput, replaceTabs } from "../../core/tools/render-utils.ts";
 import { formatMcpToolName } from "../../core/tools/renderers/tool-names.ts";
-import { formatSize, truncateMiddle } from "../../core/tools/truncate.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import type { McpExposure } from "./config.ts";
@@ -37,10 +39,8 @@ export function toToolExposure(exposure: McpExposure): ToolExposure {
 	return exposure;
 }
 
-/** Provider tool names are limited to 64 characters of `[A-Za-z0-9_-]`. */
-const MAX_TOOL_NAME_LENGTH = 64;
-/** Model-facing text of an MCP result beyond this is cut in the middle. */
-export const MCP_OUTPUT_MAX_BYTES = 20 * 1024;
+export { createMcpToolName, MCP_OUTPUT_MAX_BYTES, type McpOutputSaver } from "@earendil-works/pi-mcp";
+
 /** Visual (wrapped) result lines shown before the output is expanded. */
 const OUTPUT_PREVIEW_LINES = 5;
 /** Tool that reads the resources named by resource links. */
@@ -57,8 +57,6 @@ export interface McpToolDetails {
  * Saves the full text of a truncated result, or a binary resource, and returns the file path.
  * `extension` includes the dot, for example `.txt`.
  */
-export type McpOutputSaver = (data: string | Uint8Array, extension: string) => Promise<string>;
-
 export async function saveToTempFile(data: string | Uint8Array, extension: string): Promise<string> {
 	const path = join(tmpdir(), `pi-mcp-${randomBytes(8).toString("hex")}${extension}`);
 	// Results can carry private data, so only the user may read the file.
@@ -68,23 +66,6 @@ export async function saveToTempFile(data: string | Uint8Array, extension: strin
 
 export interface McpToolCaller {
 	callTool(name: string, args: Record<string, unknown>, options: McpRequestOptions): Promise<CallToolResult>;
-}
-
-/**
- * `mcp__<server>__<tool>`, sanitized and shortened with a hash suffix when too long. Like Codex,
- * everything but `[A-Za-z0-9_]` becomes `_`, so the name is also the identifier programmatic consumers
- * call it by. `isTaken` reports names used by a different MCP tool: sanitizing can map two tools to
- * one name (`a-b` and `a_b`), which then get the hash suffix.
- */
-export function createMcpToolName(
-	server: string,
-	tool: string,
-	isTaken: (name: string) => boolean = () => false,
-): string {
-	const name = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, "_");
-	if (name.length <= MAX_TOOL_NAME_LENGTH && !isTaken(name)) return name;
-	const hash = createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
-	return `${name.slice(0, MAX_TOOL_NAME_LENGTH - hash.length - 1)}_${hash}`;
 }
 
 function textOf(content: readonly (TextContent | ImageContent)[]): string {
@@ -119,23 +100,7 @@ export async function limitMcpContent(
 	content: (TextContent | ImageContent)[],
 	saveOutput: McpOutputSaver = saveToTempFile,
 ): Promise<{ content: (TextContent | ImageContent)[]; fullOutputPath?: string }> {
-	const combined = textOf(content);
-	const truncation = truncateMiddle(combined, MCP_OUTPUT_MAX_BYTES);
-	if (!truncation.truncated) return { content };
-	let fullOutputPath: string | undefined;
-	let where: string;
-	try {
-		fullOutputPath = await saveOutput(combined, ".txt");
-		where = `[Full output: ${fullOutputPath} (read it with offset/limit)]`;
-	} catch (error) {
-		where = `[Could not save the full output: ${error instanceof Error ? error.message : String(error)}]`;
-	}
-	const tokens = Math.ceil(truncation.totalBytes / 4);
-	const text = `Warning: truncated output (original token count: ${tokens})\nTotal output lines: ${truncation.totalLines}\n\n${truncation.content}\n\n${where}`;
-	return {
-		content: [{ type: "text", text }, ...content.filter((block) => block.type === "image")],
-		...(fullOutputPath ? { fullOutputPath } : {}),
-	};
+	return limitContent(content, saveOutput);
 }
 
 export interface ConvertMcpResultOptions {
@@ -145,59 +110,9 @@ export interface ConvertMcpResultOptions {
 	readableResources?: boolean;
 }
 
-/** File extension for a saved binary resource: the one its URI ends in, else `.bin`. */
-function extensionOf(uri: string): string {
-	const path = URL.canParse(uri) ? new URL(uri).pathname : uri;
-	return /\.[A-Za-z0-9]{1,8}$/.exec(path)?.[0] ?? ".bin";
-}
-
-/** Blobs of these types are shown as text. */
-function isTextMimeType(mimeType: string | undefined): boolean {
-	if (!mimeType) return false;
-	const type = mimeType.split(";", 1)[0].trim().toLowerCase();
-	return type.startsWith("text/") || type === "application/json" || type.endsWith("+json") || type.endsWith("+xml");
-}
-
-/** Model-facing content of one block of `server`'s result. */
-async function blockToContent(
-	server: string,
-	block: ContentBlock,
-	options: ConvertMcpResultOptions,
-): Promise<(TextContent | ImageContent)[]> {
-	if (block.type === "resource_link") {
-		const details = [block.mimeType, block.size === undefined ? undefined : formatSize(block.size)].filter(Boolean);
-		const read = options.readableResources ? `. Read it with ${READ_MCP_RESOURCE_TOOL} (server "${server}")` : "";
-		const description = block.description ? `: ${block.description}` : "";
-		return [
-			{
-				type: "text",
-				text: `[Resource ${block.uri} "${block.title ?? block.name}"${details.length > 0 ? ` (${details.join(", ")})` : ""}${description}${read}]`,
-			},
-		];
-	}
-	if (block.type === "resource" && "blob" in block.resource && !block.resource.mimeType?.startsWith("image/")) {
-		const { uri, mimeType, blob } = block.resource;
-		const data = Buffer.from(blob, "base64");
-		if (isTextMimeType(mimeType)) return [{ type: "text", text: data.toString("utf8") }];
-		const kind = `${mimeType ?? "unknown type"}, ${formatSize(data.length)}`;
-		try {
-			const path = await (options.saveOutput ?? saveToTempFile)(data, extensionOf(uri));
-			return [{ type: "text", text: `[Binary resource ${uri} (${kind}) saved to ${path}]` }];
-		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error);
-			return [{ type: "text", text: `[Binary resource ${uri} (${kind}) could not be saved: ${reason}]` }];
-		}
-	}
-	return toLlmContent({ content: [block] });
-}
-
 /** Model-facing content of `server`'s content blocks, before the output limit. */
-export async function toModelContent(
-	server: string,
-	blocks: readonly ContentBlock[],
-	options: ConvertMcpResultOptions = {},
-): Promise<(TextContent | ImageContent)[]> {
-	return (await Promise.all(blocks.map((block) => blockToContent(server, block, options)))).flat();
+export async function toModelContent(server: string, blocks: ContentBlock[]): Promise<(TextContent | ImageContent)[]> {
+	return toMcpModelContent(server, { content: blocks }, { saveOutput: saveToTempFile });
 }
 
 /** Convert an MCP result. `isError` results become error results that keep the structured result. */
@@ -207,9 +122,10 @@ export async function convertMcpResult(
 	result: CallToolResult,
 	options: ConvertMcpResultOptions = {},
 ): Promise<AgentToolResult<McpToolDetails>> {
-	// Without content blocks, toLlmContent falls back to the structured content as JSON.
-	const converted: (TextContent | ImageContent)[] =
-		result.content.length > 0 ? await toModelContent(server, result.content, options) : toLlmContent(result);
+	const converted = await toMcpModelContent(server, result, {
+		saveOutput: options.saveOutput ?? saveToTempFile,
+		readResourceTool: options.readableResources ? READ_MCP_RESOURCE_TOOL : undefined,
+	});
 	if (result.isError && textOf(converted) === "") {
 		converted.push({ type: "text", text: `MCP tool ${server}/${tool} returned an error` });
 	}
@@ -221,18 +137,6 @@ export async function convertMcpResult(
 		structuredContent: scriptResult as unknown as JsonValue,
 		...(result.isError ? { isError: true } : {}),
 	};
-}
-
-/**
- * Tool input schemas must be objects. MCP servers may omit `type`, and some providers reject object
- * schemas without `properties`.
- */
-function toParameters(schema: Record<string, unknown>): TSchema {
-	return {
-		...schema,
-		type: schema.type ?? "object",
-		...(schema.properties === undefined ? { properties: {} } : {}),
-	} as unknown as TSchema;
 }
 
 const ANNOTATION_HINTS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
@@ -266,7 +170,7 @@ export function createMcpToolDefinition(options: {
 		name: options.name,
 		label,
 		description: tool.description?.trim() || title || `MCP tool ${tool.name} from server ${server}`,
-		parameters: toParameters(tool.inputSchema),
+		parameters: normalizeMcpInputSchema(tool.inputSchema) as unknown as TSchema,
 		outputSchema: createMcpResultSchema(tool.outputSchema),
 		exposure: toToolExposure(options.exposure),
 		namespace: options.namespace,

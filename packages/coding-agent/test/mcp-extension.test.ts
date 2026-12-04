@@ -26,7 +26,7 @@ import {
 	McpServerConnection,
 	McpServerLog,
 } from "../src/extensions/mcp/runtime.ts";
-import { convertMcpResult, createMcpToolName } from "../src/extensions/mcp/tools.ts";
+import { convertMcpResult, createMcpResultSchema, createMcpToolName } from "../src/extensions/mcp/tools.ts";
 
 // Config values are resolved at connect time, so the literal reference must survive loading.
 // biome-ignore lint/suspicious/noTemplateCurlyInString: literal config value reference
@@ -214,6 +214,31 @@ describe("MCP config", () => {
 		]);
 	});
 
+	it("rejects unsupported auth and registration options without changing diagnostic precedence", () => {
+		const url = "https://example.test/mcp";
+		const paths = setup(
+			{
+				mcpServers: {
+					badExposure: { url, enabled: 1, exposure: false },
+					badHeaders: { url, headers: {}, auth: { provider: "example" }, oauth: { clientRegistration: "cimd" } },
+					client: { url, oauth: { clientRegistration: "auto", clientId: 42 } },
+					dcr: { url, oauth: { clientRegistration: "dcr" } },
+					cimd: { url, oauth: { clientRegistration: "cimd" } },
+				},
+			},
+			{},
+		);
+		const { servers, errors } = loadMcpConfig({ ...paths, projectTrusted: true });
+		expect(servers).toEqual([]);
+		expect(errors).toEqual([
+			expect.stringContaining('server "badExposure": exposure must be one of'),
+			expect.stringContaining('server "badHeaders": auth.provider is not supported'),
+			...["client", "dcr", "cimd"].map((name) =>
+				expect.stringContaining(`server "${name}": oauth.clientRegistration is not supported`),
+			),
+		]);
+	});
+
 	it("resolves per-tool exposure from exact names, then patterns in order", () => {
 		const paths = setup(
 			{
@@ -244,6 +269,13 @@ describe("MCP config", () => {
 });
 
 describe("MCP tools", () => {
+	it("keeps _meta in the host output schema", () => {
+		expect(createMcpResultSchema({ type: "string" })).toMatchObject({
+			properties: { structuredContent: { type: "string" }, _meta: { type: "object" } },
+			required: ["content"],
+		});
+	});
+
 	it("creates provider-safe tool names", () => {
 		expect(createMcpToolName("docs", "search")).toBe("mcp__docs__search");
 		expect(createMcpToolName("my-server", "get.item/v2")).toBe("mcp__my_server__get_item_v2");

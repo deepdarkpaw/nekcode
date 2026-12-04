@@ -96,6 +96,10 @@ export type McpServerConfigResult =
 
 /** What the application adds to the validation of server entries. */
 export interface McpServerConfigOptions {
+	/** Application-specific fields, checked after the server name and object shape, before common fields. */
+	checkFields?(entry: Record<string, unknown>): string | undefined;
+	/** Application-specific HTTP auth policy, checked after the URL and headers, before OAuth fields. */
+	checkHttpAuth?(entry: Record<string, unknown>): string | undefined;
 	/**
 	 * Checks the `oauth.callbackUrl` (undefined: none configured) of an entry with
 	 * `oauth.clientRegistration: "cimd"`: the application's Client ID Metadata Documents must list it.
@@ -118,7 +122,7 @@ export function validateMcpServerConfig(
 	const invalid = (error: string): McpServerConfigResult => ({ kind: "invalid", error });
 	if (!SERVER_NAME.test(name)) return invalid(`invalid server name "${name}" (use letters, digits, "_" and "-")`);
 	if (!isRecord(raw)) return invalid(`server "${name}" must be an object`);
-	const fieldsError = validateBaseFields(raw);
+	const fieldsError = options.checkFields?.(raw) ?? validateBaseFields(raw);
 	if (fieldsError) return invalid(`server "${name}": ${fieldsError}`);
 	const { type, url, command } = raw;
 	if (type === "sse") {
@@ -159,7 +163,7 @@ function validateHttpFields(
 ): string | undefined {
 	if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) return "url must be an http or https URL";
 	if (entry.headers !== undefined && !isStringRecord(entry.headers)) return "headers must map names to strings";
-	return validateOAuth(entry.oauth, options);
+	return options.checkHttpAuth?.(entry) ?? validateOAuth(entry.oauth, options);
 }
 
 function validateStdioFields(entry: Record<string, unknown>): string | undefined {

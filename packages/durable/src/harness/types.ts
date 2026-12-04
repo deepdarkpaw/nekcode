@@ -451,6 +451,12 @@ export type HarnessSettings = {
 	 * crash interrupted, after its partial output), replacing the `<harness>` diagnostic; `undefined` keeps it.
 	 */
 	readonly toolErrorText?: ToolErrorText;
+	/**
+	 * How long a loaded document that no watch or document state observes stays in memory after its last read or write;
+	 * the next access loads it from Storage. Observed documents always stay. Default ten minutes; `0` drops one right
+	 * after use; `Infinity` keeps them. Anything else that is not a number of milliseconds means the default.
+	 */
+	readonly documentRetentionMs?: number;
 };
 
 /** nek: see `HarnessSettings.toolErrorText`. */
@@ -472,6 +478,7 @@ export type Settings = {
 	readonly followUpMode: QueueMode;
 	/** nek: see `HarnessSettings.toolErrorText`. */
 	readonly toolErrorText?: ToolErrorText;
+	readonly documentRetentionMs: number;
 };
 
 /** What `HarnessOptions.env` builds an environment for. */
