@@ -106,11 +106,15 @@ function commonBuildOptions() {
 function validateExternalImports(metafiles) {
 	const unexpected = new Set();
 	for (const metafile of metafiles) {
+		// esbuild marks its own helper for lazy require(ESM) as an external input named <runtime>.
+		// It is not an external package, but an emitted external reference must still fail this check.
+		const runtimeEmbedded = !Object.values(metafile.outputs).some((output) => output.imports.some((item) => item.external && item.path === "<runtime>"));
 		for (const input of Object.values(metafile.inputs)) {
 			for (const imported of input.imports) {
 				if (!imported.external || isBuiltin(imported.path) || allowedExternalPackages.has(imported.path)) {
 					continue;
 				}
+				if (imported.path === "<runtime>" && runtimeEmbedded) continue;
 				unexpected.add(imported.path);
 			}
 		}

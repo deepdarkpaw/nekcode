@@ -3,6 +3,33 @@ import { describe, expect, it } from "vitest";
 
 // Check real ESM loading, not just the spelling of an import. The GUI probe is on the RPC entry graph.
 describe("optional command modules", () => {
+	it("does not load optional Markdown renderers for prose, but renders the first diagram and formula synchronously", () => {
+		const src = new URL("../src/", import.meta.url);
+		const code = `
+			import { registerHooks } from 'node:module';
+			const loaded = new Set();
+			registerHooks({ load(url, ctx, next) { if (url.endsWith('/tui/src/latex.ts')) loaded.add('latex'); if (url.includes('/node_modules/grok-mermaid/')) loaded.add('mermaid'); return next(url, ctx); } });
+			const { renderLatex } = await import('@earendil-works/pi-tui');
+			const { createMermaidMarkdownTransformer } = await import(${JSON.stringify(new URL("modes/interactive/components/mermaid.ts", src).href)});
+			const transform = createMermaidMarkdownTransformer({getMode: () => 'final'});
+			const ctx = {messageType:'assistant',availableWidth:100,isStreaming:false};
+			transform('plain prose', ctx); const eager = [...loaded];
+			const math = renderLatex('x^2');
+			const diagram = transform('~~~mermaid\\nflowchart LR\\nA --> B\\n~~~',ctx);
+			console.log(JSON.stringify({eager,loaded:[...loaded],math,diagram}));`;
+		const child = spawnSync(
+			process.execPath,
+			["--import", new URL("experimental/source-resolver.ts", src).href, "--input-type=module", "--eval", code],
+			{ encoding: "utf8" },
+		);
+		expect(child.status, child.stderr).toBe(0);
+		expect(JSON.parse(child.stdout)).toEqual({
+			eager: [],
+			loaded: ["latex", "mermaid"],
+			math: "x²",
+			diagram: expect.stringContaining("───▶"),
+		});
+	});
 	it("loads the MCP runtime, MCP command and updater only on demand", () => {
 		const src = new URL("../src/", import.meta.url);
 		const code = `
