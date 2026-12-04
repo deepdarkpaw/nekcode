@@ -15,6 +15,7 @@
 
 import type { AppKeybinding } from "@earendil-works/pi-coding-agent/core/keybindings";
 import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
+import { cloneCommand, createForkCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
 import {
 	arminsayshiCommand,
 	changelogCommand,
@@ -37,9 +38,7 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/transfer-commands";
 import type { AutocompleteItem, KeybindingsManager, SlashCommand } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
-import { cloneCommand } from "./clone.ts";
 import { existingPathCompletion, fromShared } from "./common.ts";
-import { forkCommand } from "./fork.ts";
 import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
@@ -83,6 +82,9 @@ export interface CommandDefinition {
 	run(ctx: ModeContext, invocation: CommandInvocation): void | Promise<void>;
 }
 
+/** OpenTUI clears the editor before opening the fork selector (the built-in TUI clears after). */
+const forkCommand = createForkCommand("before");
+
 /** All built-in commands, in autocomplete order. */
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	settingsCommand,
@@ -98,8 +100,8 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	fromShared(sessionCommand),
 	fromShared(changelogCommand),
 	fromShared(hotkeysCommand),
-	forkCommand,
-	cloneCommand,
+	fromShared(forkCommand),
+	fromShared(cloneCommand),
 	trustCommand,
 	loginCommand,
 	logoutCommand,

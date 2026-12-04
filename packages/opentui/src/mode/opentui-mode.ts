@@ -191,6 +191,7 @@ import {
 	getBuiltinCommand,
 	runKeyAction,
 } from "../commands/registry.ts";
+import { openHosted } from "../selectors/hosted.ts";
 import { MODE_STARTUP_FLOWS } from "../startup/index.ts";
 import type { ModeStartupPhase } from "../startup/types.ts";
 import { createUiTheme, type UiTheme } from "../theme/ui-theme.ts";
@@ -2156,6 +2157,10 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			showEditorLoader: (message) => this.showLoaderOverlay(message),
 			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
 			debugSnapshot: () => this.debugSnapshot(),
+			setEditorText: (text) => this.editor.setText(text),
+			showSelector: (create) => {
+				void openHosted<void>(this, (done) => create(() => done(undefined)));
+			},
 		};
 	}
 

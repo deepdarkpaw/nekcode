@@ -8,6 +8,7 @@
  * step of the dual-frontend plan.
  */
 
+import { cloneCommand, createForkCommand } from "../../shared/commands/branch-commands.ts";
 import type { CommandContext, SharedCommand } from "../../shared/commands/context.ts";
 import {
 	arminsayshiCommand,
@@ -35,8 +36,6 @@ export interface InteractiveCommandHost {
 	showModelsSelector(): void;
 	handleModelCommand(searchTerm: string | undefined): Promise<void>;
 	handleThinkingCommand(searchTerm: string | undefined): void;
-	showUserMessageSelector(): void;
-	handleCloneCommand(): Promise<void>;
 	showTreeSelector(): void;
 	showTrustSelector(): void;
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
@@ -92,8 +91,8 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	fromShared(sessionCommand),
 	fromShared(changelogCommand),
 	fromShared(hotkeysCommand),
-	{ name: "fork", acceptsArgs: false, clearEditor: "after", run: (host) => host.showUserMessageSelector() },
-	{ name: "clone", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleCloneCommand() },
+	fromShared(createForkCommand("after")),
+	fromShared(cloneCommand),
 	{ name: "tree", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTreeSelector() },
 	{ name: "trust", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTrustSelector() },
 	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },

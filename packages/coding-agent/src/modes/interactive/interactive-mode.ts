@@ -95,6 +95,7 @@ import { parseGitUrl } from "../../utils/git.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
+import { showForkSelector } from "../shared/commands/branch-commands.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
 import { debugCommand, newCommand } from "../shared/commands/session-commands.ts";
 import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
@@ -155,7 +156,6 @@ import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
-import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { type MentionTarget, withMentionCompletions } from "./mention-autocomplete.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
@@ -2552,6 +2552,8 @@ export class InteractiveMode {
 				const width = this.ui.terminal.columns;
 				return { width, height: this.ui.terminal.rows, lines: this.ui.render(width) };
 			},
+			setEditorText: (text) => this.editor.setText(text),
+			showSelector: (create) => this.showSelector(create),
 		};
 	}
 
@@ -2564,8 +2566,6 @@ export class InteractiveMode {
 			showModelsSelector: () => this.showModelsSelector(),
 			handleModelCommand: (searchTerm) => this.handleModelCommand(searchTerm),
 			handleThinkingCommand: (searchTerm) => this.handleThinkingCommand(searchTerm),
-			showUserMessageSelector: () => this.showUserMessageSelector(),
-			handleCloneCommand: () => this.handleCloneCommand(),
 			showTreeSelector: () => this.showTreeSelector(),
 			showTrustSelector: () => this.showTrustSelector(),
 			handleLoginCommand: (providerRef) => this.handleLoginCommand(providerRef),
@@ -4356,62 +4356,7 @@ export class InteractiveMode {
 	}
 
 	private showUserMessageSelector(): void {
-		const userMessages = this.session.getUserMessagesForForking();
-
-		if (userMessages.length === 0) {
-			this.showStatus("No messages to fork from");
-			return;
-		}
-
-		const initialSelectedId = userMessages[userMessages.length - 1]?.entryId;
-
-		this.showSelector((done) => {
-			const selector = new UserMessageSelectorComponent(
-				userMessages.map((m) => ({ id: m.entryId, text: m.text })),
-				async (entryId) => {
-					done();
-					try {
-						const result = await this.runtimeHost.fork(entryId);
-						if (result.cancelled) {
-							this.ui.requestRender();
-							return;
-						}
-
-						this.editor.setText(result.selectedText ?? "");
-						this.showStatus("Forked to new session");
-					} catch (error: unknown) {
-						this.showError(error instanceof Error ? error.message : String(error));
-					}
-				},
-				() => {
-					done();
-					this.ui.requestRender();
-				},
-				initialSelectedId,
-			);
-			return { component: selector, focus: selector.getMessageList() };
-		});
-	}
-
-	private async handleCloneCommand(): Promise<void> {
-		const leafId = this.sessionManager.getLeafId();
-		if (!leafId) {
-			this.showStatus("Nothing to clone yet");
-			return;
-		}
-
-		try {
-			const result = await this.runtimeHost.fork(leafId, { position: "at" });
-			if (result.cancelled) {
-				this.ui.requestRender();
-				return;
-			}
-
-			this.editor.setText("");
-			this.showStatus("Cloned to new session");
-		} catch (error: unknown) {
-			this.showError(error instanceof Error ? error.message : String(error));
-		}
+		showForkSelector(this.createSharedCommandContext());
 	}
 
 	private showTreeSelector(initialSelectedId?: string): void {

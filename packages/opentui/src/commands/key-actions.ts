@@ -5,10 +5,10 @@
  * configurable keybindings; never match literal keys here.
  */
 
+import { showForkSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
 import { newCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import { copyToClipboard } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import type { ModeContext } from "../mode/mode-context.ts";
-import { forkCommand } from "./fork.ts";
 import { modelCommand } from "./model.ts";
 import type { CommandDefinition, CommandInvocation, KeyActionDefinition } from "./registry.ts";
 import { resumeCommand } from "./resume.ts";
@@ -71,6 +71,6 @@ export const BUILTIN_KEY_ACTIONS: readonly KeyActionDefinition[] = [
 	{ id: "app.message.copy", run: copyLastAssistantMessage },
 	{ id: "app.session.new", run: (ctx) => newCommand.run(ctx.commandContext(), { args: undefined, text: "/new" }) },
 	{ id: "app.session.tree", run: runCommand(treeCommand) },
-	{ id: "app.session.fork", run: runCommand(forkCommand) },
+	{ id: "app.session.fork", run: (ctx) => showForkSelector(ctx.commandContext()) },
 	{ id: "app.session.resume", run: runCommand(resumeCommand) },
 ];

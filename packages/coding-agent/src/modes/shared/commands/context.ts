@@ -43,6 +43,17 @@ export interface CommandContext {
 	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
 	/** Terminal size and every rendered line, for the debug log. */
 	debugSnapshot(): DebugSnapshot;
+	/** Replace the prompt editor's text. */
+	setEditorText(text: string): void;
+	/** Show a selector component until it calls `done` (the editor slot, or a modal overlay). */
+	showSelector(create: (done: () => void) => SelectorHosting): void;
+}
+
+/** A selector component, the component that receives keys, and optional cleanup on close. */
+export interface SelectorHosting {
+	component: Component;
+	focus: Component;
+	dispose?: () => void;
 }
 
 /** A parsed command line. */
