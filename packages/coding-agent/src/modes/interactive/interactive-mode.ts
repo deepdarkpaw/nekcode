@@ -15,7 +15,6 @@ import type {
 	AutocompleteProvider,
 	EditorComponent,
 	Keybinding,
-	KeyId,
 	MarkdownTheme,
 	OverlayHandle,
 	OverlayOptions,
@@ -29,7 +28,6 @@ import {
 	Container,
 	fuzzyFilter,
 	Markdown,
-	matchesKey,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -65,7 +63,6 @@ import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
 	ExtensionCommandContext,
-	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
@@ -103,6 +100,11 @@ import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
 import { ExpandableText, isExpandable } from "../shared/expandable-text.ts";
+import {
+	bindExtensionShortcuts,
+	builtInCommandConflictDiagnostics,
+	createShortcutContext,
+} from "../shared/extension-shortcuts.ts";
 import {
 	crashExtensionHint,
 	crashReportInstructions,
@@ -585,18 +587,7 @@ export class InteractiveMode {
 	}
 
 	private getBuiltInCommandConflictDiagnostics(extensionRunner: ExtensionRunner): ResourceDiagnostic[] {
-		const builtinNames = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
-		return extensionRunner
-			.getRegisteredCommands()
-			.filter((command) => builtinNames.has(command.name))
-			.map((command) => ({
-				type: "warning" as const,
-				message:
-					command.invocationName === command.name
-						? `Extension command '/${command.name}' conflicts with built-in interactive command. Skipping in autocomplete.`
-						: `Extension command '/${command.name}' conflicts with built-in interactive command. Available as '/${command.invocationName}'.`,
-				path: command.sourceInfo.path,
-			}));
+		return builtInCommandConflictDiagnostics(extensionRunner);
 	}
 
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
@@ -1667,59 +1658,23 @@ export class InteractiveMode {
 	 * Set up keyboard shortcuts registered by extensions.
 	 */
 	private setupExtensionShortcuts(extensionRunner: ExtensionRunner): void {
-		const shortcuts = extensionRunner.getShortcuts(this.keybindings.getEffectiveConfig());
-		if (shortcuts.size === 0) return;
-
-		// Create a context for shortcut handlers
-		const createContext = (): ExtensionContext => ({
-			ui: this.createExtensionUIContext(),
-			mode: "tui",
-			hasUI: true,
-			cwd: this.sessionManager.getCwd(),
-			sessionManager: this.sessionManager,
-			modelRegistry: extensionRunner.getModelRegistry(),
-			model: this.session.model,
-			scopedModels: this.session.scopedModels,
-			thinkingLevel: this.session.thinkingLevel,
-			isIdle: () => this.session.isIdle,
-			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
-			signal: this.session.agent.signal,
-			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			hasPendingMessages: () => this.session.pendingMessageCount > 0,
-			shutdown: () => {
-				this.shutdownRequested = true;
-			},
-			getContextUsage: () => this.session.getContextUsage(),
-			compact: (options) => {
-				void (async () => {
-					try {
-						const result = await this.session.compact(options?.customInstructions);
-						options?.onComplete?.(result);
-					} catch (error) {
-						const err = error instanceof Error ? error : new Error(String(error));
-						options?.onError?.(err);
-					}
-				})();
-			},
-			getSystemPrompt: () => this.session.systemPrompt,
-		});
-
-		// Set up the extension shortcut handler on the default editor
-		this.defaultEditor.onExtensionShortcut = (data: string) => {
-			for (const [shortcutStr, shortcut] of shortcuts) {
-				// Cast to KeyId - extension shortcuts use the same format
-				if (matchesKey(data, shortcutStr as KeyId)) {
-					// Run handler async, don't block input
-					Promise.resolve(shortcut.handler(createContext())).catch((err) => {
-						this.showError(`Shortcut handler error: ${err instanceof Error ? err.message : String(err)}`);
-					});
-					return true;
-				}
-			}
-			return false;
-		};
+		bindExtensionShortcuts(
+			this.defaultEditor,
+			extensionRunner,
+			this.keybindings,
+			() =>
+				createShortcutContext(extensionRunner, {
+					session: this.session,
+					sessionManager: this.sessionManager,
+					settingsManager: this.settingsManager,
+					createUI: () => this.createExtensionUIContext(),
+					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+					requestShutdown: () => {
+						this.shutdownRequested = true;
+					},
+				}),
+			(message) => this.showError(message),
+		);
 	}
 
 	/**

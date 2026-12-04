@@ -33,7 +33,6 @@ import { formatCacheWarmingUsage } from "@earendil-works/pi-coding-agent/core/ca
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
-	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
 	ExtensionWidgetOptions,
@@ -52,7 +51,6 @@ import { createCustomMessage } from "@earendil-works/pi-coding-agent/core/messag
 import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/resource-loader";
 import type { SessionEntry, UsageEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
-import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
 import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
 import { withBuiltInRenderers } from "@earendil-works/pi-coding-agent/core/tools/renderers/index";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent/core/tools/truncate";
@@ -144,6 +142,11 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import { ExpandableText, isExpandable } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
 import {
+	bindExtensionShortcuts,
+	builtInCommandConflictDiagnostics,
+	createShortcutContext,
+} from "@earendil-works/pi-coding-agent/modes/shared/extension-shortcuts";
+import {
 	crashExtensionHint,
 	crashReportInstructions,
 	exitForDeadTerminal,
@@ -163,9 +166,7 @@ import {
 	type Component,
 	Container,
 	type EditorComponent,
-	type KeyId,
 	type MarkdownTheme,
-	matchesKey,
 	type OverlayHandle,
 	type OverlayOptions,
 	type SlashCommand,
@@ -968,18 +969,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private getBuiltInCommandConflictDiagnostics(extensionRunner: ExtensionRunner): ResourceDiagnostic[] {
-		const builtinNames = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
-		return extensionRunner
-			.getRegisteredCommands()
-			.filter((command) => builtinNames.has(command.name))
-			.map((command) => ({
-				type: "warning" as const,
-				message:
-					command.invocationName === command.name
-						? `Extension command '/${command.name}' conflicts with built-in interactive command. Skipping in autocomplete.`
-						: `Extension command '/${command.name}' conflicts with built-in interactive command. Available as '/${command.invocationName}'.`,
-				path: command.sourceInfo.path,
-			}));
+		return builtInCommandConflictDiagnostics(extensionRunner);
 	}
 
 	private showLoadedResources(): void {
@@ -1095,54 +1085,23 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private setupExtensionShortcuts(extensionRunner: ExtensionRunner): void {
-		const shortcuts = extensionRunner.getShortcuts(this.keybindings.getEffectiveConfig());
-		if (shortcuts.size === 0) {
-			this.defaultEditor.onExtensionShortcut = undefined;
-			return;
-		}
-		const createContext = (): ExtensionContext => ({
-			ui: this.createExtensionUIContext(),
-			mode: "tui",
-			hasUI: true,
-			cwd: this.sessionManager.getCwd(),
-			sessionManager: this.sessionManager,
-			modelRegistry: extensionRunner.getModelRegistry(),
-			model: this.session.model,
-			scopedModels: this.session.scopedModels,
-			thinkingLevel: this.session.thinkingLevel,
-			isIdle: () => this.session.isIdle,
-			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
-			signal: this.session.agent.signal,
-			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			hasPendingMessages: () => this.session.pendingMessageCount > 0,
-			shutdown: () => {
-				this.shutdownRequested = true;
-			},
-			getContextUsage: () => this.session.getContextUsage(),
-			compact: (compactOptions) => {
-				void (async () => {
-					try {
-						const result = await this.session.compact(compactOptions?.customInstructions);
-						compactOptions?.onComplete?.(result);
-					} catch (error) {
-						compactOptions?.onError?.(error instanceof Error ? error : new Error(String(error)));
-					}
-				})();
-			},
-			getSystemPrompt: () => this.session.systemPrompt,
-		});
-		this.defaultEditor.onExtensionShortcut = (data: string) => {
-			for (const [shortcutKey, shortcut] of shortcuts) {
-				if (!matchesKey(data, shortcutKey as KeyId)) continue;
-				Promise.resolve(shortcut.handler(createContext())).catch((error: unknown) => {
-					this.showError(`Shortcut handler error: ${errorText(error)}`);
-				});
-				return true;
-			}
-			return false;
-		};
+		bindExtensionShortcuts(
+			this.defaultEditor,
+			extensionRunner,
+			this.keybindings,
+			() =>
+				createShortcutContext(extensionRunner, {
+					session: this.session,
+					sessionManager: this.sessionManager,
+					settingsManager: this.settingsManager,
+					createUI: () => this.createExtensionUIContext(),
+					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+					requestShutdown: () => {
+						this.shutdownRequested = true;
+					},
+				}),
+			(message) => this.showError(message),
+		);
 	}
 
 	// --- Editor slot and focus ---------------------------------------------------------------------
