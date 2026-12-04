@@ -30,6 +30,25 @@ describe("optional command modules", () => {
 			diagram: expect.stringContaining("───▶"),
 		});
 	});
+	it("does not load YAML for plain prose or imports of config and plan storage", () => {
+		const src = new URL("../src/", import.meta.url);
+		const code = `
+			import { registerHooks } from 'node:module';
+			let loaded = false;
+			registerHooks({load(url, ctx, next) { if (url.includes('/node_modules/yaml/')) loaded = true; return next(url, ctx); }});
+			const src=${JSON.stringify(src.href)};
+			const { parseFrontmatter } = await import(src+'utils/frontmatter.ts'); await import(src+'extensions/nek/config.ts'); await import(src+'extensions/nek/services/plan-store.ts');
+			parseFrontmatter('prose'); const eager=loaded;
+			const { frontmatter }=parseFrontmatter('---\\na: &key [1, 2]\\nb: *key\\n---\\nbody');
+			console.log(JSON.stringify({eager,loaded,frontmatter}));`;
+		const result = spawnSync(
+			process.execPath,
+			["--import", new URL("experimental/source-resolver.ts", src).href, "--input-type=module", "--eval", code],
+			{ encoding: "utf8" },
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout)).toEqual({ eager: false, loaded: true, frontmatter: { a: [1, 2], b: [1, 2] } });
+	});
 	it("does not evaluate TypeBox for the CLI, RPC or interactive host without external extensions", () => {
 		const src = new URL("../src/", import.meta.url);
 		const code = `
