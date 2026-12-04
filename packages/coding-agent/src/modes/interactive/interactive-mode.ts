@@ -3,25 +3,17 @@
  * Handles TUI rendering and user interaction, delegating business logic to AgentSession.
  */
 
-import * as crypto from "node:crypto";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import type { ImageContent, Model } from "@earendil-works/pi-ai/compat";
+import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import type {
-	AutocompleteItem,
 	AutocompleteProvider,
 	EditorComponent,
 	MarkdownTheme,
-	SlashCommand,
 	TuiMainScreenRenderState,
 } from "@earendil-works/pi-tui";
 import * as TuiLayouts from "@earendil-works/pi-tui";
 import {
 	type Component,
 	Container,
-	fuzzyFilter,
-	Markdown,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -32,12 +24,10 @@ import {
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
-import { spawn } from "child_process";
-import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, getAgentDir, NEK_VERSION, VERSION } from "../../config.ts";
+import { getAgentDir, NEK_VERSION } from "../../config.ts";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
-import { takeUnnotifiedCrash } from "../../core/crash-log.ts";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
@@ -46,25 +36,17 @@ import type {
 } from "../../core/extensions/index.ts";
 import { FooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
-import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
+import { KeybindingsManager } from "../../core/keybindings.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
-import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
-import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
-import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
-import { copyToClipboard, readClipboardText } from "../../utils/clipboard.ts";
-import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
-import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
+import { ensureTool } from "../../utils/tools-manager.ts";
 import { createAutocompleteProvider, wrapAutocompleteProvider } from "../shared/autocomplete.ts";
-import { loginArgumentCompletions } from "../shared/commands/auth-commands.ts";
 import { showForkSelector } from "../shared/commands/branch-commands.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
-import { showModelSelector } from "../shared/commands/model-commands.ts";
-import { resumeSession, showSessionSelector, showTreeSelector } from "../shared/commands/navigation-commands.ts";
-import { debugCommand, newCommand } from "../shared/commands/session-commands.ts";
+import { showTreeSelector } from "../shared/commands/navigation-commands.ts";
 import type { SettingsEffect } from "../shared/commands/settings-command.ts";
+import { EditorKeys } from "../shared/editor-keys.ts";
 import { EscapeHandlerStack } from "../shared/escape-stack.ts";
 import { isExpandable } from "../shared/expandable-text.ts";
 import {
@@ -73,9 +55,9 @@ import {
 	createShortcutContext,
 } from "../shared/extension-shortcuts.ts";
 import { adoptExtensionEditor } from "../shared/extension-ui.ts";
-import { suspendToBackground } from "../shared/lifecycle.ts";
 import { renderLoadedResources } from "../shared/loaded-resources.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
+import { AnthropicSubscriptionNotice, ImplicitProjectTrust } from "../shared/notices.ts";
 import { ProcessLifecycle } from "../shared/process-lifecycle.ts";
 import {
 	createPromptInputState,
@@ -89,35 +71,42 @@ import {
 	submitPrompt,
 } from "../shared/prompt-input.ts";
 import { reloadSession } from "../shared/reload.ts";
-import { createStartupHeader } from "../shared/startup-header.ts";
+import { bindSessionExtensions } from "../shared/session-binding.ts";
+import { createStartupHeader, terminalTitle } from "../shared/startup-header.ts";
+import { changelogForDisplay, showStartupNotices, tmuxKeyboardWarning } from "../shared/startup-notices.ts";
 import {
 	containerSink,
 	createTranscriptState,
 	handleSessionEvent,
+	renderInitialTranscript,
 	renderSessionEntries,
 	resetTranscriptStreaming,
 	type TranscriptHost,
 } from "../shared/transcript-controller.ts";
 import { createChatViewport } from "./chat-viewport.ts";
-import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
+import {
+	builtinSlashCommandCompletions,
+	type InteractiveCommandHost,
+	matchInteractiveCommand,
+	runInteractiveCommand,
+} from "./commands/registry.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
-import { DynamicBorder } from "./components/dynamic-border.ts";
 import { FooterComponent } from "./components/footer.ts";
-import { formatKeyText, keyDisplayText } from "./components/keybinding-hints.ts";
+import { keyDisplayText } from "./components/keybinding-hints.ts";
 import { type MentionLinks, sessionMentionLinks } from "./components/mention-style.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
 import { BranchSummaryStatusIndicator } from "./components/status-indicator.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { InteractiveExtensionUI } from "./extension-ui-host.ts";
-import { editInExternalEditor } from "./external-editor.ts";
-import { getModelSearchText } from "./model-search.ts";
+import { bindInteractiveKeys, pasteOnRightClick } from "./key-handlers.ts";
 import * as PendingInput from "./pending-input.ts";
-import { ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, isAnthropicSubscriptionAuthKey } from "./session-notices.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
+import { printModelScope, renderChangelogNotice } from "./startup-display.ts";
+import { TranscriptStatusLines } from "./status-lines.ts";
 import { StatusSlot } from "./status-slot.ts";
 import {
 	getAvailableThemes,
@@ -133,17 +122,6 @@ import { createInteractiveTui, createInteractiveTuiReference } from "./tui-rende
 export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
 export { formatResumeCommand } from "../shared/process-lifecycle.ts";
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
-
-function createFuzzyAutocompleteItems<T>(
-	items: T[],
-	prefix: string,
-	getSearchText: (item: T) => string,
-	toAutocompleteItem: (item: T) => AutocompleteItem,
-): AutocompleteItem[] | null {
-	const filtered = fuzzyFilter(items, prefix, getSearchText);
-	if (filtered.length === 0) return null;
-	return filtered.map(toAutocompleteItem);
-}
 
 /**
  * Options for InteractiveMode initialization.
@@ -205,20 +183,16 @@ export class InteractiveMode {
 	private pendingUserInputs: string[] = [];
 	private readonly status: StatusSlot;
 
-	private lastSigintTime = 0;
-	private lastEscapeTime = 0;
 	private changelogMarkdown: string | undefined = undefined;
 	private startupNoticesShown = false;
-	private anthropicSubscriptionWarningShown = false;
+	/** Anthropic subscription-auth warning (once per process). */
+	private readonly anthropicNotice = new AnthropicSubscriptionNotice({
+		session: () => this.session,
+		showWarning: (message) => this.showWarning(message),
+	});
 
-	// Status line tracking (for mutating immediately-sequential status updates)
-	private lastStatusSpacer: Spacer | undefined = undefined;
-	private lastStatusText: Text | undefined = undefined;
-	private managedToolStatusStarted = false;
-
-	// Streaming message tracking
-
-	// Tool execution tracking: toolCallId -> component
+	/** Coalesced status lines and managed-tool updates in the transcript. */
+	private statusLines!: TranscriptStatusLines;
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
@@ -242,18 +216,29 @@ export class InteractiveMode {
 	/** Plan mode is supplied by the nek extension's status channel, never inferred from input. */
 	private isPlanMode = false;
 
-	// Track current bash execution component
-
-	// Track pending bash components (shown in pending area, moved to chat on submit)
-
 	// Temporary Escape handlers (retry, compaction, branch summary); the main logic runs when empty.
 	private readonly escapeStack = new EscapeHandlerStack();
+	/** Escape, clear, dequeue and clipboard paste (shared with the other frontend). */
+	private readonly keys = new EditorKeys({
+		escapeStack: this.escapeStack,
+		session: () => this.session,
+		editor: () => this.editor,
+		isBashMode: () => this.isBashMode,
+		leaveBashMode: () => {
+			this.isBashMode = false;
+			this.updateEditorBorderColor();
+		},
+		restoreQueuedMessagesToEditor: (options) => this.restoreQueuedMessagesToEditor(options),
+		openTree: () => showTreeSelector(this.createSharedCommandContext()),
+		openFork: () => showForkSelector(this.createSharedCommandContext()),
+		shutdown: () => void this.lifecycle.shutdown(),
+		showStatus: (message) => this.showStatus(message),
+		requestRender: () => this.ui.requestRender(),
+	});
 	/** Streaming message, pending tool rows and summary escape handlers (shared transcript controller). */
 	private readonly transcriptState = createTranscriptState();
 	/** Deferred bash output and the compaction queue (shared prompt input). */
 	private readonly promptState = createPromptInputState();
-
-	// Messages queued while compaction is running
 
 	/** Shutdown, signals, crashes and the fatal-error exit. */
 	private readonly lifecycle: ProcessLifecycle;
@@ -272,17 +257,14 @@ export class InteractiveMode {
 
 	private options: InteractiveModeOptions;
 	private readonly onRightClickPaste = (): void => {
-		void this.handleRightClickPaste();
+		void pasteOnRightClick({ renderer: this.renderer, ui: this.ui });
 	};
-	private autoTrustOnReloadCwd: string | undefined;
+	private readonly implicitTrust: ImplicitProjectTrust;
 	private themeController: InteractiveThemeController;
 
 	// Convenience accessors
 	private get session(): AgentSession {
 		return this.runtimeHost.session;
-	}
-	private get agent() {
-		return this.session.agent;
 	}
 	private get sessionManager() {
 		return this.session.sessionManager;
@@ -296,7 +278,11 @@ export class InteractiveMode {
 		setCapabilityOverrides(this.settingsManager.getTerminalCapabilityOverrides());
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
-		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
+		this.implicitTrust = new ImplicitProjectTrust(options.autoTrustOnReloadCwd, {
+			session: () => this.session,
+			showWarning: (message) => this.showWarning(message),
+			agentDir: () => this.runtimeHost.services.agentDir,
+		});
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.resetExtensionUI();
 		});
@@ -338,6 +324,7 @@ export class InteractiveMode {
 		this.editor = this.defaultEditor;
 		this.editorContainer = new Container();
 		this.editorContainer.addChild(this.editor as Component);
+		this.statusLines = new TranscriptStatusLines(this.chatContainer, this.ui);
 		this.status = new StatusSlot({
 			ui: this.ui,
 			statusContainer: this.statusContainer,
@@ -416,64 +403,10 @@ export class InteractiveMode {
 	}
 
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
-		// Define commands for autocomplete
-		const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.map((command) => ({
-			name: command.name,
-			description: command.description,
-			...(command.argumentHint && { argumentHint: command.argumentHint }),
-		}));
-
-		const modelCommand = slashCommands.find((command) => command.name === "model");
-		if (modelCommand) {
-			modelCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null => {
-				const models =
-					this.session.scopedModels.length > 0
-						? this.session.scopedModels.map((s) => s.model)
-						: this.session.modelRuntime.getAvailableSnapshot();
-
-				if (models.length === 0) return null;
-
-				// Create items with provider/id format
-				const items = models.map((m) => ({
-					id: m.id,
-					provider: m.provider,
-					name: m.name,
-					label: `${m.provider}/${m.id}`,
-				}));
-
-				return createFuzzyAutocompleteItems(items, prefix, getModelSearchText, (item) => ({
-					value: item.label,
-					label: item.id,
-					description: item.provider,
-				}));
-			};
-		}
-
-		const thinkingCommand = slashCommands.find((command) => command.name === "thinking");
-		if (thinkingCommand) {
-			thinkingCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null => {
-				return createFuzzyAutocompleteItems(
-					this.session.getAvailableThinkingLevels(),
-					prefix,
-					(level) => level,
-					(level) => ({
-						value: level,
-						label: level,
-					}),
-				);
-			};
-		}
-
-		const loginCommand = slashCommands.find((command) => command.name === "login");
-		if (loginCommand) {
-			loginCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
-				loginArgumentCompletions({ session: this.session }, prefix);
-		}
-
 		return createAutocompleteProvider({
 			session: this.session,
 			settingsManager: this.settingsManager,
-			builtins: slashCommands,
+			builtins: builtinSlashCommandCompletions(this.session),
 			cwd: this.sessionManager.getCwd(),
 			fdPath: this.fdPath,
 			skillCommandPaths: this.skillCommands,
@@ -493,33 +426,14 @@ export class InteractiveMode {
 	}
 
 	private showStartupNoticesIfNeeded(): void {
-		if (this.startupNoticesShown) {
-			return;
-		}
+		if (this.startupNoticesShown) return;
 		this.startupNoticesShown = true;
-
-		if (!this.changelogMarkdown) {
-			return;
-		}
-
-		if (this.chatContainer.children.length > 0) {
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(new DynamicBorder());
-		if (this.settingsManager.getCollapseChangelog()) {
-			const versionMatch = this.changelogMarkdown.match(/##\s+\[?(\d+\.\d+\.\d+)\]?/);
-			const latestVersion = versionMatch ? versionMatch[1] : this.version;
-			const condensedText = `Updated to v${latestVersion}. Use ${theme.bold("/changelog")} to view full changelog.`;
-			this.chatContainer.addChild(new Text(condensedText, 1, 0));
-		} else {
-			this.chatContainer.addChild(new Text(theme.bold(theme.fg("accent", "What's New")), 1, 0));
-			this.chatContainer.addChild(new Spacer(1));
-			this.chatContainer.addChild(
-				new Markdown(this.changelogMarkdown.trim(), 1, 0, this.getMarkdownThemeWithSettings()),
-			);
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(new DynamicBorder());
+		if (!this.changelogMarkdown) return;
+		renderChangelogNotice(this.chatContainer, this.changelogMarkdown, {
+			collapse: this.settingsManager.getCollapseChangelog(),
+			version: this.version,
+			markdownTheme: this.getMarkdownThemeWithSettings(),
+		});
 	}
 
 	private mountInteractiveTui(tui: TuiMainScreen | TuiAltScreen, components: readonly Component[]): void {
@@ -597,22 +511,10 @@ export class InteractiveMode {
 		this.lifecycle.register();
 
 		// Load changelog (only show new entries, skip for resumed sessions)
-		this.changelogMarkdown = this.getChangelogForDisplay();
+		this.changelogMarkdown = changelogForDisplay(this.session);
 
-		if (this.session.scopedModels.length > 0 && (this.options.verbose || !this.settingsManager.getQuietStartup())) {
-			const modelList = this.session.scopedModels
-				.map((sm) => {
-					const thinkingStr = sm.thinkingLevel ? `:${sm.thinkingLevel}` : "";
-					return `${sm.model.id}${thinkingStr}`;
-				})
-				.join(", ");
-			const cycleKeys = this.keybindings.getKeys("app.model.cycleForward");
-			const cycleHint =
-				cycleKeys.length > 0
-					? theme.fg("muted", ` (${formatKeyText(cycleKeys.join("/"), { capitalize: true })} to cycle)`)
-					: "";
-			console.log(theme.fg("dim", `Model scope: ${modelList}${cycleHint}`));
-		}
+		if (this.options.verbose || !this.settingsManager.getQuietStartup())
+			printModelScope(this.session, this.keybindings);
 
 		// Keep one component tree and remount it when changing renderers.
 		this.extensionUI.renderWidgets(); // Initialize with default spacer
@@ -640,8 +542,8 @@ export class InteractiveMode {
 			this.footerContainer,
 		]);
 		// Accept text while startup completes, but only enable interrupt, exit, and submission feedback.
-		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
-		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
+		this.defaultEditor.onAction("app.clear", () => this.keys.clear());
+		this.defaultEditor.onCtrlD = () => void this.lifecycle.shutdown();
 		this.defaultEditor.onSubmit = (text) => this.handleStartupSubmit(text);
 		this.ui.setFocus(this.editor);
 
@@ -670,8 +572,8 @@ export class InteractiveMode {
 		// so slow downloads do not make startup appear frozen.
 		// Both are needed: fd for autocomplete, rg for grep tool and bash commands.
 		const [fdPath] = await Promise.all([
-			ensureTool("fd", (status) => this.showManagedToolStatus(status)),
-			ensureTool("rg", (status) => this.showManagedToolStatus(status)),
+			ensureTool("fd", (status) => this.statusLines.showManagedTool(status)),
+			ensureTool("rg", (status) => this.statusLines.showManagedTool(status)),
 		]);
 		this.fdPath = fdPath;
 
@@ -710,17 +612,8 @@ export class InteractiveMode {
 		});
 	}
 
-	/**
-	 * Update terminal title with session name and cwd.
-	 */
 	private updateTerminalTitle(): void {
-		const cwdBasename = path.basename(this.sessionManager.getCwd());
-		const sessionName = this.sessionManager.getSessionName();
-		if (sessionName) {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${sessionName} - ${cwdBasename}`);
-		} else {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${cwdBasename}`);
-		}
+		this.ui.terminal.setTitle(terminalTitle(this.sessionManager));
 	}
 
 	/**
@@ -736,52 +629,23 @@ export class InteractiveMode {
 		});
 
 		// Check tmux keyboard setup asynchronously
-		this.checkTmuxKeyboardSetup().then((warning) => {
-			if (warning) {
-				this.showWarning(warning);
-			}
+		void tmuxKeyboardWarning().then((warning) => {
+			if (warning) this.showWarning(warning);
 		});
 
 		// Show startup warnings
-		const {
-			migratedProviders,
-			startupDiagnostics,
-			modelFallbackMessage,
-			initialMessage,
-			initialImages,
-			initialMessages,
-		} = this.options;
+		showStartupNotices(
+			{
+				session: this.session,
+				showError: (message) => this.showError(message),
+				showWarning: (message) => this.showWarning(message),
+				showStatus: (message) => this.showStatus(message),
+			},
+			this.options,
+		);
+		const { initialMessage, initialImages, initialMessages } = this.options;
 
-		for (const diagnostic of startupDiagnostics ?? []) {
-			if (diagnostic.type === "error") {
-				this.showError(diagnostic.message);
-			} else if (diagnostic.type === "warning") {
-				this.showWarning(diagnostic.message);
-			} else {
-				this.showStatus(diagnostic.message);
-			}
-		}
-
-		if (migratedProviders && migratedProviders.length > 0) {
-			this.showWarning(`Migrated credentials to auth.json: ${migratedProviders.join(", ")}`);
-		}
-
-		const modelsJsonError = this.session.modelRuntime.getError();
-		if (modelsJsonError) {
-			this.showError(`models.json error: ${modelsJsonError}`);
-		}
-
-		if (modelFallbackMessage) {
-			this.showWarning(modelFallbackMessage);
-		}
-
-		const crash = takeUnnotifiedCrash();
-		if (crash) {
-			const when = new Date(crash.timestamp).toLocaleString();
-			this.showWarning(`${APP_NAME} crashed on ${when} (${crash.message}).`);
-		}
-
-		void this.maybeWarnAboutAnthropicSubscriptionAuth();
+		void this.anthropicNotice.maybeWarn();
 
 		// Process initial messages
 		if (initialMessage) {
@@ -816,82 +680,6 @@ export class InteractiveMode {
 		}
 	}
 
-	private async checkTmuxKeyboardSetup(): Promise<string | undefined> {
-		if (!process.env.TMUX) return undefined;
-
-		const runTmuxShow = (option: string): Promise<string | undefined> => {
-			return new Promise((resolve) => {
-				const proc = spawn("tmux", ["show", "-gv", option], {
-					stdio: ["ignore", "pipe", "ignore"],
-				});
-				let stdout = "";
-				const timer = setTimeout(() => {
-					proc.kill();
-					resolve(undefined);
-				}, 2000);
-
-				proc.stdout?.on("data", (data) => {
-					stdout += data.toString();
-				});
-				proc.on("error", () => {
-					clearTimeout(timer);
-					resolve(undefined);
-				});
-				proc.on("close", (code) => {
-					clearTimeout(timer);
-					resolve(code === 0 ? stdout.trim() : undefined);
-				});
-			});
-		};
-
-		const [extendedKeys, extendedKeysFormat] = await Promise.all([
-			runTmuxShow("extended-keys"),
-			runTmuxShow("extended-keys-format"),
-		]);
-
-		// If we couldn't query tmux (timeout, sandbox, etc.), don't warn
-		if (extendedKeys === undefined) return undefined;
-
-		if (extendedKeys !== "on" && extendedKeys !== "always") {
-			return "tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf and restart tmux.";
-		}
-
-		if (extendedKeysFormat === "xterm") {
-			return "tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.";
-		}
-
-		return undefined;
-	}
-
-	/**
-	 * Get changelog entries to display on startup.
-	 * Only shows new entries since last seen version, skips for resumed sessions.
-	 */
-	private getChangelogForDisplay(): string | undefined {
-		// Skip changelog for resumed/continued sessions (already have messages)
-		if (this.session.state.messages.length > 0) {
-			return undefined;
-		}
-
-		const lastVersion = this.settingsManager.getLastChangelogVersion();
-		const changelogPath = getChangelogPath();
-		const entries = parseChangelog(changelogPath);
-
-		if (!lastVersion) {
-			// Fresh install: record the upstream changelog version without displaying it.
-			this.settingsManager.setLastChangelogVersion(VERSION);
-			return undefined;
-		}
-
-		const newEntries = getNewEntries(entries, lastVersion);
-		if (newEntries.length > 0) {
-			this.settingsManager.setLastChangelogVersion(VERSION);
-			return newEntries.map((e) => normalizeChangelogLinks(e.content, e)).join("\n\n");
-		}
-
-		return undefined;
-	}
-
 	private getMarkdownThemeWithSettings(): MarkdownTheme {
 		return {
 			...getMarkdownTheme(),
@@ -923,71 +711,13 @@ export class InteractiveMode {
 	 * Initialize the extension system with TUI-based UI context.
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
-		const uiContext = this.extensionUI.createContext();
-		await this.session.bindExtensions({
-			uiContext,
-			mode: "tui",
-			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			commandContextActions: {
-				waitForIdle: () => this.session.waitForIdle(),
-				newSession: async (options) => {
-					this.status.clear();
-					try {
-						return await this.runtimeHost.newSession(options);
-					} catch (error: unknown) {
-						return this.lifecycle.handleFatalRuntimeError("Failed to create session", error);
-					}
-				},
-				fork: async (entryId, options) => {
-					try {
-						const result = await this.runtimeHost.fork(entryId, options);
-						if (!result.cancelled) {
-							this.editor.setText(result.selectedText ?? "");
-							this.showStatus("Forked to new session");
-						}
-						return { cancelled: result.cancelled };
-					} catch (error: unknown) {
-						return this.lifecycle.handleFatalRuntimeError("Failed to fork session", error);
-					}
-				},
-				navigateTree: async (targetId, options) => {
-					const result = await this.session.navigateTree(targetId, {
-						summarize: options?.summarize,
-						customInstructions: options?.customInstructions,
-						replaceInstructions: options?.replaceInstructions,
-						label: options?.label,
-					});
-					if (result.cancelled) {
-						return { cancelled: true };
-					}
-
-					this.chatContainer.clear();
-					this.renderInitialMessages();
-					if (result.editorText && !this.editor.getText().trim()) {
-						this.editor.setText(result.editorText);
-					}
-					this.showStatus("Navigated to selected point");
-					void this.flushCompactionQueue({ willRetry: false });
-					return { cancelled: false };
-				},
-				switchSession: async (sessionPath, options) => {
-					return resumeSession(this.createSharedCommandContext(), sessionPath, options);
-				},
-				reload: async () => {
-					await this.handleReloadCommand();
-				},
-			},
-			shutdownHandler: () => {
-				this.lifecycle.shutdownRequested = true;
-				if (this.session.isIdle) {
-					void this.lifecycle.shutdown();
-				}
-			},
-			onError: (error) => {
-				this.extensionUI.showExtensionError(error.extensionPath, error.error, error.stack);
-			},
+		await bindSessionExtensions({
+			commandContext: () => this.createSharedCommandContext(),
+			uiContext: this.extensionUI.createContext(),
+			lifecycle: this.lifecycle,
+			abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+			reload: () => this.handleReloadCommand(),
+			showExtensionError: (path, error, stack) => this.extensionUI.showExtensionError(path, error, stack),
 		});
 
 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
@@ -1167,117 +897,27 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private setupKeyHandlers(): void {
-		// Set up handlers on defaultEditor - they use this.editor for text access
-		// so they work correctly regardless of which editor is active
-		this.defaultEditor.onEscape = () => this.handleEscape();
-
-		// Register app action handlers
-		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
-		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
-		this.defaultEditor.onAction("app.suspend", () => this.handleCtrlZ());
-		this.defaultEditor.onAction("app.thinking.cycle", () => this.cycleThinkingLevel());
-		this.defaultEditor.onAction("app.model.cycleForward", () => this.cycleModel("forward"));
-		this.defaultEditor.onAction("app.model.cycleBackward", () => this.cycleModel("backward"));
-
-		// Global debug handler on TUI (works regardless of focus)
-		this.ui.onDebug = () => this.handleDebugCommand();
-		this.defaultEditor.onAction("app.model.select", () => showModelSelector(this.createSharedCommandContext()));
-		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
-		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
-		this.defaultEditor.onAction("app.editor.external", () => void this.handleOpenExternalEditor());
-		this.defaultEditor.onAction(
-			"app.message.copy",
-			() => void this.handleCopyCommand({ flashConfirmation: true, preferSelection: true }),
-		);
-		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
-		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
-		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
-		this.defaultEditor.onAction("app.session.tree", () => showTreeSelector(this.createSharedCommandContext()));
-		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
-		this.defaultEditor.onAction("app.session.resume", () => showSessionSelector(this.createSharedCommandContext()));
-
-		this.defaultEditor.onChange = (text: string) => {
-			const wasBashMode = this.isBashMode;
-			this.isBashMode = text.trimStart().startsWith("!");
-			if (wasBashMode !== this.isBashMode) {
-				this.updateEditorBorderColor();
-			}
-		};
-
-		// Handle clipboard paste (triggered on Ctrl+V). Images are attached by path;
-		// otherwise, paste plain text from the system clipboard.
-		this.defaultEditor.onPasteImage = () => {
-			void this.handleClipboardPaste();
-		};
-	}
-
-	/** Escape: the newest temporary handler wins; otherwise abort streaming/bash or run double-escape. */
-	private handleEscape(): void {
-		if (this.escapeStack.dispatch()) return;
-		if (this.session.isStreaming) {
-			this.restoreQueuedMessagesToEditor({ abort: true });
-		} else if (this.session.isBashRunning) {
-			this.session.abortBash();
-		} else if (this.isBashMode) {
-			this.editor.setText("");
-			this.isBashMode = false;
-			this.updateEditorBorderColor();
-		} else if (!this.editor.getText().trim()) {
-			// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
-			const action = this.settingsManager.getDoubleEscapeAction();
-			if (action !== "none") {
-				const now = Date.now();
-				if (now - this.lastEscapeTime < 500) {
-					if (action === "tree") {
-						showTreeSelector(this.createSharedCommandContext());
-					} else {
-						this.showUserMessageSelector();
-					}
-					this.lastEscapeTime = 0;
-				} else {
-					this.lastEscapeTime = now;
-				}
-			}
-		}
-	}
-
-	private async handleRightClickPaste(): Promise<void> {
-		const target = this.renderer.getFocusedComponent();
-		const handleInput = target?.handleInput;
-		if (!target || !handleInput) return;
-		try {
-			const text = await readClipboardText();
-			if (!text || this.renderer.getFocusedComponent() !== target) return;
-			handleInput.call(target, `\x1b[200~${text}\x1b[201~`);
-			this.ui.requestRender();
-		} catch {
-			// Silently ignore clipboard errors (may not have permission, etc.)
-		}
-	}
-
-	private async handleClipboardPaste(): Promise<void> {
-		try {
-			const image = await readClipboardImage();
-			if (image) {
-				const tmpDir = os.tmpdir();
-				const ext = extensionForImageMimeType(image.mimeType) ?? "png";
-				const fileName = `pi-clipboard-${crypto.randomUUID()}.${ext}`;
-				const filePath = path.join(tmpDir, fileName);
-				fs.writeFileSync(filePath, Buffer.from(image.bytes));
-
-				this.editor.insertTextAtCursor?.(filePath);
-				this.ui.requestRender();
-				return;
-			}
-
-			const text = await readClipboardText();
-			if (text) {
-				this.editor.insertTextAtCursor?.(text);
-				this.ui.requestRender();
-			}
-		} catch {
-			// Silently ignore clipboard errors (may not have permission, etc.)
-		}
+		bindInteractiveKeys({
+			ui: this.ui,
+			defaultEditor: this.defaultEditor,
+			keys: this.keys,
+			session: () => this.session,
+			settingsManager: () => this.settingsManager,
+			editor: () => this.editor,
+			commandContext: () => this.createSharedCommandContext(),
+			toolsExpanded: () => this.toolOutputExpanded,
+			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
+			toggleThinkingBlocks: () => this.toggleThinkingBlockVisibility(),
+			followUp: () => submitFollowUp(InteractiveMode.promptInputHost(this)),
+			shutdown: () => void this.lifecycle.shutdown(),
+			onEditorTextChange: (text) => {
+				const wasBashMode = this.isBashMode;
+				this.isBashMode = text.trimStart().startsWith("!");
+				if (wasBashMode !== this.isBashMode) this.updateEditorBorderColor();
+			},
+			showStatus: (message) => this.showStatus(message),
+			showError: (message) => this.showError(message),
+		});
 	}
 
 	private handleStartupSubmit(text: string): void {
@@ -1314,7 +954,7 @@ export class InteractiveMode {
 				this.updateAvailableProviderCount();
 				this.updateEditorBorderColor();
 			},
-			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
+			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.anthropicNotice.maybeWarn(model),
 			createProjectTrustContext: (cwd) => this.extensionUI.createProjectTrustContext(cwd),
 			select: (title, options) => this.extensionUI.select(title, options),
 			editor: (title, prefill) => this.extensionUI.editor(title, prefill),
@@ -1451,89 +1091,12 @@ export class InteractiveMode {
 		};
 	}
 
-	/** Show a managed-tool status update in the chat. */
-	private showManagedToolStatus(status: ToolStatus): void {
-		if (!this.managedToolStatusStarted) {
-			this.chatContainer.addChild(new Spacer(1));
-			this.managedToolStatusStarted = true;
-		}
-		const message = status.type === "warning" ? `Warning: ${status.message}` : status.message;
-		const color = status.type === "warning" ? "warning" : "dim";
-		this.chatContainer.addChild(new Text(theme.fg(color, message), 1, 0));
-		this.lastStatusSpacer = undefined;
-		this.lastStatusText = undefined;
-		this.ui.requestRender();
-	}
-
-	/**
-	 * Show a status message in the chat.
-	 *
-	 * If multiple status messages are emitted back-to-back (without anything else being added to the chat),
-	 * we update the previous status line instead of appending new ones to avoid log spam.
-	 */
 	private showStatus(message: string): void {
-		const children = this.chatContainer.children;
-		const last = children.length > 0 ? children[children.length - 1] : undefined;
-		const secondLast = children.length > 1 ? children[children.length - 2] : undefined;
-
-		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
-			this.lastStatusText.setText(theme.fg("dim", message));
-			this.ui.requestRender();
-			return;
-		}
-
-		const spacer = new Spacer(1);
-		const text = new Text(theme.fg("dim", message), 1, 0);
-		this.chatContainer.addChild(spacer);
-		this.chatContainer.addChild(text);
-		this.lastStatusSpacer = spacer;
-		this.lastStatusText = text;
-		this.ui.requestRender();
-	}
-
-	/** Render compaction-aware session entries (initial load, rebuilds). */
-	private renderSessionEntries(
-		entries: SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
-	): void {
-		renderSessionEntries(InteractiveMode.transcriptHost(this), entries, options);
+		this.statusLines.show(message);
 	}
 
 	renderInitialMessages(): void {
-		const entries = this.sessionManager.buildContextEntries();
-		this.renderSessionEntries(entries, {
-			updateFooter: true,
-			populateHistory: true,
-		});
-		this.renderProjectTrustWarningIfNeeded();
-
-		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries();
-		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
-		if (compactionCount > 0) {
-			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;
-			this.showStatus(`Session compacted ${times}`);
-		}
-	}
-
-	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
-			return;
-		}
-
-		if (this.chatContainer.children.length > 0) {
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(
-			new Text(
-				theme.fg(
-					"warning",
-					`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`,
-				),
-				1,
-				0,
-			),
-		);
+		renderInitialTranscript(InteractiveMode.transcriptHost(this));
 	}
 
 	async getUserInput(): Promise<string> {
@@ -1552,43 +1115,12 @@ export class InteractiveMode {
 
 	private rebuildChatFromMessages(): void {
 		this.chatContainer.clear();
-		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		renderSessionEntries(InteractiveMode.transcriptHost(this), this.sessionManager.buildContextEntries());
 	}
 
 	// =========================================================================
 	// Key handlers
 	// =========================================================================
-
-	private handleCtrlC(): void {
-		const now = Date.now();
-		if (now - this.lastSigintTime < 500) {
-			void this.lifecycle.shutdown();
-		} else {
-			this.clearEditor();
-			this.lastSigintTime = now;
-		}
-	}
-
-	private handleCtrlD(): void {
-		// Only called when editor is empty (enforced by CustomEditor)
-		void this.lifecycle.shutdown();
-	}
-
-	private handleCtrlZ(): void {
-		suspendToBackground({
-			showStatus: (message) => this.showStatus(message),
-			suspend: () => this.ui.stop(),
-			resume: () => {
-				this.ui.start();
-				this.ui.requestRender(true);
-			},
-		});
-	}
-
-	/** The follow-up key (queue while streaming, else submit). */
-	private async handleFollowUp(): Promise<void> {
-		await submitFollowUp(InteractiveMode.promptInputHost(this));
-	}
 
 	/**
 	 * The shared prompt input's view of a mode. Static so it also works on the partial modes tests
@@ -1626,21 +1158,12 @@ export class InteractiveMode {
 				else mode.pendingUserInputs.push(text);
 			},
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
-			keyText: (action) => mode.getAppKeyDisplay(action),
+			keyText: (action) => keyDisplayText(action),
 			showStatus: (message) => mode.showStatus(message),
 			showWarning: (message) => mode.showWarning(message),
 			showError: (message) => mode.showError(message),
 			requestRender: () => mode.ui.requestRender(),
 		};
-	}
-
-	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor();
-		if (restored === 0) {
-			this.showStatus("No queued messages to restore");
-		} else {
-			this.showStatus(`Restored ${restored} queued message${restored > 1 ? "s" : ""} to editor`);
-		}
 	}
 
 	private updateEditorBorderColor(): void {
@@ -1658,38 +1181,6 @@ export class InteractiveMode {
 		this.editor.borderColor = color;
 		this.status.invalidate();
 		this.ui.requestRender();
-	}
-
-	private cycleThinkingLevel(): void {
-		const newLevel = this.session.cycleThinkingLevel();
-		if (newLevel === undefined) {
-			this.showStatus("Current model does not support thinking");
-		} else {
-			this.updateEditorBorderColor();
-			this.showStatus(`Thinking level: ${newLevel}`);
-		}
-	}
-
-	private async cycleModel(direction: "forward" | "backward"): Promise<void> {
-		try {
-			const result = await this.session.cycleModel(direction);
-			if (result === undefined) {
-				const msg = this.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available";
-				this.showStatus(msg);
-			} else {
-				this.updateEditorBorderColor();
-				const thinkingStr =
-					result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
-				this.showStatus(`Switched to ${result.model.name || result.model.id}${thinkingStr}`);
-				void this.maybeWarnAboutAnthropicSubscriptionAuth(result.model);
-			}
-		} catch (error) {
-			this.showError(error instanceof Error ? error.message : String(error));
-		}
-	}
-
-	private toggleToolOutputExpansion(): void {
-		this.setToolsExpanded(!this.toolOutputExpanded);
 	}
 
 	private setToolsExpanded(expanded: boolean): void {
@@ -1725,24 +1216,6 @@ export class InteractiveMode {
 		this.settingsManager.setHideThinkingBlock(this.hideThinkingBlock);
 		this.updateThinkingBlockVisibility();
 		this.showStatus(`Thinking blocks: ${this.hideThinkingBlock ? "hidden" : "visible"}`);
-	}
-
-	private async handleOpenExternalEditor(): Promise<void> {
-		const editorCmd = this.settingsManager.getExternalEditorCommand();
-		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
-		this.ui.stop();
-		try {
-			const result = await editInExternalEditor({
-				command: editorCmd,
-				content,
-			});
-			if (result.status === "complete") {
-				this.editor.setText(result.content);
-			}
-		} finally {
-			this.ui.start();
-			this.ui.requestRender(true);
-		}
 	}
 
 	// =========================================================================
@@ -1946,66 +1419,6 @@ export class InteractiveMode {
 		);
 	}
 
-	private async maybeWarnAboutAnthropicSubscriptionAuth(
-		model: Model<any> | undefined = this.session.model,
-	): Promise<void> {
-		if (this.settingsManager.getWarnings().anthropicExtraUsage === false) {
-			return;
-		}
-		if (this.anthropicSubscriptionWarningShown) {
-			return;
-		}
-		if (!model || model.provider !== "anthropic") {
-			return;
-		}
-
-		try {
-			if ((await this.session.modelRuntime.checkAuth("anthropic"))?.type === "oauth") {
-				this.anthropicSubscriptionWarningShown = true;
-				this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-				return;
-			}
-			const apiKey = (await this.session.modelRuntime.getAuth(model.provider))?.auth.apiKey;
-			if (!isAnthropicSubscriptionAuthKey(apiKey)) {
-				return;
-			}
-			this.anthropicSubscriptionWarningShown = true;
-			this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-		} catch {
-			// Ignore auth lookup failures for warning-only checks.
-		}
-	}
-
-	private maybeSaveImplicitProjectTrustAfterReload(): boolean {
-		const cwd = this.sessionManager.getCwd();
-		if (this.autoTrustOnReloadCwd !== cwd) {
-			return false;
-		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
-			return false;
-		}
-
-		const trustStore = new ProjectTrustStore(this.runtimeHost.services.agentDir);
-		try {
-			if (trustStore.get(cwd) !== null) {
-				this.autoTrustOnReloadCwd = undefined;
-				return false;
-			}
-			trustStore.set(cwd, true);
-			this.autoTrustOnReloadCwd = undefined;
-			return true;
-		} catch (error) {
-			this.showWarning(
-				`Could not save project trust after reload: ${error instanceof Error ? error.message : String(error)}`,
-			);
-			return false;
-		}
-	}
-
-	private showUserMessageSelector(): void {
-		showForkSelector(this.createSharedCommandContext());
-	}
-
 	// =========================================================================
 	// Command handlers
 	// =========================================================================
@@ -2054,55 +1467,8 @@ export class InteractiveMode {
 			setupAutocomplete: () => this.setupAutocompleteProvider(),
 			setupExtensionShortcuts: () => this.setupExtensionShortcuts(this.session.extensionRunner),
 			showLoadedResources: () => this.showLoadedResources(),
-			saveImplicitProjectTrust: () => this.maybeSaveImplicitProjectTrustAfterReload(),
+			saveImplicitProjectTrust: () => this.implicitTrust.saveAfterReload(),
 		});
-	}
-
-	private async handleCopyCommand(
-		options: { flashConfirmation?: boolean; preferSelection?: boolean } = {},
-	): Promise<void> {
-		if (
-			options.preferSelection &&
-			this.ui instanceof TuiAltScreen &&
-			!this.ui.getCopyOnSelect() &&
-			this.ui.hasActiveSelection()
-		) {
-			await this.ui.copyActiveSelectionToClipboard();
-			return;
-		}
-
-		const text = this.session.getLastAssistantText();
-		if (!text) {
-			this.showError("No agent messages to copy yet.");
-			return;
-		}
-
-		try {
-			await copyToClipboard(text);
-			if (options.flashConfirmation && this.ui instanceof TuiAltScreen) {
-				this.ui.flash("Copied!");
-			} else {
-				this.showStatus("Copied last agent message to clipboard");
-			}
-		} catch (error) {
-			this.showError(error instanceof Error ? error.message : String(error));
-		}
-	}
-
-	/**
-	 * Get capitalized display string for an app keybinding action.
-	 */
-	private getAppKeyDisplay(action: AppKeybinding): string {
-		return keyDisplayText(action);
-	}
-
-	/** The new-session key: like /new, without touching the editor text. */
-	private async handleClearCommand(): Promise<void> {
-		await newCommand.run(this.createSharedCommandContext(), { args: undefined, text: "/new" });
-	}
-
-	private handleDebugCommand(): void {
-		void debugCommand.run(this.createSharedCommandContext(), { args: undefined, text: "/debug" });
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {

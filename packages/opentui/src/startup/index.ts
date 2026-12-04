@@ -1,6 +1,4 @@
-import { spawn } from "node:child_process";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent/config";
-import { takeUnnotifiedCrash } from "@earendil-works/pi-coding-agent/core/crash-log";
 import type { SessionListProgress } from "@earendil-works/pi-coding-agent/core/session-manager";
 import { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
 import {
@@ -11,11 +9,10 @@ import { SessionSelectorComponent } from "@earendil-works/pi-coding-agent/modes/
 import { setTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { startStartupModelCatalogRefresh } from "@earendil-works/pi-coding-agent/modes/shared/model-catalog-startup";
 import {
-	getChangelogPath,
-	getNewEntries,
-	normalizeChangelogLinks,
-	parseChangelog,
-} from "@earendil-works/pi-coding-agent/utils/changelog";
+	changelogForDisplay,
+	showStartupNotices,
+	tmuxKeyboardWarning,
+} from "@earendil-works/pi-coding-agent/modes/shared/startup-notices";
 import type { Component } from "@earendil-works/pi-tui";
 import { ComponentHostRenderable } from "../bridge/component-host.ts";
 import { FacadeTui } from "../bridge/facade-tui.ts";
@@ -37,37 +34,6 @@ function startupFacade(env: UiEnvironment): FacadeTui {
 	});
 	tui.start();
 	return tui;
-}
-
-async function tmuxKeyboardWarning(): Promise<string | undefined> {
-	if (!process.env.TMUX) return undefined;
-	const query = (option: string): Promise<string | undefined> =>
-		new Promise((resolve) => {
-			const processHandle = spawn("tmux", ["show", "-gv", option], { stdio: ["ignore", "pipe", "ignore"] });
-			let output = "";
-			const timer = setTimeout(() => {
-				processHandle.kill();
-				resolve(undefined);
-			}, 2_000);
-			processHandle.stdout?.on("data", (data: Buffer) => {
-				output += data.toString();
-			});
-			processHandle.once("error", () => {
-				clearTimeout(timer);
-				resolve(undefined);
-			});
-			processHandle.once("close", (code) => {
-				clearTimeout(timer);
-				resolve(code === 0 ? output.trim() : undefined);
-			});
-		});
-	const [extendedKeys, format] = await Promise.all([query("extended-keys"), query("extended-keys-format")]);
-	if (extendedKeys === undefined) return undefined;
-	if (extendedKeys !== "on" && extendedKeys !== "always")
-		return "tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf and restart tmux.";
-	if (format === "xterm")
-		return "tmux extended-keys-format is xterm. nek works best with csi-u. Add `set -g extended-keys-format csi-u` to ~/.tmux.conf and restart tmux.";
-	return undefined;
 }
 
 function hostStartupComponent<T>(
@@ -156,41 +122,17 @@ export const MODE_STARTUP_FLOWS: readonly ModeStartupFlow[] = [
 	{
 		id: "startup-diagnostics",
 		phase: "ready",
-		run: (ctx, options) => {
-			for (const diagnostic of options.startupDiagnostics ?? []) {
-				if (diagnostic.type === "error") ctx.showError(diagnostic.message);
-				else if (diagnostic.type === "warning") ctx.showWarning(diagnostic.message);
-				else ctx.showStatus(diagnostic.message);
-			}
-			if (options.migratedProviders?.length)
-				ctx.showWarning(`Migrated credentials to auth.json: ${options.migratedProviders.join(", ")}`);
-			const modelsError = ctx.session.modelRuntime.getError();
-			if (modelsError) ctx.showError(`models.json error: ${modelsError}`);
-			if (options.modelFallbackMessage) ctx.showWarning(options.modelFallbackMessage);
-			const crash = takeUnnotifiedCrash();
-			if (crash) ctx.showWarning(`nek crashed on ${new Date(crash.timestamp).toLocaleString()} (${crash.message}).`);
-		},
+		run: (ctx, options) => showStartupNotices(ctx, options),
 	},
 	{
 		id: "changelog",
 		phase: "ready",
 		run: (ctx) => {
-			if (ctx.session.state.messages.length > 0) return;
-			const last = ctx.settingsManager.getLastChangelogVersion();
-			if (!last) {
-				ctx.settingsManager.setLastChangelogVersion(VERSION);
-				return;
-			}
-			const entries = getNewEntries(parseChangelog(getChangelogPath()), last);
-			if (entries.length === 0) return;
-			ctx.settingsManager.setLastChangelogVersion(VERSION);
+			const changelog = changelogForDisplay(ctx.session);
+			if (!changelog) return;
 			if (ctx.settingsManager.getCollapseChangelog())
 				ctx.showStatus(`Updated to v${VERSION}. Use /changelog to view full changelog.`);
-			else
-				ctx.transcript.appendMarkdown(
-					entries.map((entry) => normalizeChangelogLinks(entry.content, entry)).join("\n\n"),
-					{ title: "What's New", bordered: true },
-				);
+			else ctx.transcript.appendMarkdown(changelog, { title: "What's New", bordered: true });
 		},
 	},
 	{

@@ -8,7 +8,10 @@
  * step of the dual-frontend plan.
  */
 
-import { loginCommand, logoutCommand } from "../../shared/commands/auth-commands.ts";
+import type { AutocompleteItem, SlashCommand } from "@earendil-works/pi-tui";
+import type { AgentSession } from "../../../core/agent-session.ts";
+import { BUILTIN_SLASH_COMMANDS } from "../../../core/slash-commands.ts";
+import { loginArgumentCompletions, loginCommand, logoutCommand } from "../../shared/commands/auth-commands.ts";
 import { cloneCommand, createForkCommand } from "../../shared/commands/branch-commands.ts";
 import type { CommandContext, SharedCommand } from "../../shared/commands/context.ts";
 import {
@@ -20,8 +23,10 @@ import {
 	sessionCommand,
 } from "../../shared/commands/info.ts";
 import {
+	modelArgumentCompletions,
 	modelCommand,
 	scopedModelsCommand,
+	thinkingArgumentCompletions,
 	thinkingCommand,
 	trustCommand,
 } from "../../shared/commands/model-commands.ts";
@@ -134,5 +139,23 @@ export function runInteractiveCommand(host: InteractiveCommandHost, match: Inter
 	}
 	return result.then(() => {
 		if (command.clearEditor === "after") host.clearEditor();
+	});
+}
+
+/** The built-in slash commands for autocomplete, with argument completions for /model, /thinking and /login. */
+export function builtinSlashCommandCompletions(session: AgentSession): SlashCommand[] {
+	const completions: Record<string, (prefix: string) => AutocompleteItem[] | null> = {
+		model: (prefix) => modelArgumentCompletions({ session }, prefix),
+		thinking: (prefix) => thinkingArgumentCompletions({ session }, prefix),
+		login: (prefix) => loginArgumentCompletions({ session }, prefix),
+	};
+	return BUILTIN_SLASH_COMMANDS.map((command) => {
+		const complete = completions[command.name];
+		return {
+			name: command.name,
+			description: command.description,
+			...(command.argumentHint && { argumentHint: command.argumentHint }),
+			...(complete && { getArgumentCompletions: complete }),
+		};
 	});
 }

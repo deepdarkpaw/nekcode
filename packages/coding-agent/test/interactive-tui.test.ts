@@ -19,6 +19,7 @@ import {
 	createInteractiveTuiReference,
 	InteractiveMode,
 } from "../src/modes/interactive/interactive-mode.ts";
+import { copyLastMessage, pasteOnRightClick } from "../src/modes/interactive/key-handlers.ts";
 import { StatusSlot } from "../src/modes/interactive/status-slot.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { createTranscriptState } from "../src/modes/shared/transcript-controller.ts";
@@ -175,7 +176,7 @@ describe("createInteractiveTui", () => {
 	});
 });
 
-describe("InteractiveMode right-click paste", () => {
+describe("right-click paste", () => {
 	it("feeds clipboard text to the focused component as a bracketed paste", async () => {
 		clipboardMocks.readClipboardText.mockResolvedValue("clipboard text");
 		const handleInput = vi.fn<(data: string) => void>();
@@ -185,11 +186,7 @@ describe("InteractiveMode right-click paste", () => {
 			renderer: { getFocusedComponent: () => target },
 			ui: { requestRender },
 		};
-		const prototype = InteractiveMode.prototype as unknown as {
-			handleRightClickPaste(this: typeof context): Promise<void>;
-		};
-
-		await prototype.handleRightClickPaste.call(context);
+		await pasteOnRightClick(context);
 
 		expect(handleInput).toHaveBeenCalledWith("\x1b[200~clipboard text\x1b[201~");
 		expect(requestRender).toHaveBeenCalledOnce();
@@ -203,15 +200,7 @@ type CopyCommandContext = {
 	showError: (message: string) => void;
 };
 
-type CopyCommandOptions = { flashConfirmation?: boolean; preferSelection?: boolean };
-
-type CopyCommandPrototype = {
-	handleCopyCommand(this: CopyCommandContext, options?: CopyCommandOptions): Promise<void>;
-};
-
-const copyCommandPrototype = InteractiveMode.prototype as unknown as CopyCommandPrototype;
-
-describe("InteractiveMode copy confirmation", () => {
+describe("copy key confirmation", () => {
 	beforeEach(() => {
 		clipboardMocks.copyToClipboard.mockReset();
 		clipboardMocks.copyToClipboard.mockResolvedValue(undefined);
@@ -246,7 +235,7 @@ describe("InteractiveMode copy confirmation", () => {
 			await terminal.waitForRender();
 			clipboardMocks.copyToClipboard.mockClear();
 
-			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
+			await copyLastMessage(context, { flashConfirmation: true, preferSelection: true });
 			await terminal.waitForRender();
 
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledOnce();
@@ -288,7 +277,7 @@ describe("InteractiveMode copy confirmation", () => {
 			await terminal.waitForRender();
 			clipboardMocks.copyToClipboard.mockClear();
 
-			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
+			await copyLastMessage(context, { flashConfirmation: true, preferSelection: true });
 			await terminal.waitForRender();
 
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledOnce();
@@ -322,7 +311,7 @@ describe("InteractiveMode copy confirmation", () => {
 		ui.start();
 		try {
 			await terminal.waitForRender();
-			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
+			await copyLastMessage(context, { flashConfirmation: true, preferSelection: true });
 			await terminal.waitForRender();
 
 			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith("assistant response");
@@ -350,7 +339,7 @@ describe("InteractiveMode copy confirmation", () => {
 			showError,
 		};
 
-		await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
+		await copyLastMessage(context, { flashConfirmation: true, preferSelection: true });
 
 		expect(showStatus).toHaveBeenCalledWith("Copied last agent message to clipboard");
 		expect(showError).not.toHaveBeenCalled();

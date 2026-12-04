@@ -3,8 +3,10 @@
  * full list when expanded) and the onboarding line. Keys come from the configured keybindings.
  */
 
-import { APP_NAME } from "../../config.ts";
+import * as path from "node:path";
+import { APP_NAME, APP_TITLE } from "../../config.ts";
 import type { AppKeybinding } from "../../core/keybindings.ts";
+import type { SessionManager } from "../../core/session-manager.ts";
 import { keyHint, keyText, rawKeyHint } from "../interactive/components/keybinding-hints.ts";
 import { theme } from "../interactive/theme/theme.ts";
 import { ExpandableText } from "./expandable-text.ts";
@@ -56,4 +58,11 @@ export function createStartupHeader(version: string, expanded: boolean): Expanda
 		1,
 		0,
 	);
+}
+
+/** The terminal title: app, session name (when set) and the cwd's base name. */
+export function terminalTitle(sessionManager: Pick<SessionManager, "getCwd" | "getSessionName">): string {
+	const cwdBasename = path.basename(sessionManager.getCwd());
+	const sessionName = sessionManager.getSessionName();
+	return sessionName ? `${APP_TITLE} - ${sessionName} - ${cwdBasename}` : `${APP_TITLE} - ${cwdBasename}`;
 }

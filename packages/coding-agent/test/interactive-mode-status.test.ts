@@ -9,6 +9,7 @@ import type { AutocompleteProviderFactory } from "../src/core/extensions/types.t
 import type { SourceInfo } from "../src/core/source-info.ts";
 import { type ExtensionUIHost, InteractiveExtensionUI } from "../src/modes/interactive/extension-ui-host.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { TranscriptStatusLines } from "../src/modes/interactive/status-lines.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 function renderLastLine(container: Container, width = 120): string {
@@ -71,25 +72,26 @@ type ExtensionFixture = {
 	sourceInfo?: SourceInfo;
 };
 
-describe("InteractiveMode.showStatus", () => {
+/** Status lines over a fresh chat container. */
+function statusLines() {
+	const chatContainer = new Container();
+	return { chatContainer, lines: new TranscriptStatusLines(chatContainer, { requestRender: vi.fn() }) };
+}
+
+describe("TranscriptStatusLines.show", () => {
 	beforeAll(() => {
 		// showStatus uses the global theme instance
 		initTheme("dark");
 	});
 
 	test("coalesces immediately-sequential status messages", () => {
-		const fakeThis: any = {
-			chatContainer: new Container(),
-			ui: { requestRender: vi.fn() },
-			lastStatusSpacer: undefined,
-			lastStatusText: undefined,
-		};
+		const fakeThis = statusLines();
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_ONE");
+		fakeThis.lines.show("STATUS_ONE");
 		expect(fakeThis.chatContainer.children).toHaveLength(2);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_ONE");
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_TWO");
+		fakeThis.lines.show("STATUS_TWO");
 		// second status updates the previous line instead of appending
 		expect(fakeThis.chatContainer.children).toHaveLength(2);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_TWO");
@@ -97,43 +99,31 @@ describe("InteractiveMode.showStatus", () => {
 	});
 
 	test("appends a new status line if something else was added in between", () => {
-		const fakeThis: any = {
-			chatContainer: new Container(),
-			ui: { requestRender: vi.fn() },
-			lastStatusSpacer: undefined,
-			lastStatusText: undefined,
-		};
+		const fakeThis = statusLines();
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_ONE");
+		fakeThis.lines.show("STATUS_ONE");
 		expect(fakeThis.chatContainer.children).toHaveLength(2);
 
 		// Something else gets added to the chat in between status updates
 		fakeThis.chatContainer.addChild({ render: () => ["OTHER"], invalidate: () => {} });
 		expect(fakeThis.chatContainer.children).toHaveLength(3);
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_TWO");
+		fakeThis.lines.show("STATUS_TWO");
 		// adds spacer + text
 		expect(fakeThis.chatContainer.children).toHaveLength(5);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_TWO");
 	});
 });
 
-describe("InteractiveMode.showManagedToolStatus", () => {
+describe("TranscriptStatusLines.showManagedTool", () => {
 	beforeAll(() => initTheme("dark"));
 
 	test("renders tool updates as one contiguous group", () => {
-		const fakeThis: any = {
-			chatContainer: new Container(),
-			ui: { requestRender: vi.fn() },
-			managedToolStatusStarted: false,
-			lastStatusSpacer: undefined,
-			lastStatusText: undefined,
-		};
-		const showManagedToolStatus = (InteractiveMode as any).prototype.showManagedToolStatus;
+		const fakeThis = statusLines();
 
-		showManagedToolStatus.call(fakeThis, { type: "info", message: "fd downloading" });
-		showManagedToolStatus.call(fakeThis, { type: "info", message: "rg downloading" });
-		showManagedToolStatus.call(fakeThis, { type: "warning", message: "rg failed" });
+		fakeThis.lines.showManagedTool({ type: "info", message: "fd downloading" });
+		fakeThis.lines.showManagedTool({ type: "info", message: "rg downloading" });
+		fakeThis.lines.showManagedTool({ type: "warning", message: "rg failed" });
 
 		expect(fakeThis.chatContainer.children).toHaveLength(4);
 		expect(normalizeRenderedOutput(fakeThis.chatContainer)).toBe(
