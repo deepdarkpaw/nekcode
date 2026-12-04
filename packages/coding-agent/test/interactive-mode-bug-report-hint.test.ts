@@ -39,7 +39,6 @@ describe("InteractiveMode error completion after bug reporting removal", () => {
 			const updateResult = vi.fn();
 			const context = {
 				isInitialized: true,
-				footer: { invalidate: vi.fn() },
 				ui: { requestRender: vi.fn() },
 				session: { retryAttempt },
 				streamingComponent: { updateContent } as { updateContent: typeof updateContent } | undefined,
@@ -59,7 +58,6 @@ describe("InteractiveMode error completion after bug reporting removal", () => {
 			expect(context.pendingTools.size).toBe(0);
 			expect(context.streamingComponent).toBeUndefined();
 			expect(context.streamingMessage).toBeUndefined();
-			expect(context.footer.invalidate).toHaveBeenCalledTimes(2);
 			expect(context.ui.requestRender).toHaveBeenCalledOnce();
 		},
 	);

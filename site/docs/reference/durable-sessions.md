@@ -40,6 +40,8 @@ CLI 固定使用 `resumeInterruptedWork: false`；SDK 仍默认保留 `resumeInt
 
 ## 存储
 
+引擎默认会从内存中释放约 10 分钟未使用、也没有观察者的文档。下次访问时从会话存储重新读取；这不会删除历史，也不会推迟进度落盘。直接使用 pi-durable 的 SDK 宿主可用 `documentRetentionMs` 调整这段时间（`0` 表示用后释放，`Infinity` 表示不按空闲时间释放）。
+
 每个会话是一个 SQLite 数据库：
 
 ```text

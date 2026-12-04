@@ -16,6 +16,7 @@ import {
 	getMcpToolExposure,
 	loadMcpConfig,
 	type McpServerEntry,
+	removeMcpServerConfig,
 	updateMcpServerConfig,
 } from "../src/extensions/mcp/config.ts";
 import { MAX_SERVERS_SECTION_CHARS, renderServersSection } from "../src/extensions/mcp/index.ts";
@@ -25,7 +26,7 @@ import {
 	McpServerConnection,
 	McpServerLog,
 } from "../src/extensions/mcp/runtime.ts";
-import { convertMcpResult, createMcpToolName } from "../src/extensions/mcp/tools.ts";
+import { convertMcpResult, createMcpResultSchema, createMcpToolName } from "../src/extensions/mcp/tools.ts";
 
 // Config values are resolved at connect time, so the literal reference must survive loading.
 // biome-ignore lint/suspicious/noTemplateCurlyInString: literal config value reference
@@ -112,6 +113,30 @@ describe("MCP config", () => {
 		expect(JSON.parse(readFileSync(project, "utf8")).mcpServers.tools).toEqual({ enabled: true });
 	});
 
+	// #11191: each mutation starts from a BOM-prefixed file, not the output of an earlier edit.
+	it("loads, patches and removes servers from mcp.json files with a UTF-8 BOM", () => {
+		const paths = setup({}, {});
+		const global = join(paths.agentDir, "mcp.json");
+		const project = join(paths.cwd, ".nek", "mcp.json");
+		const config = (name: string) => ({ note: "keep", mcpServers: { [name]: { command: "echo" } } });
+		writeFileSync(global, `\uFEFF${JSON.stringify(config("demo"), null, "\t")}\n`);
+		writeFileSync(project, `\uFEFF${JSON.stringify(config("local"), null, "\t")}\n`);
+
+		const loaded = loadMcpConfig({ ...paths, projectTrusted: true });
+		expect(loaded.errors).toEqual([]);
+		expect(loaded.servers.map(({ name, scope }) => [name, scope])).toEqual([
+			["demo", "global"],
+			["local", "project"],
+		]);
+
+		updateMcpServerConfig(global, "demo", { enabled: false });
+		expect(readFileSync(global, "utf8")).toBe(
+			`${JSON.stringify({ note: "keep", mcpServers: { demo: { command: "echo", enabled: false } } }, null, "\t")}\n`,
+		);
+		expect(removeMcpServerConfig(project, "local")).toBe(true);
+		expect(readFileSync(project, "utf8")).toBe(`${JSON.stringify({ note: "keep", mcpServers: {} }, null, "\t")}\n`);
+	});
+
 	// Regression: #10239.
 	it("rejects server names that differ only in - and _", () => {
 		const paths = setup({ mcpServers: { "work-files": { command: "a" }, work_files: { command: "b" } } }, {});
@@ -189,6 +214,31 @@ describe("MCP config", () => {
 		]);
 	});
 
+	it("rejects unsupported auth and registration options without changing diagnostic precedence", () => {
+		const url = "https://example.test/mcp";
+		const paths = setup(
+			{
+				mcpServers: {
+					badExposure: { url, enabled: 1, exposure: false },
+					badHeaders: { url, headers: {}, auth: { provider: "example" }, oauth: { clientRegistration: "cimd" } },
+					client: { url, oauth: { clientRegistration: "auto", clientId: 42 } },
+					dcr: { url, oauth: { clientRegistration: "dcr" } },
+					cimd: { url, oauth: { clientRegistration: "cimd" } },
+				},
+			},
+			{},
+		);
+		const { servers, errors } = loadMcpConfig({ ...paths, projectTrusted: true });
+		expect(servers).toEqual([]);
+		expect(errors).toEqual([
+			expect.stringContaining('server "badExposure": exposure must be one of'),
+			expect.stringContaining('server "badHeaders": auth.provider is not supported'),
+			...["client", "dcr", "cimd"].map((name) =>
+				expect.stringContaining(`server "${name}": oauth.clientRegistration is not supported`),
+			),
+		]);
+	});
+
 	it("resolves per-tool exposure from exact names, then patterns in order", () => {
 		const paths = setup(
 			{
@@ -219,6 +269,13 @@ describe("MCP config", () => {
 });
 
 describe("MCP tools", () => {
+	it("keeps _meta in the host output schema", () => {
+		expect(createMcpResultSchema({ type: "string" })).toMatchObject({
+			properties: { structuredContent: { type: "string" }, _meta: { type: "object" } },
+			required: ["content"],
+		});
+	});
+
 	it("creates provider-safe tool names", () => {
 		expect(createMcpToolName("docs", "search")).toBe("mcp__docs__search");
 		expect(createMcpToolName("my-server", "get.item/v2")).toBe("mcp__my_server__get_item_v2");

@@ -64,6 +64,23 @@ describe("independent extension dialog lifetimes", () => {
 		await dialog.promise;
 		expect(mode.editorContainer.children).toEqual([mode.defaultEditor]);
 	});
+	it("restores an open dialog, not the editor, when a selector shown over it closes", async () => {
+		const { mode, open, editor } = fixture();
+		const dialog = open();
+		const selector: Component = { render: () => [], invalidate() {} };
+		let close!: () => void;
+		mode.showSelector((done: () => void) => {
+			close = done;
+			return { component: selector, focus: selector };
+		});
+		expect(mode.editorContainer.children).toEqual([selector]);
+		close();
+		expect(mode.editorContainer.children).toEqual([dialog.component]);
+		expect(mode.ui.setFocus).toHaveBeenLastCalledWith(dialog.component);
+		dialog.finish();
+		await dialog.promise;
+		expect(mode.editorContainer.children).toEqual([editor]);
+	});
 	it("settles every pending dialog on UI cancellation, ignoring late answers", async () => {
 		const { mode, open } = fixture();
 		const first = open();

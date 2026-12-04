@@ -68,6 +68,8 @@ nek --models "sonnet:high,haiku:low"   # 设定循环范围
 nek --list-models gpt                  # 列出可用模型并退出
 ```
 
+服务商 ID 和模型 ID 都可以含 `/`。例如，服务商 `local/team` 的模型 `group/model` 写作 `local/team/group/model`。nek 按已注册服务商的最长匹配前缀划分；子代理预设和 `compaction.model` 使用精确的 `服务商/模型 ID`，不做模糊匹配。
+
 会话会记录模型和思考等级的变化。续接会话时恢复会话里的设置，不影响新会话的默认值。
 
 ## 思考等级 {#thinking}
@@ -78,6 +80,8 @@ nek --list-models gpt                  # 列出可用模型并退出
 - `Shift+Tab` 循环切换；
 - 启动参数 `--thinking high`，或在 `--model` 后加 `:high`；
 - 设置 `defaultThinkingLevel`（默认 `medium`），或用 `modelThinkingLevels` 为每个模型单独设置。
+
+Mistral 默认等待响应头 60 秒。收到响应头后，长时间推理不会因为达到这个时限而中断；你仍可以取消请求，正文停滞时则受 `httpIdleTimeoutMs` 控制。
 
 输入框边框颜色表示当前思考等级。`Ctrl+T` 显示或隐藏对话里的思考内容。
 

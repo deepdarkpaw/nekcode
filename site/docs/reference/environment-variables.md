@@ -17,7 +17,6 @@ nek 用环境变量配置进程、传递会话信息和提供服务商凭据。
 | `NEK_CODING_AGENT_SESSION_DIR` | 会话存储目录，会被 `--session-dir` 覆盖 |
 | `NEK_PACKAGE_DIR` | 覆盖包目录，适用于 Nix、Guix 等 store 路径 |
 | `NEK_OFFLINE` | 关闭启动时的网络活动（模型目录刷新、工具下载等），同 `--offline` |
-| `NEK_EXPERIMENTAL` | 设为 `1` 时启用实验性的 server/client 命令 |
 | `NEK_TELEMETRY` | 覆盖安装遥测和服务商来源标识请求头（`1`/`true`/`yes` 或 `0`/`false`/`no`） |
 | `NEK_SHARE_VIEWER_URL` | 覆盖 `/share` 使用的查看器地址 |
 | `NEK_RADIUS_GATEWAY` | 覆盖 Radius 网关地址（用于分享上传等） |

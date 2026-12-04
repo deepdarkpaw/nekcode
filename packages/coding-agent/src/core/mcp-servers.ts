@@ -5,6 +5,15 @@
  * extension that handles `mcp_servers_change`) connects them next to the servers from `mcp.json`.
  */
 
+import {
+	type McpHttpServerConfig as BaseHttpConfig,
+	type McpOAuthConfig as BaseOAuthConfig,
+	type McpStdioServerConfig as BaseStdioConfig,
+	validateMcpServerConfig as validateServer,
+} from "@earendil-works/pi-mcp";
+
+export { mcpNamespace } from "@earendil-works/pi-mcp";
+
 /** How MCP tools enter model declarations. Legacy exposure strings normalize to deferred. */
 export type McpExposure = "deferred" | "direct" | "hidden";
 const MCP_EXPOSURES: readonly string[] = ["deferred", "direct", "hidden"] satisfies McpExposure[];
@@ -13,136 +22,22 @@ const MCP_EXPOSURE_ALIASES: Readonly<Record<string, McpExposure>> = {
 	"codemode-deferred": "deferred",
 };
 
-interface McpServerConfigBase {
+interface McpExposureFields {
 	/** Default: `deferred`. */
 	exposure?: McpExposure;
-	/**
-	 * What the server offers, in a sentence. The `mcp_servers` system prompt section lists the server
-	 * with it, and tool search ranks the server's tools by it.
-	 */
-	description?: string;
-	/**
-	 * Exposure of single tools, overriding `exposure`. Keys are tool names as the server offers them,
-	 * or patterns where `*` matches any characters. An exact name wins over patterns; among patterns
-	 * the first match in the object wins. `hidden` removes tools, so `"exposure": "hidden"` with
-	 * overrides for a few tools exposes only those.
-	 */
+	/** Exact names take precedence over patterns; among patterns the first match wins. */
 	toolExposure?: Record<string, McpExposure>;
-	/** Set to false to keep the entry without connecting. Default: true. */
-	enabled?: boolean;
-	/** Per-request timeout in seconds. Progress notifications from the server reset it. Default: 60. */
-	timeout?: number;
 }
 
-export interface McpStdioServerConfig extends McpServerConfigBase {
-	type?: "stdio";
-	command: string;
-	args?: string[];
-	/** Values may reference environment variables (`${NAME}`) or commands (`!cmd`). */
-	env?: Record<string, string>;
-	/** Relative paths resolve against the session working directory. */
-	cwd?: string;
-}
-
-/** OAuth client settings for servers that do not support dynamic client registration. */
-export interface McpOAuthConfig {
-	/** Pre-registered client id. Without it, pi registers a client with the authorization server. */
-	clientId?: string;
-	/** May reference environment variables (`${NAME}`) or commands (`!cmd`). */
-	clientSecret?: string;
-	/**
-	 * Port of the loopback callback server, for clients registered with a fixed redirect URI. Without
-	 * `callbackUrl`, the redirect URI is `http://127.0.0.1:<port>/callback`.
-	 */
-	callbackPort?: number;
-	/**
-	 * Redirect URI registered for `clientId`, for example `http://localhost:8080/oauth/callback`. It must
-	 * be an `http` URI on `localhost`, `127.0.0.1`, or `[::1]`. Without a port, the callback server
-	 * listens on `callbackPort` or a free port, which is added to the URI (RFC 8252).
-	 */
-	callbackUrl?: string;
-	/** Scopes to request, separated by spaces. Default: the scopes the server advertises. */
-	scope?: string;
-	/**
-	 * `client_name` sent with dynamic client registration, for servers that only accept known clients.
-	 * Default: the fork's app name.
-	 */
-	clientName?: string;
-	/**
-	 * Authorization server metadata document (RFC 8414 or OpenID Connect discovery) to use instead of
-	 * discovery through the server, for servers that advertise a wrong authorization server or none.
-	 * The document is trusted as configured. Must use https, except on loopback hosts.
-	 */
-	authServerMetadataUrl?: string;
-}
-
-const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
-
-/** Whether a redirect URI can be served by pi's loopback callback server. */
-export function isLoopbackRedirectUri(value: string): boolean {
-	if (!URL.canParse(value)) return false;
-	const url = new URL(value);
-	return url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname) && url.search === "" && url.hash === "";
-}
-
-export interface McpHttpServerConfig extends McpServerConfigBase {
-	type?: "http";
-	url: string;
-	/** Values may reference environment variables (`${NAME}`) or commands (`!cmd`). */
-	headers?: Record<string, string>;
+export type McpStdioServerConfig = BaseStdioConfig & McpExposureFields;
+export type McpOAuthConfig = Omit<BaseOAuthConfig, "clientRegistration">;
+export interface McpHttpServerConfig extends Omit<BaseHttpConfig, "oauth">, McpExposureFields {
 	oauth?: McpOAuthConfig;
 }
-
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
-
-const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
-
-/** Namespace of a server's tools: `mcp__<server>` with `-` replaced by `_`, like the tool names. */
-export function mcpNamespace(server: string): string {
-	return `mcp__${server.replace(/-/g, "_")}`;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-	return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string");
-}
-
-function validateOAuth(value: unknown): string | undefined {
-	if (value === undefined) return undefined;
-	if (!isRecord(value)) return "oauth must be an object";
-	if (value.clientRegistration !== undefined) return "oauth.clientRegistration is not supported";
-	if (value.clientId !== undefined && typeof value.clientId !== "string") return "oauth.clientId must be a string";
-	if (value.clientSecret !== undefined && typeof value.clientSecret !== "string") {
-		return "oauth.clientSecret must be a string";
-	}
-	const port = value.callbackPort;
-	if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)) {
-		return "oauth.callbackPort must be a port number";
-	}
-	if (value.callbackUrl !== undefined) {
-		if (typeof value.callbackUrl !== "string" || !isLoopbackRedirectUri(value.callbackUrl)) {
-			return "oauth.callbackUrl must be an http URI on localhost, 127.0.0.1, or [::1] without query or fragment";
-		}
-		const urlPort = new URL(value.callbackUrl).port;
-		if (urlPort && port !== undefined && Number(urlPort) !== port) {
-			return "oauth.callbackUrl and oauth.callbackPort name different ports";
-		}
-	}
-	if (value.scope !== undefined && typeof value.scope !== "string") return "oauth.scope must be a string";
-	if (value.clientName !== undefined && (typeof value.clientName !== "string" || !value.clientName.trim())) {
-		return "oauth.clientName must be a non-empty string";
-	}
-	const metadataUrl = value.authServerMetadataUrl;
-	if (metadataUrl !== undefined) {
-		const url = typeof metadataUrl === "string" && URL.canParse(metadataUrl) ? new URL(metadataUrl) : undefined;
-		if (!url || !(url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname)))) {
-			return "oauth.authServerMetadataUrl must be an https URL, or http on localhost, 127.0.0.1, or [::1]";
-		}
-	}
-	return undefined;
 }
 
 function isExposure(value: unknown): value is McpExposure {
@@ -186,60 +81,32 @@ export function getMcpToolExposure(config: McpServerConfig, toolName: string): M
 	return config.exposure ?? "deferred";
 }
 
-/**
- * Validate one server entry of the `mcpServers` shape. Returns a copy of the config with exposure
- * aliases resolved, or an error message.
- */
-export function validateMcpServerConfig(name: string, raw: unknown): McpServerConfig | string {
-	if (!SERVER_NAME.test(name)) return `invalid server name "${name}" (use letters, digits, "_" and "-")`;
-	if (!isRecord(raw)) return `server "${name}" must be an object`;
-	const value = resolveExposureAliases(raw);
-	const { type, exposure, enabled, timeout, toolExposure, description } = value;
+function checkExposure({ exposure, toolExposure }: Record<string, unknown>): string | undefined {
 	const exposures = MCP_EXPOSURES.map((value) => `"${value}"`).join(", ");
-	if (exposure !== undefined && !isExposure(exposure)) {
-		return `server "${name}": exposure must be one of ${exposures}`;
-	}
+	if (exposure !== undefined && !isExposure(exposure)) return `exposure must be one of ${exposures}`;
 	if (toolExposure !== undefined) {
-		if (!isRecord(toolExposure)) return `server "${name}": toolExposure must map tool names to exposures`;
+		if (!isRecord(toolExposure)) return "toolExposure must map tool names to exposures";
 		for (const [tool, value] of Object.entries(toolExposure)) {
-			if (!isExposure(value)) return `server "${name}": toolExposure "${tool}" must be one of ${exposures}`;
+			if (!isExposure(value)) return `toolExposure "${tool}" must be one of ${exposures}`;
 		}
 	}
-	if (enabled !== undefined && typeof enabled !== "boolean") return `server "${name}": enabled must be a boolean`;
-	if (description !== undefined && typeof description !== "string") {
-		return `server "${name}": description must be a string`;
-	}
-	if (timeout !== undefined && (typeof timeout !== "number" || !(timeout > 0))) {
-		return `server "${name}": timeout must be a positive number of seconds`;
-	}
-	if (type === "sse") return `server "${name}": legacy SSE transport is not supported; use the streamable HTTP URL`;
+	return undefined;
+}
 
-	if (typeof value.url === "string" && (type === undefined || type === "http" || type === "streamable-http")) {
-		if (!URL.canParse(value.url) || !/^https?:$/.test(new URL(value.url).protocol)) {
-			return `server "${name}": url must be an http or https URL`;
-		}
-		if (value.headers !== undefined && !isStringRecord(value.headers)) {
-			return `server "${name}": headers must map names to strings`;
-		}
-		if (value.auth !== undefined)
-			return `server "${name}": auth.provider is not supported; use OAuth or an Authorization header`;
-		const oauthError = validateOAuth(value.oauth);
-		if (oauthError) return `server "${name}": ${oauthError}`;
-		return value as unknown as McpHttpServerConfig;
-	}
-	if (typeof value.command === "string" && (type === undefined || type === "stdio")) {
-		if (
-			value.args !== undefined &&
-			!(Array.isArray(value.args) && value.args.every((arg) => typeof arg === "string"))
-		) {
-			return `server "${name}": args must be an array of strings`;
-		}
-		if (value.env !== undefined && !isStringRecord(value.env))
-			return `server "${name}": env must map names to strings`;
-		if (value.cwd !== undefined && typeof value.cwd !== "string") return `server "${name}": cwd must be a string`;
-		return value as unknown as McpStdioServerConfig;
-	}
-	return `server "${name}" needs either "command" (stdio) or "url" (streamable HTTP)`;
+/** Only OAuth and Authorization headers are supported; callers cannot choose the registration policy. */
+function checkHttpAuth({ auth, oauth }: Record<string, unknown>): string | undefined {
+	if (auth !== undefined) return "auth.provider is not supported; use OAuth or an Authorization header";
+	if (isRecord(oauth) && oauth.clientRegistration !== undefined) return "oauth.clientRegistration is not supported";
+	return undefined;
+}
+
+/** Validate the shared transport shape and nek-specific fields; never mutate the caller's config. */
+export function validateMcpServerConfig(name: string, raw: unknown): McpServerConfig | string {
+	const result = validateServer(name, isRecord(raw) ? resolveExposureAliases(raw) : raw, {
+		checkFields: checkExposure,
+		checkHttpAuth,
+	});
+	return result.kind === "invalid" ? result.error : (result.config as McpServerConfig);
 }
 
 /** A server an extension registered with `pi.registerMcpServer()`. */

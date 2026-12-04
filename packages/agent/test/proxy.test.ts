@@ -74,6 +74,42 @@ describe("streamProxy", () => {
 		});
 	});
 
+	it("joins a long fragmented UTF-8 line without losing the following terminal event", async () => {
+		const delta = "🙂x".repeat(32768);
+		const wire = new TextEncoder().encode(
+			[
+				{ type: "start" },
+				{ type: "text_start", contentIndex: 0 },
+				{ type: "text_delta", contentIndex: 0, delta },
+				{ type: "done", reason: "stop", usage },
+			]
+				.map((event) => `data: ${JSON.stringify(event)}`)
+				.join("\n"),
+		);
+		let offset = 0;
+		vi.stubGlobal(
+			"fetch",
+			async () =>
+				new Response(
+					new ReadableStream({
+						pull(controller) {
+							if (offset >= wire.length) controller.close();
+							else {
+								controller.enqueue(wire.subarray(offset, offset + 1024));
+								offset += 1024;
+							}
+						},
+					}),
+				),
+		);
+		const message = await streamProxy(model, normalizeContext({ messages: [] }), {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+		}).result();
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: delta }]);
+	});
+
 	// Regression tests for https://github.com/earendil-works/pi/issues/8996
 	it("processes terminal metadata when the event is not newline-terminated", async () => {
 		const start = `data: ${JSON.stringify({ type: "start" })}\n\n`;

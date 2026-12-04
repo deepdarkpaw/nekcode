@@ -107,6 +107,38 @@ function testOAuth(overrides?: Partial<OAuthAuth>): OAuthAuth {
 }
 
 describe("Models runtime", () => {
+	it.each([false, true])(
+		"reports setup failure with matching event and message reasons (aborted: %s)",
+		async (aborted) => {
+			const models = createModels();
+			const controller = new AbortController();
+			const started = Promise.withResolvers<void>();
+			const auth = Promise.withResolvers<never>();
+			const provider = testProvider({
+				id: "test",
+				auth: {
+					apiKey: {
+						name: "Test",
+						resolve: async () => {
+							started.resolve();
+							return auth.promise;
+						},
+					},
+				},
+			});
+			models.setProvider(provider);
+			const stream = models.streamSimple(provider.getModels()[0]!, context, { signal: controller.signal });
+			await started.promise;
+			if (aborted) controller.abort();
+			auth.reject(new Error("setup stopped"));
+			const events = [];
+			for await (const event of stream) events.push(event);
+			const reason = aborted ? "aborted" : "error";
+			expect(events).toMatchObject([{ type: "error", reason, error: { stopReason: reason } }]);
+			expect((await stream.result()).stopReason).toBe(reason);
+		},
+	);
+
 	it("enumerates credential metadata without exposing secrets", async () => {
 		const credentials = new InMemoryCredentialStore();
 		await credentials.modify("api-provider", async () => ({ type: "api_key", key: "secret" }));

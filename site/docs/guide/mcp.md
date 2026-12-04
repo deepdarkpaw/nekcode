@@ -35,7 +35,7 @@ nek mcp add -l tools --env API_KEY='${TOOLS_KEY}' -- uvx tools-mcp
 | `~/.nek/agent/mcp.json` | 用户级，所有项目 |
 | `.nek/mcp.json` | 项目级，只在[信任项目](/guide/security#project-trust)后读取 |
 
-项目里的同名条目替换用户级的条目。
+两种配置文件都使用 UTF-8，带或不带 BOM 均可。项目里的同名条目替换用户级的条目。
 
 ```json
 {

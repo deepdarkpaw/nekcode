@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { stripBom } from "../utils/text.ts";
 
 export interface NekManifest {
@@ -32,4 +33,32 @@ export function readNekManifest(packageJsonPath: string): NekManifest | null {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Extension entry points of a directory: the existing files declared in `package.json` `nek.extensions`,
+ * else `index.ts`, else `index.js`. Returns null when the directory declares none. Only inspects local
+ * files; nothing is imported.
+ */
+export function resolveExtensionDirectoryEntries(dir: string): string[] | null {
+	const packageJsonPath = join(dir, "package.json");
+	if (existsSync(packageJsonPath)) {
+		const manifest = readNekManifest(packageJsonPath);
+		if (manifest?.extensions?.length) {
+			const entries = manifest.extensions
+				.map((extPath) => resolve(dir, extPath))
+				.filter((resolvedExtPath) => existsSync(resolvedExtPath));
+			if (entries.length > 0) {
+				return entries;
+			}
+		}
+	}
+
+	for (const index of ["index.ts", "index.js"]) {
+		const indexPath = join(dir, index);
+		if (existsSync(indexPath)) {
+			return [indexPath];
+		}
+	}
+	return null;
 }

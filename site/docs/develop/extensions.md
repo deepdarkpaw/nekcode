@@ -33,7 +33,18 @@ export default function (pi: ExtensionAPI) {
 nek -e ./hello.ts
 ```
 
-nek 用 jiti 加载扩展，本地 TypeScript 不需要编译。`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-tui` 由 nek 提供，扩展可以直接 import。加载方式见 [加载扩展](/customize/loading-extensions)。
+nek 用 jiti 加载扩展，本地 TypeScript 不需要编译。`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-tui`、`@earendil-works/pi-agent-core` 由 nek 提供，扩展可以直接 import。加载方式见 [加载扩展](/customize/loading-extensions)。
+
+::: warning 从旧版 `@earendil-works/pi-agent-core` 迁移
+`@earendil-works/pi-agent-core` 已跟随上游删除实验性 harness，现在只导出 `Agent`、agent loop、`streamProxy`、`setDefaultStreamFn` 及相关类型。`AgentHarness`、会话与会话存储、harness 工具、压缩/技能/提示模板辅助函数、遥测 schema、搜索类型，以及 `./node`、`./harness/*`、`./experimental/pico3` 子路径都已移除。
+
+- `uuidv7`：改从 `@earendil-works/pi-ai` 导入。
+- 压缩、技能、截断等辅助函数（如 `estimateTokens`、`compact`、`loadSkills`、`truncateHead`、`convertToLlm`）：改从 `@earendil-works/pi-coding-agent` 导入。
+- 会话读写：使用 `@earendil-works/pi-coding-agent` 的 `SessionManager`。
+- 遥测：直接依赖 `@earendil-works/pi-telemetry`。
+
+其余 harness API 没有等价替代。
+:::
 
 ## 添加工具 {#tools}
 
