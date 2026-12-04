@@ -138,7 +138,7 @@ describe("createInteractiveTui", () => {
 			fullscreenLayoutRoot: Component;
 			options: { tuiMode?: TuiMode };
 			themeController: { rebindTui: () => void };
-			extensionTerminalInputSubscriptions: Set<never>;
+			extensionUI: { rebindTerminalInputListeners: () => void };
 		};
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			runtimeHost: { session: { settingsManager: { getFullscreenCopyOnSelect: () => true } } },
@@ -147,7 +147,7 @@ describe("createInteractiveTui", () => {
 			fullscreenLayoutRoot: component,
 			options: { tuiMode: "regular" as TuiMode },
 			themeController: { rebindTui: () => {} },
-			extensionTerminalInputSubscriptions: new Set<never>(),
+			extensionUI: { rebindTerminalInputListeners: () => {} },
 		}) as SwitchContext;
 		stableUi = createInteractiveTuiReference(() => context.renderer);
 		context.ui = stableUi;

@@ -13,8 +13,6 @@ import type {
 	AutocompleteProvider,
 	EditorComponent,
 	MarkdownTheme,
-	OverlayHandle,
-	OverlayOptions,
 	SlashCommand,
 	TuiMainScreenRenderState,
 } from "@earendil-works/pi-tui";
@@ -44,13 +42,9 @@ import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
 	ExtensionRunner,
-	ExtensionUIContext,
-	ExtensionUIDialogOptions,
-	ExtensionWidgetOptions,
 	MarkdownTransformer,
-	ProjectTrustContext,
 } from "../../core/extensions/index.ts";
-import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
+import { FooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
@@ -78,25 +72,7 @@ import {
 	builtInCommandConflictDiagnostics,
 	createShortcutContext,
 } from "../shared/extension-shortcuts.ts";
-import {
-	addTerminalInputListener,
-	adoptExtensionEditor,
-	cancelPendingDialogs,
-	clearExtensionWidgets,
-	clearTerminalInputListeners,
-	createExtensionUIContext,
-	createExtensionWidgetSlots,
-	openPendingDialog,
-	type PendingDialogStack,
-	pushPendingDialog,
-	rebindTerminalInputListeners,
-	removePendingDialog,
-	renderExtensionWidgets,
-	replaceFooter,
-	replaceHeader,
-	setExtensionWidget,
-	type TerminalInputSubscription,
-} from "../shared/extension-ui.ts";
+import { adoptExtensionEditor } from "../shared/extension-ui.ts";
 import {
 	crashExtensionHint,
 	crashReportInstructions,
@@ -135,9 +111,6 @@ import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
-import { ExtensionEditorComponent } from "./components/extension-editor.ts";
-import { ExtensionInputComponent } from "./components/extension-input.ts";
-import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FooterComponent } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText } from "./components/keybinding-hints.ts";
 import { type MentionLinks, sessionMentionLinks } from "./components/mention-style.ts";
@@ -145,6 +118,7 @@ import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
 import { BranchSummaryStatusIndicator } from "./components/status-indicator.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
+import { InteractiveExtensionUI } from "./extension-ui-host.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { getModelSearchText } from "./model-search.ts";
 import * as PendingInput from "./pending-input.ts";
@@ -159,7 +133,6 @@ import {
 	onThemeChange,
 	setRegisteredThemes,
 	stopThemeWatcher,
-	type Theme,
 	theme,
 } from "./theme/theme.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
@@ -315,26 +288,17 @@ export class InteractiveMode {
 	// Shutdown state
 	private shutdownRequested = false;
 
-	// Extension UI state
-	private extensionDialogs: PendingDialogStack = [];
-	private extensionTerminalInputSubscriptions = new Set<TerminalInputSubscription>();
-
+	/** Extension dialogs, widgets, header/footer replacements and the extension UI context. */
+	private readonly extensionUI: InteractiveExtensionUI;
 	// Extension widgets (components rendered above/below the editor)
-	private extensionWidgets = createExtensionWidgetSlots();
-	private widgetContainerAbove!: Container;
-	private widgetContainerBelow!: Container;
-
-	// Custom footer from extension (undefined = use built-in footer)
-	private customFooter: (Component & { dispose?(): void }) | undefined = undefined;
+	private widgetContainerAbove: Container;
+	private widgetContainerBelow: Container;
 
 	// Header container that holds the built-in or custom header
 	private headerContainer: Container;
 
 	// Built-in header (logo + keybinding hints + changelog)
 	private builtInHeader: Component | undefined = undefined;
-
-	// Custom header from extension (undefined = use built-in header)
-	private customHeader: (Component & { dispose?(): void }) | undefined = undefined;
 
 	private options: InteractiveModeOptions;
 	private readonly onRightClickPaste = (): void => {
@@ -432,6 +396,36 @@ export class InteractiveMode {
 			showError: (message) => this.showError(message),
 			onChanged: () => this.updateEditorBorderColor(),
 			initialThemeSetting: options.initialThemeSetting,
+		});
+		this.extensionUI = new InteractiveExtensionUI({
+			ui: this.ui,
+			keybindings: this.keybindings,
+			themeController: this.themeController,
+			status: this.status,
+			editorContainer: this.editorContainer,
+			chat: this.chatContainer,
+			headerContainer: this.headerContainer,
+			footerContainer: this.footerContainer,
+			footer: this.footer,
+			footerDataProvider: this.footerDataProvider,
+			widgetsAbove: this.widgetContainerAbove,
+			widgetsBelow: this.widgetContainerBelow,
+			settingsManager: () => this.settingsManager,
+			editor: () => this.editor,
+			builtInHeader: () => this.builtInHeader,
+			toolsExpanded: () => this.toolOutputExpanded,
+			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
+			disposeActiveSelector: () => this.disposeActiveSelector(),
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			setStatus: (key, text) => this.setExtensionStatus(key, text),
+			addAutocompleteProvider: (factory) => {
+				this.autocompleteProviderWrappers.push(factory);
+				this.setupAutocompleteProvider();
+			},
+			setEditorComponent: (factory) => this.setCustomEditorComponent(factory),
+			getEditorComponent: () => this.editorComponentFactory,
 		});
 	}
 
@@ -604,7 +598,7 @@ export class InteractiveMode {
 		if (!startRenderer) return true;
 		nextUi.start();
 		this.themeController.rebindTui();
-		this.rebindExtensionTerminalInputListeners();
+		this.extensionUI.rebindTerminalInputListeners();
 		if (
 			restoreProgress &&
 			this.settingsManager.getShowTerminalProgress() &&
@@ -639,7 +633,7 @@ export class InteractiveMode {
 		}
 
 		// Keep one component tree and remount it when changing renderers.
-		this.renderWidgets(); // Initialize with default spacer
+		this.extensionUI.renderWidgets(); // Initialize with default spacer
 		const viewport = createChatViewport({
 			document: this.documentContainer,
 			pendingMessages: this.pendingMessagesContainer,
@@ -947,7 +941,7 @@ export class InteractiveMode {
 	 * Initialize the extension system with TUI-based UI context.
 	 */
 	private async bindCurrentSessionExtensions(): Promise<void> {
-		const uiContext = this.createExtensionUIContext();
+		const uiContext = this.extensionUI.createContext();
 		await this.session.bindExtensions({
 			uiContext,
 			mode: "tui",
@@ -1010,7 +1004,7 @@ export class InteractiveMode {
 				}
 			},
 			onError: (error) => {
-				this.showExtensionError(error.extensionPath, error.error, error.stack);
+				this.extensionUI.showExtensionError(error.extensionPath, error.error, error.stack);
 			},
 		});
 
@@ -1144,7 +1138,7 @@ export class InteractiveMode {
 					session: this.session,
 					sessionManager: this.sessionManager,
 					settingsManager: this.settingsManager,
-					createUI: () => this.createExtensionUIContext(),
+					createUI: () => this.extensionUI.createContext(),
 					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
 					requestShutdown: () => {
 						this.shutdownRequested = true;
@@ -1169,28 +1163,8 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	/** Set an extension widget (string array or custom component). */
-	private setExtensionWidget(
-		key: string,
-		content: string[] | ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined,
-		options?: ExtensionWidgetOptions,
-	): void {
-		setExtensionWidget(this.extensionWidgets, key, content, options?.placement, this.ui);
-		this.renderWidgets();
-	}
-
-	private clearExtensionWidgets(): void {
-		clearExtensionWidgets(this.extensionWidgets);
-		this.renderWidgets();
-	}
-
 	private resetExtensionUI(): void {
-		cancelPendingDialogs(this.extensionDialogs);
-		this.ui.hideOverlay();
-		this.clearExtensionTerminalInputListeners();
-		this.setExtensionFooter(undefined);
-		this.setExtensionHeader(undefined);
-		this.clearExtensionWidgets();
+		this.extensionUI.reset();
 		this.footerDataProvider.clearExtensionStatuses();
 		this.isPlanMode = false;
 		this.updateEditorBorderColor();
@@ -1202,219 +1176,6 @@ export class InteractiveMode {
 		this.status.resetExtensionSettings();
 	}
 
-	/** Render all extension widgets to the widget containers. */
-	private renderWidgets(): void {
-		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
-		renderExtensionWidgets(this.extensionWidgets, this.widgetContainerAbove, this.widgetContainerBelow);
-		this.ui.requestRender();
-	}
-
-	/** Set a custom footer component, or restore the built-in footer. */
-	private setExtensionFooter(
-		factory:
-			| ((tui: TUI, thm: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void })
-			| undefined,
-	): void {
-		const custom = factory?.(this.ui, theme, this.footerDataProvider);
-		this.customFooter = replaceFooter(this.footerContainer, this.footer, this.customFooter, custom);
-		this.ui.requestRender();
-	}
-
-	/** Set a custom header component, or restore the built-in header. */
-	private setExtensionHeader(factory: ((tui: TUI, thm: Theme) => Component & { dispose?(): void }) | undefined): void {
-		// Header may not be initialized yet if called during early initialization
-		if (!this.builtInHeader) {
-			return;
-		}
-		const custom = factory?.(this.ui, theme);
-		this.customHeader = replaceHeader(
-			this.headerContainer,
-			this.builtInHeader,
-			this.customHeader,
-			custom,
-			this.toolOutputExpanded,
-		);
-		this.ui.requestRender();
-	}
-
-	private addExtensionTerminalInputListener(
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
-	): () => void {
-		return addTerminalInputListener(
-			this.extensionTerminalInputSubscriptions,
-			(listener) => this.ui.addInputListener(listener),
-			handler,
-		);
-	}
-
-	/** Move extension terminal input listeners to the current TUI (after a TUI mode switch). */
-	private rebindExtensionTerminalInputListeners(): void {
-		rebindTerminalInputListeners(this.extensionTerminalInputSubscriptions, (listener) =>
-			this.ui.addInputListener(listener),
-		);
-	}
-
-	private clearExtensionTerminalInputListeners(): void {
-		clearTerminalInputListeners(this.extensionTerminalInputSubscriptions);
-	}
-
-	/**
-	 * Create the ExtensionUIContext for extensions.
-	 */
-	private createProjectTrustContext(cwd: string): ProjectTrustContext {
-		const ui = this.createExtensionUIContext();
-		return {
-			cwd,
-			mode: "tui",
-			hasUI: true,
-			ui: {
-				select: ui.select,
-				confirm: ui.confirm,
-				input: ui.input,
-				notify: ui.notify,
-			},
-		};
-	}
-
-	private createExtensionUIContext(): ExtensionUIContext {
-		return createExtensionUIContext({
-			settingsManager: this.settingsManager,
-			themeSwitcher: this.themeController,
-			select: (title, options, opts) => this.showExtensionSelector(title, options, opts),
-			confirm: (title, message, opts) => this.showExtensionConfirm(title, message, opts),
-			input: (title, placeholder, opts) => this.showExtensionInput(title, placeholder, opts),
-			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
-			custom: (factory, options) => this.showExtensionCustom(factory, options),
-			showStatus: (message) => this.showStatus(message),
-			showWarning: (message) => this.showWarning(message),
-			showError: (message) => this.showError(message),
-			addTerminalInputListener: (handler) => this.addExtensionTerminalInputListener(handler),
-			setStatus: (key, text) => this.setExtensionStatus(key, text),
-			setWorkingMessage: (message) => this.status.setWorkingMessage(message),
-			setWorkingVisible: (visible) => this.status.setWorkingVisible(visible),
-			setWorkingIndicator: (options) => this.status.setWorkingIndicator(options),
-			setHiddenThinkingLabel: (label) => this.status.setHiddenThinkingLabel(label),
-			setWidget: (key: string, content: unknown, options?: ExtensionWidgetOptions) =>
-				this.setExtensionWidget(key, content as Parameters<InteractiveMode["setExtensionWidget"]>[1], options),
-			setFooter: (factory) => this.setExtensionFooter(factory),
-			setHeader: (factory) => this.setExtensionHeader(factory),
-			setTitle: (title) => this.ui.terminal.setTitle(title),
-			currentEditor: () => this.editor,
-			addAutocompleteProvider: (factory) => {
-				this.autocompleteProviderWrappers.push(factory);
-				this.setupAutocompleteProvider();
-			},
-			setEditorComponent: (factory) => this.setCustomEditorComponent(factory),
-			getEditorComponent: () => this.editorComponentFactory,
-			getToolsExpanded: () => this.toolOutputExpanded,
-			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
-		});
-	}
-
-	/** Each dialog owns its completion; closing a hidden one never dismisses the visible sibling. */
-	/** Each dialog owns its completion; closing a hidden one never dismisses the visible sibling. */
-	private pushExtensionDialog(component: Component & { dispose?(): void }, cancel: () => void): void {
-		pushPendingDialog(
-			this.extensionDialogs,
-			{ component, cancel },
-			() => this.showTopExtensionDialog(),
-			() => this.disposeActiveSelector(),
-		);
-	}
-
-	private removeExtensionDialog(component: Component): void {
-		removePendingDialog(this.extensionDialogs, component, () => this.showTopExtensionDialog());
-	}
-
-	private showTopExtensionDialog(): void {
-		const component = this.extensionDialogs.at(-1)?.component ?? this.editor;
-		this.editorContainer.clear();
-		this.editorContainer.addChild(component);
-		this.ui.setFocus(component);
-		this.ui.requestRender();
-	}
-
-	private showExtensionDialog<T>(
-		create: (finish: (value: T | undefined) => void) => Component & { dispose?(): void },
-		signal?: AbortSignal,
-	): Promise<T | undefined> {
-		return openPendingDialog<T>(
-			this.extensionDialogs,
-			create,
-			() => this.showTopExtensionDialog(),
-			signal,
-			() => this.disposeActiveSelector(),
-		);
-	}
-
-	/**
-	 * Show a selector for extensions.
-	 */
-	private showExtensionSelector(
-		title: string,
-		options: string[],
-		opts?: ExtensionUIDialogOptions,
-	): Promise<string | undefined> {
-		return this.showExtensionDialog<string>(
-			(finish) =>
-				new ExtensionSelectorComponent(title, options, finish, () => finish(undefined), {
-					tui: this.ui,
-					timeout: opts?.timeout,
-					onToggleToolsExpanded: () => this.toggleToolOutputExpansion(),
-				}),
-			opts?.signal,
-		);
-	}
-
-	/**
-	 * Show a confirmation dialog for extensions.
-	 */
-	private async showExtensionConfirm(
-		title: string,
-		message: string,
-		opts?: ExtensionUIDialogOptions,
-	): Promise<boolean> {
-		const result = await this.showExtensionSelector(`${title}\n${message}`, ["Yes", "No"], opts);
-		return result === "Yes";
-	}
-
-	/**
-	 * Show a text input for extensions.
-	 */
-	private showExtensionInput(
-		title: string,
-		placeholder?: string,
-		opts?: ExtensionUIDialogOptions,
-	): Promise<string | undefined> {
-		return this.showExtensionDialog<string>(
-			(finish) =>
-				new ExtensionInputComponent(title, placeholder, finish, () => finish(undefined), {
-					tui: this.ui,
-					timeout: opts?.timeout,
-				}),
-			opts?.signal,
-		);
-	}
-
-	/**
-	 * Show a multi-line editor for extensions (with Ctrl+G support).
-	 */
-	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
-		return this.showExtensionDialog<string>(
-			(finish) =>
-				new ExtensionEditorComponent(
-					this.ui,
-					this.keybindings,
-					title,
-					prefill,
-					finish,
-					() => finish(undefined),
-					undefined,
-					this.settingsManager.getExternalEditorCommand(),
-				),
-		);
-	}
-
 	/**
 	 * Set a custom editor component from an extension.
 	 * Pass undefined to restore the default editor.
@@ -1424,7 +1185,7 @@ export class InteractiveMode {
 
 		// Save text from current editor before switching
 		const currentText = this.editor.getText();
-		const dialogOpen = this.extensionDialogs.length > 0;
+		const dialogOpen = this.extensionUI.dialogs.length > 0;
 		if (!dialogOpen) {
 			this.disposeActiveSelector();
 			this.editorContainer.clear();
@@ -1446,104 +1207,6 @@ export class InteractiveMode {
 		this.updateEditorBorderColor();
 		this.status.reattach();
 		if (!dialogOpen) this.ui.setFocus(this.editor as Component);
-		this.ui.requestRender();
-	}
-
-	/** Show a custom component with keyboard focus. Overlay mode renders on top of existing content. */
-	private async showExtensionCustom<T>(
-		factory: (
-			tui: TUI,
-			theme: Theme,
-			keybindings: KeybindingsManager,
-			done: (result: T) => void,
-		) => (Component & { dispose?(): void }) | Promise<Component & { dispose?(): void }>,
-		options?: {
-			overlay?: boolean;
-			overlayOptions?: OverlayOptions | (() => OverlayOptions);
-			onHandle?: (handle: OverlayHandle) => void;
-		},
-	): Promise<T> {
-		const savedText = this.editor.getText();
-		const isOverlay = options?.overlay ?? false;
-
-		let component: (Component & { dispose?(): void }) | undefined;
-		const restoreEditor = () => {
-			if (component) this.removeExtensionDialog(component);
-			this.editor.setText(savedText);
-			this.ui.requestRender();
-		};
-
-		return new Promise((resolve, reject) => {
-			let closed = false;
-
-			const close = (result: T) => {
-				if (closed) return;
-				closed = true;
-				if (isOverlay) this.ui.hideOverlay();
-				else restoreEditor();
-				// Note: both branches above already call requestRender
-				resolve(result);
-				try {
-					component?.dispose?.();
-				} catch {
-					/* ignore dispose errors */
-				}
-			};
-
-			Promise.resolve(factory(this.ui, theme, this.keybindings, close))
-				.then((c) => {
-					if (closed) {
-						c.dispose?.();
-						return;
-					}
-					component = c;
-					if (isOverlay) {
-						// Resolve overlay options - can be static or dynamic function
-						const resolveOptions = (): OverlayOptions | undefined => {
-							if (options?.overlayOptions) {
-								const opts =
-									typeof options.overlayOptions === "function"
-										? options.overlayOptions()
-										: options.overlayOptions;
-								return opts;
-							}
-							// Fallback: use component's width property if available
-							const w = (component as { width?: number }).width;
-							return w ? { width: w } : undefined;
-						};
-						const handle = this.ui.showOverlay(component, resolveOptions());
-						// Expose handle to caller for visibility control
-						options?.onHandle?.(handle);
-					} else {
-						this.pushExtensionDialog(c, () => close(undefined as T));
-					}
-				})
-				.catch((err) => {
-					if (closed) return;
-					if (!isOverlay) restoreEditor();
-					reject(err);
-				});
-		});
-	}
-
-	/**
-	 * Show an extension error in the UI.
-	 */
-	private showExtensionError(extensionPath: string, error: string, stack?: string): void {
-		const errorMsg = `Extension "${extensionPath}" error: ${error}`;
-		const errorText = new Text(theme.fg("error", errorMsg), 1, 0);
-		this.chatContainer.addChild(errorText);
-		if (stack) {
-			// Show stack trace in dim color, indented
-			const stackLines = stack
-				.split("\n")
-				.slice(1) // Skip first line (duplicates error message)
-				.map((line) => theme.fg("dim", `  ${line.trim()}`))
-				.join("\n");
-			if (stackLines) {
-				this.chatContainer.addChild(new Text(stackLines, 1, 0));
-			}
-		}
 		this.ui.requestRender();
 	}
 
@@ -1685,7 +1348,7 @@ export class InteractiveMode {
 			clearStatusIndicator: (kind) => this.status.clear(kind),
 			shutdown: () => this.shutdown(),
 			runtimeHost: this.runtimeHost,
-			confirm: (title, message) => this.showExtensionConfirm(title, message),
+			confirm: (title, message) => this.extensionUI.confirm(title, message),
 			showEditorLoader: (message) =>
 				showLoaderInEditorSlot(this.ui, this.editorContainer, () => this.editor, message),
 			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
@@ -1700,9 +1363,9 @@ export class InteractiveMode {
 				this.updateEditorBorderColor();
 			},
 			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
-			createProjectTrustContext: (cwd) => this.createProjectTrustContext(cwd),
-			select: (title, options) => this.showExtensionSelector(title, options),
-			editor: (title, prefill) => this.showExtensionEditor(title, prefill),
+			createProjectTrustContext: (cwd) => this.extensionUI.createProjectTrustContext(cwd),
+			select: (title, options) => this.extensionUI.select(title, options),
+			editor: (title, prefill) => this.extensionUI.editor(title, prefill),
 			pushEscapeHandler: (handler) => this.escapeStack.push(handler),
 			showBranchSummaryIndicator: () => {
 				this.chatContainer.addChild(new Spacer(1));
@@ -1733,9 +1396,9 @@ export class InteractiveMode {
 				const close = () => {
 					if (!open) return;
 					open = false;
-					this.removeExtensionDialog(component);
+					this.extensionUI.removeDialog(component);
 				};
-				this.pushExtensionDialog(component, () => {
+				this.extensionUI.pushDialog(component, () => {
 					onCancel?.();
 					close();
 				});
@@ -2185,7 +1848,7 @@ export class InteractiveMode {
 		if (expanded === this.toolOutputExpanded) return;
 
 		this.toolOutputExpanded = expanded;
-		const activeHeader = this.customHeader ?? this.builtInHeader;
+		const activeHeader = this.extensionUI.activeHeader();
 		if (isExpandable(activeHeader)) {
 			activeHeader.setExpanded(expanded);
 		}
@@ -2320,7 +1983,7 @@ export class InteractiveMode {
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
 			// Restore whatever owns the editor slot: an open extension dialog, else the editor.
-			this.showTopExtensionDialog();
+			this.extensionUI.showTopDialog();
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -2535,7 +2198,7 @@ export class InteractiveMode {
 				this.rebuildChatFromMessages();
 			},
 			syncHeaderExpansion: () => {
-				const activeHeader = this.customHeader ?? this.builtInHeader;
+				const activeHeader = this.extensionUI.activeHeader();
 				if (isExpandable(activeHeader)) activeHeader.setExpanded(this.toolOutputExpanded);
 			},
 			applySettings: () => this.applyRuntimeSettings(),
@@ -2605,7 +2268,7 @@ export class InteractiveMode {
 		}
 		this.status.clear();
 		this.themeController.disableAutoSync();
-		this.clearExtensionTerminalInputListeners();
+		this.extensionUI.clearTerminalInputListeners();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
 		if (this.unsubscribe) {

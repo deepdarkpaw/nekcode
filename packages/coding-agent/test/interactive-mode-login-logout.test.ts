@@ -7,6 +7,7 @@ import { type Component, Container, setKeybindings } from "@earendil-works/pi-tu
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { getAuthPath } from "../src/config.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { type ExtensionUIHost, InteractiveExtensionUI } from "../src/modes/interactive/extension-ui-host.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import {
@@ -206,13 +207,18 @@ describe("built-in TUI dialog stack (openDialog)", () => {
 		const editor = { render: () => [], invalidate() {}, getText: () => "", setText() {} };
 		const mode = Object.assign(Object.create(InteractiveMode.prototype), {
 			runtimeHost: { session: { settingsManager: {}, modelRuntime: {} } },
-			extensionDialogs: [],
 			editor,
 			defaultEditor: editor,
 			editorContainer: new Container(),
 			ui: { setFocus: vi.fn(), requestRender: vi.fn() },
 			disposeActiveSelector: vi.fn(),
 		});
+		mode.extensionUI = new InteractiveExtensionUI({
+			ui: mode.ui,
+			editorContainer: mode.editorContainer,
+			editor: () => mode.editor,
+			disposeActiveSelector: () => mode.disposeActiveSelector(),
+		} as unknown as ExtensionUIHost);
 		const cc = mode.createSharedCommandContext() as CommandContext;
 		return { mode, cc, editor };
 	}
@@ -244,8 +250,8 @@ describe("built-in TUI dialog stack (openDialog)", () => {
 		expect(mode.editorContainer.children).toEqual([second]);
 		const third = component();
 		cc.openDialog(third, onCancel);
-		for (const dialog of [...mode.extensionDialogs]) dialog.cancel();
+		for (const dialog of [...mode.extensionUI.dialogs]) dialog.cancel();
 		expect(onCancel).toHaveBeenCalledOnce();
-		expect(mode.extensionDialogs).toEqual([]);
+		expect(mode.extensionUI.dialogs).toEqual([]);
 	});
 });
