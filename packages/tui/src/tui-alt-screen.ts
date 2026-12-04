@@ -202,6 +202,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
+	/** A resize stand-in frame is on screen (see `renderResizeStandIn`). */
+	private standInShown = false;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
 	private readonly implicitDocument: Component;
@@ -1670,10 +1672,36 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return result;
 	}
 
+	/**
+	 * While a burst of resizes settles: the last frame cropped or padded to the new size, without images. Layout,
+	 * selection, and search keep the last real frame; the next real frame redraws everything.
+	 */
+	private renderResizeStandIn(width: number, height: number): void {
+		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
+		if (this.imageProtocol === "kitty" && this.uploadedKittyImages.size > 0) buffer += deleteAllKittyPlacements();
+		else if (this.imageProtocol === "iterm2") buffer += "\x1b[2J";
+		for (let row = 0; row < height; row++) {
+			const line = this.previousScreen[row] ?? "";
+			const shown = isImageLine(line)
+				? ""
+				: visibleWidth(line) > width
+					? `${sliceByColumn(line, 0, width, true)}\x1b[0m`
+					: line;
+			buffer += `\x1b[${row + 1};1H\x1b[2K${shown}`;
+		}
+		buffer += `\x1b[?25l${END_SYNCHRONIZED_OUTPUT}`;
+		this.terminal.write(buffer);
+		this.standInShown = true;
+	}
+
 	protected override doRender(): void {
 		if (this.stopped || !this.altScreenActive) return;
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
+		if (this.isResizeSettling() && this.previousScreen.length > 0) {
+			this.renderResizeStandIn(width, height);
+			return;
+		}
 		const root = this.layoutRoot ?? this.implicitScrollView;
 		let nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
 		if (this.refreshSearch(nextLayout)) {
@@ -1694,7 +1722,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		});
 
 		const fullRedraw =
-			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
+			this.standInShown ||
+			this.previousScreen.length === 0 ||
+			this.previousScreenWidth !== width ||
+			this.previousScreenHeight !== height;
+		this.standInShown = false;
 		const changedRows = screen.map((line, row) => line !== this.previousScreen[row]);
 		const imageAnchorsNeedRedraw = screen.some(
 			(line, row) => changedRows[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),

@@ -490,6 +490,9 @@ export function isViewportTUI(tui: TUI): tui is ViewportTUI {
 	return (tui as Partial<ViewportTUI>)[VIEWPORT_TUI] === true;
 }
 
+/** Longest a burst of resizes defers its relayout (see `TuiBase.resizeDebounceMs`). */
+const RESIZE_MAX_WAIT_MS = 500;
+
 export abstract class TuiBase extends Container implements TUI {
 	abstract readonly mode: TuiMode;
 	public terminal: Terminal;
@@ -503,6 +506,18 @@ export abstract class TuiBase extends Container implements TUI {
 	private renderTimer: NodeJS.Timeout | undefined;
 	private lastRenderAt = 0;
 	private static readonly MIN_RENDER_INTERVAL_MS = 16;
+	/**
+	 * Width changes in a burst of resizes (dragging a window edge) lay out again once the burst is quiet for this many
+	 * milliseconds, and at least every 500 ms; meanwhile frames are cheap stand-ins (`isResizeSettling`). A resize with
+	 * no recent relayout for a resize lays out at once. 0 (the default) lays out every resize at once.
+	 */
+	resizeDebounceMs = 0;
+	private resizeColumns = 0;
+	private resizeSettling = false;
+	private resizeRelayout = false;
+	private resizeSettleUntil = 0;
+	private resizeBurstStart: number | undefined;
+	private resizeTimer: NodeJS.Timeout | undefined;
 	private showHardwareCursor = false;
 	private clearOnShrink = false;
 	protected fullRedrawCount = 0;
@@ -933,9 +948,10 @@ export abstract class TuiBase extends Container implements TUI {
 		process.off("exit", this.exitRestoreHandler);
 		process.on("exit", this.exitRestoreHandler);
 		this.beforeTerminalStart();
+		this.resizeColumns = this.terminal.columns;
 		this.terminal.start(
 			(data) => this.handleTerminalInput(data),
-			() => this.requestRender(),
+			() => this.handleResize(),
 		);
 		this.afterTerminalStart();
 		this.terminal.hideCursor();
@@ -988,6 +1004,11 @@ export abstract class TuiBase extends Container implements TUI {
 		this.stopped = true;
 		process.off("exit", this.exitRestoreHandler);
 		this.cancelRenderTimer();
+		clearTimeout(this.resizeTimer);
+		this.resizeTimer = undefined;
+		this.resizeBurstStart = undefined;
+		this.resizeSettling = false;
+		this.resizeRelayout = false;
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031l");
 		}
@@ -1001,8 +1022,52 @@ export abstract class TuiBase extends Container implements TUI {
 		if (force) this.resetRenderState();
 		this.renderRequested = false;
 		this.cancelRenderTimer();
+		this.renderFrame();
+	}
+
+	private renderFrame(): void {
 		this.lastRenderAt = performance.now();
 		this.doRender();
+		if (this.resizeRelayout && !this.resizeSettling) {
+			// Resizes right after this relayout belong to the same burst.
+			this.resizeRelayout = false;
+			this.resizeSettleUntil = performance.now() + this.resizeDebounceMs;
+		}
+	}
+
+	private handleResize(): void {
+		const columns = this.terminal.columns;
+		const widthChanged = columns !== this.resizeColumns;
+		this.resizeColumns = columns;
+		if (this.resizeDebounceMs <= 0 || (!widthChanged && !this.resizeSettling)) {
+			this.requestRender();
+			return;
+		}
+		const now = performance.now();
+		if (!this.resizeSettling && now >= this.resizeSettleUntil) {
+			this.resizeRelayout = true;
+			this.requestRender();
+			return;
+		}
+		this.resizeSettling = true;
+		this.resizeBurstStart ??= now;
+		const wait = Math.min(this.resizeDebounceMs, this.resizeBurstStart + RESIZE_MAX_WAIT_MS - now);
+		clearTimeout(this.resizeTimer);
+		this.resizeTimer = setTimeout(() => this.settleResize(), Math.max(0, wait));
+		this.requestRender();
+	}
+
+	private settleResize(): void {
+		this.resizeTimer = undefined;
+		this.resizeBurstStart = undefined;
+		this.resizeSettling = false;
+		this.resizeRelayout = true;
+		this.requestRender();
+	}
+
+	/** A burst of resizes waits for its relayout: render a cheap stand-in frame, or nothing. */
+	protected isResizeSettling(): boolean {
+		return this.resizeSettling;
 	}
 
 	requestRender(force = false): void {
@@ -1028,8 +1093,7 @@ export abstract class TuiBase extends Container implements TUI {
 			// callback runs. User input must preempt that throttled frame.
 			this.cancelRenderTimer();
 			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.doRender();
+			this.renderFrame();
 		});
 	}
 
@@ -1051,8 +1115,7 @@ export abstract class TuiBase extends Container implements TUI {
 				return;
 			}
 			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.doRender();
+			this.renderFrame();
 			if (this.renderRequested) {
 				this.scheduleRender();
 			}

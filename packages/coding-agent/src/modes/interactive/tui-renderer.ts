@@ -14,11 +14,23 @@ export interface InteractiveTuiOptions {
 	readonly fullscreenCopyOnSelect?: boolean;
 }
 
+/**
+ * Relayout after resizes in a burst (dragging a window edge) waits this long for the burst to settle; a long
+ * transcript takes over 100 ms to lay out at a new width.
+ */
+const RESIZE_DEBOUNCE_MS = 100;
+
 /** Composition root shared by coding-agent presentations. */
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "fullscreen" }): TuiAltScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "regular" }): TuiMainScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen {
+	const tui = createTui(options);
+	tui.resizeDebounceMs = RESIZE_DEBOUNCE_MS;
+	return tui;
+}
+
+function createTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen {
 	const terminal = options.terminal ?? new ProcessTerminal();
 	if (options.tuiMode === "fullscreen") {
 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
