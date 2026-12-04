@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { INTERACTIVE_COMMANDS } from "@earendil-works/pi-coding-agent/modes/interactive/commands/registry";
+import { modelArgumentCompletions } from "../../src/commands/common.ts";
 import {
 	BUILTIN_COMMANDS,
 	findKeyAction,
@@ -8,7 +9,6 @@ import {
 	matchBuiltinCommand,
 } from "../../src/commands/registry.ts";
 import type { ModeContext } from "../../src/mode/mode-context.ts";
-import { modelArgumentCompletions } from "../../src/selectors/model.ts";
 import { MODE_STARTUP_FLOWS } from "../../src/startup/index.ts";
 
 const model = { provider: "faux", id: "faux-1", name: "Faux One" } as unknown as Model<Api>;

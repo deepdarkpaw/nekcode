@@ -8,6 +8,7 @@
  * step of the dual-frontend plan.
  */
 
+import { cloneCommand, createForkCommand } from "../../shared/commands/branch-commands.ts";
 import type { CommandContext, SharedCommand } from "../../shared/commands/context.ts";
 import {
 	arminsayshiCommand,
@@ -17,30 +18,31 @@ import {
 	nameCommand,
 	sessionCommand,
 } from "../../shared/commands/info.ts";
-import { compactCommand, copyCommand, quitCommand } from "../../shared/commands/session-commands.ts";
+import {
+	modelCommand,
+	scopedModelsCommand,
+	thinkingCommand,
+	trustCommand,
+} from "../../shared/commands/model-commands.ts";
+import { resumeCommand, treeCommand } from "../../shared/commands/navigation-commands.ts";
+import {
+	compactCommand,
+	copyCommand,
+	debugCommand,
+	newCommand,
+	quitCommand,
+} from "../../shared/commands/session-commands.ts";
+import { settingsCommand } from "../../shared/commands/settings-command.ts";
+import { exportCommand, importCommand, shareCommand } from "../../shared/commands/transfer-commands.ts";
 
 /** What the built-in commands call on the interactive mode. */
 export interface InteractiveCommandHost {
 	clearEditor(): void;
 	/** Context for the commands shared with OpenTUI. */
 	commandContext(): CommandContext;
-	showSettingsSelector(): void;
-	showModelsSelector(): void;
-	handleModelCommand(searchTerm: string | undefined): Promise<void>;
-	handleThinkingCommand(searchTerm: string | undefined): void;
-	handleExportCommand(text: string): Promise<void>;
-	handleImportCommand(text: string): Promise<void>;
-	handleShareCommand(): Promise<void>;
-	showUserMessageSelector(): void;
-	handleCloneCommand(): Promise<void>;
-	showTreeSelector(): void;
-	showTrustSelector(): void;
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
 	showLogoutSelector(): void;
-	handleClearCommand(): Promise<void>;
 	handleReloadCommand(): Promise<void>;
-	handleDebugCommand(): void;
-	showSessionSelector(): void;
 }
 
 /** Wraps a command shared with OpenTUI. */
@@ -73,36 +75,31 @@ export interface InteractiveCommand {
 
 /** Built-in commands in dispatch order. */
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
-	{ name: "settings", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSettingsSelector() },
-	{ name: "scoped-models", acceptsArgs: false, clearEditor: "before", run: (host) => host.showModelsSelector() },
-	{ name: "model", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleModelCommand(args) },
-	{
-		name: "thinking",
-		acceptsArgs: true,
-		clearEditor: "before",
-		run: (host, { args }) => host.handleThinkingCommand(args),
-	},
-	{ name: "export", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleExportCommand(text) },
-	{ name: "import", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleImportCommand(text) },
-	{ name: "share", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleShareCommand() },
+	fromShared(settingsCommand),
+	fromShared(scopedModelsCommand),
+	fromShared(modelCommand),
+	fromShared(thinkingCommand),
+	fromShared(exportCommand),
+	fromShared(importCommand),
+	fromShared(shareCommand),
 	fromShared(copyCommand),
 	fromShared(nameCommand),
 	fromShared(sessionCommand),
 	fromShared(changelogCommand),
 	fromShared(hotkeysCommand),
-	{ name: "fork", acceptsArgs: false, clearEditor: "after", run: (host) => host.showUserMessageSelector() },
-	{ name: "clone", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleCloneCommand() },
-	{ name: "tree", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTreeSelector() },
-	{ name: "trust", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTrustSelector() },
+	fromShared(createForkCommand("after")),
+	fromShared(cloneCommand),
+	fromShared(treeCommand),
+	fromShared(trustCommand),
 	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },
 	{ name: "logout", acceptsArgs: false, clearEditor: "after", run: (host) => host.showLogoutSelector() },
-	{ name: "new", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleClearCommand() },
+	fromShared(newCommand),
 	fromShared(compactCommand),
 	{ name: "reload", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleReloadCommand() },
-	{ name: "debug", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleDebugCommand() },
+	fromShared(debugCommand),
 	fromShared(arminsayshiCommand),
 	fromShared(dementedelvesCommand),
-	{ name: "resume", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSessionSelector() },
+	fromShared(resumeCommand),
 	fromShared(quitCommand),
 ];
 

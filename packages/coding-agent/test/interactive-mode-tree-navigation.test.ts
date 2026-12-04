@@ -1,11 +1,10 @@
-import { Container } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
-import type { StatusIndicator } from "../src/modes/interactive/components/status-indicator.ts";
 import type { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
-import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import type { CommandContext } from "../src/modes/shared/commands/context.ts";
+import { showTreeSelector } from "../src/modes/shared/commands/navigation-commands.ts";
 import { assistantMsg, userMsg } from "./utilities.ts";
 
 const busyMessage = "Wait for the current compaction or tree navigation to finish before navigating the session tree.";
@@ -15,11 +14,11 @@ function createTreeUI() {
 	const targetId = sessionManager.appendMessage(userMsg("first"));
 	sessionManager.appendMessage(assistantMsg("reply"));
 	let selector: TreeSelectorComponent | undefined;
-	const onEscape = vi.fn();
 	const ui = {
 		sessionManager,
 		settingsManager: SettingsManager.inMemory(),
 		session: {
+			sessionManager,
 			isStreaming: false,
 			isCompacting: false,
 			abort: vi.fn(async () => {
@@ -31,33 +30,29 @@ function createTreeUI() {
 				return { cancelled: false };
 			}),
 		},
-		defaultEditor: { onEscape },
-		editor: { getText: () => "", setText: vi.fn() },
-		chatContainer: new Container(),
-		isInitialized: true,
-		footer: { invalidate: vi.fn() },
-		ui: { terminal: { rows: 24, setProgress: vi.fn() }, requestRender: vi.fn() },
+		getEditorText: () => "",
+		setEditorText: vi.fn(),
+		terminalRows: () => 24,
+		requestRender: vi.fn(),
 		showSelector: (
 			create: (done: () => void) => { component: TreeSelectorComponent; focus: TreeSelectorComponent },
 		) => {
 			selector = create(vi.fn()).component;
 		},
-		showExtensionSelector: vi.fn(async () => "No summary"),
-		// Dispose newly created indicators so a failing regression cannot leak spinner timers.
-		showStatusIndicator: vi.fn((indicator: StatusIndicator) => indicator.dispose()),
+		select: vi.fn(async (_title: string, _options: string[]) => "No summary"),
+		pushEscapeHandler: vi.fn(() => () => {}),
+		showBranchSummaryIndicator: vi.fn(),
 		clearStatusIndicator: vi.fn(),
 		restoreQueuedMessagesToEditor: vi.fn(),
-		renderInitialMessages: vi.fn(),
+		reloadTranscript: vi.fn(),
 		showStatus: vi.fn(),
 		showError: vi.fn(),
 		flushCompactionQueue: vi.fn(async () => {}),
 	};
-	const showTreeSelector = Reflect.get(InteractiveMode.prototype, "showTreeSelector") as (this: typeof ui) => void;
-	showTreeSelector.call(ui);
+	showTreeSelector(ui as unknown as CommandContext);
 
 	return {
 		ui,
-		onEscape,
 		targetId,
 		async select() {
 			expect(selector).toBeDefined();
@@ -66,14 +61,14 @@ function createTreeUI() {
 	};
 }
 
-describe("InteractiveMode tree navigation availability", () => {
+describe("/tree navigation availability (shared by both frontends)", () => {
 	beforeEach(() => initTheme("dark"));
 
 	// Regression for #9178 / PR #9179: rejection must not replace the active operation's UI.
 	it.each(["Summarize", "No summary"])("preserves operation UI when choosing %s while busy", async (choice) => {
-		const { ui, onEscape, select } = createTreeUI();
+		const { ui, select } = createTreeUI();
 		const originalLeafId = ui.sessionManager.getLeafId();
-		ui.showExtensionSelector.mockImplementation(async () => {
+		ui.select.mockImplementation(async () => {
 			// Compaction or another navigation can start while the dialog is open.
 			ui.session.isCompacting = true;
 			return choice;
@@ -82,9 +77,9 @@ describe("InteractiveMode tree navigation availability", () => {
 		await select();
 
 		expect(ui.showError).toHaveBeenCalledWith(busyMessage);
-		expect(ui.showStatusIndicator).not.toHaveBeenCalled();
+		expect(ui.showBranchSummaryIndicator).not.toHaveBeenCalled();
 		expect(ui.clearStatusIndicator).not.toHaveBeenCalled();
-		expect(ui.defaultEditor.onEscape).toBe(onEscape);
+		expect(ui.pushEscapeHandler).not.toHaveBeenCalled();
 		expect(ui.session.navigateTree).not.toHaveBeenCalled();
 		expect(ui.session.abort).not.toHaveBeenCalled();
 		expect(ui.sessionManager.getLeafId()).toBe(originalLeafId);
@@ -93,7 +88,7 @@ describe("InteractiveMode tree navigation availability", () => {
 	it("allows navigation when compaction finishes while the dialog is open", async () => {
 		const { ui, targetId, select } = createTreeUI();
 		ui.session.isCompacting = true;
-		ui.showExtensionSelector.mockImplementation(async () => {
+		ui.select.mockImplementation(async () => {
 			ui.session.isCompacting = false;
 			return "No summary";
 		});
@@ -124,9 +119,9 @@ describe("InteractiveMode tree navigation availability", () => {
 	});
 
 	it("rechecks availability after the response abort settles", async () => {
-		const { ui, onEscape, select } = createTreeUI();
+		const { ui, select } = createTreeUI();
 		ui.session.isStreaming = true;
-		ui.showExtensionSelector.mockResolvedValue("Summarize");
+		ui.select.mockResolvedValue("Summarize");
 		ui.session.abort.mockImplementation(async () => {
 			ui.session.isStreaming = false;
 			ui.session.isCompacting = true;
@@ -136,9 +131,9 @@ describe("InteractiveMode tree navigation availability", () => {
 
 		expect(ui.session.abort).toHaveBeenCalledOnce();
 		expect(ui.showError).toHaveBeenCalledWith(busyMessage);
-		expect(ui.showStatusIndicator).not.toHaveBeenCalled();
+		expect(ui.showBranchSummaryIndicator).not.toHaveBeenCalled();
 		expect(ui.clearStatusIndicator).not.toHaveBeenCalled();
-		expect(ui.defaultEditor.onEscape).toBe(onEscape);
+		expect(ui.pushEscapeHandler).not.toHaveBeenCalled();
 		expect(ui.session.navigateTree).not.toHaveBeenCalled();
 	});
 });

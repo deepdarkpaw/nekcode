@@ -15,7 +15,7 @@
 
 import type { AppKeybinding } from "@earendil-works/pi-coding-agent/core/keybindings";
 import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
-import type { SharedCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
+import { cloneCommand, createForkCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
 import {
 	arminsayshiCommand,
 	changelogCommand,
@@ -25,30 +25,32 @@ import {
 	sessionCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/info";
 import {
+	modelCommand,
+	scopedModelsCommand,
+	thinkingCommand,
+	trustCommand,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
+import { resumeCommand, treeCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/navigation-commands";
+import {
 	compactCommand,
 	copyCommand,
+	debugCommand,
+	newCommand,
 	quitCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
+import { settingsCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/settings-command";
+import {
+	exportCommand,
+	importCommand,
+	shareCommand,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/transfer-commands";
 import type { AutocompleteItem, KeybindingsManager, SlashCommand } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
-import { cloneCommand } from "./clone.ts";
-import { debugCommand } from "./debug.ts";
-import { exportCommand } from "./export.ts";
-import { forkCommand } from "./fork.ts";
-import { importCommand } from "./import.ts";
+import { existingPathCompletion, fromShared, modelArgumentCompletions, thinkingArgumentCompletions } from "./common.ts";
 import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
-import { modelCommand } from "./model.ts";
-import { newCommand } from "./new.ts";
 import { reloadCommand } from "./reload.ts";
-import { resumeCommand } from "./resume.ts";
-import { scopedModelsCommand } from "./scoped-models.ts";
-import { settingsCommand } from "./settings.ts";
-import { shareCommand } from "./share.ts";
-import { thinkingCommand } from "./thinking.ts";
-import { treeCommand } from "./tree.ts";
-import { trustCommand } from "./trust.ts";
 
 /** A parsed command line. */
 export interface CommandInvocation {
@@ -81,43 +83,35 @@ export interface CommandDefinition {
 	run(ctx: ModeContext, invocation: CommandInvocation): void | Promise<void>;
 }
 
-/** A command implemented once for both frontends (modes/shared/commands). */
-function fromShared(command: SharedCommand): CommandDefinition {
-	return {
-		name: command.name,
-		acceptsArgs: command.acceptsArgs,
-		clearEditor: command.clearEditor,
-		...(command.hidden ? { hidden: true } : {}),
-		run: (ctx, invocation) => command.run(ctx.commandContext(), invocation),
-	};
-}
+/** OpenTUI clears the editor before opening the fork selector (the built-in TUI clears after). */
+const forkCommand = createForkCommand("before");
 
 /** All built-in commands, in autocomplete order. */
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
-	settingsCommand,
-	modelCommand,
-	treeCommand,
-	thinkingCommand,
-	scopedModelsCommand,
-	exportCommand,
-	importCommand,
-	shareCommand,
+	fromShared(settingsCommand),
+	fromShared(modelCommand, { getArgumentCompletions: modelArgumentCompletions }),
+	fromShared(treeCommand),
+	fromShared(thinkingCommand, { getArgumentCompletions: thinkingArgumentCompletions }),
+	fromShared(scopedModelsCommand),
+	fromShared(exportCommand, { getArgumentCompletions: (_ctx, prefix) => existingPathCompletion(prefix) }),
+	fromShared(importCommand),
+	fromShared(shareCommand),
 	fromShared(copyCommand),
 	fromShared(nameCommand),
 	fromShared(sessionCommand),
 	fromShared(changelogCommand),
 	fromShared(hotkeysCommand),
-	forkCommand,
-	cloneCommand,
-	trustCommand,
+	fromShared(forkCommand),
+	fromShared(cloneCommand),
+	fromShared(trustCommand),
 	loginCommand,
 	logoutCommand,
-	newCommand,
+	fromShared(newCommand),
 	fromShared(compactCommand),
-	resumeCommand,
+	fromShared(resumeCommand),
 	reloadCommand,
 	fromShared(quitCommand),
-	debugCommand,
+	fromShared(debugCommand),
 	fromShared(arminsayshiCommand),
 	fromShared(dementedelvesCommand),
 ];

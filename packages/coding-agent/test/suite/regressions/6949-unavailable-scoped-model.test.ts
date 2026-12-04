@@ -3,8 +3,9 @@ import { setKeybindings } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../../../src/core/keybindings.ts";
 import { ScopedModelsSelectorComponent } from "../../../src/modes/interactive/components/scoped-models-selector.ts";
-import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
+import type { CommandContext } from "../../../src/modes/shared/commands/context.ts";
+import { showScopedModelsSelector } from "../../../src/modes/shared/commands/model-commands.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
@@ -33,15 +34,14 @@ function createInteractiveContext(options: {
 		showSelector: (factory: (done: () => void) => { component: ScopedModelsSelectorComponent }) => {
 			selector = factory(() => {}).component;
 		},
-		updateAvailableProviderCount: vi.fn(),
-		ui: { requestRender: vi.fn() },
+		refreshChrome: vi.fn(),
+		requestRender: vi.fn(),
 	};
 	return { context, getAvailableSnapshot, getSelector: () => selector, setScopedModels };
 }
 
 async function showModelsSelector(context: object): Promise<void> {
-	const show = Reflect.get(InteractiveMode.prototype, "showModelsSelector") as (this: object) => Promise<void>;
-	await show.call(context);
+	showScopedModelsSelector(context as CommandContext);
 }
 
 describe("issue #6949 unavailable scoped models", () => {

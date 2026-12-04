@@ -65,9 +65,7 @@ describe("shareSession", () => {
 					}
 				},
 			},
-			ui: { setFocus() {}, requestRender() {} },
-			editorContainer: { clear() {}, addChild() {} },
-			editor: {},
+			showLoader: () => ({ signal: new AbortController().signal, onCancel() {}, close() {} }),
 			showStatus() {},
 			showError(message: string) {
 				errors.push(message);

@@ -15,13 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
-import {
-	APP_NAME,
-	APP_TITLE,
-	CONFIG_DIR_NAME,
-	getDebugLogPath,
-	NEK_VERSION,
-} from "@earendil-works/pi-coding-agent/config";
+import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -35,6 +29,7 @@ import type {
 	EditorFactory,
 	ExtensionRunner,
 	ExtensionUIContext,
+	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
@@ -60,6 +55,7 @@ import {
 } from "@earendil-works/pi-coding-agent/core/trust-manager";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
 import { BashExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/bash-execution";
+import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { BranchSummaryMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/branch-summary-message";
 import { CompactionSummaryMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/compaction-summary-message";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
@@ -122,6 +118,7 @@ import {
 	retryFailureNotice,
 	thinkingDropNotice,
 } from "@earendil-works/pi-coding-agent/modes/interactive/session-notices";
+import type { ShareLoader } from "@earendil-works/pi-coding-agent/modes/interactive/session-share";
 import { countAvailableProviders } from "@earendil-works/pi-coding-agent/modes/interactive/session-statistics";
 import {
 	getAvailableThemes,
@@ -137,6 +134,10 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
 import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
+import {
+	type DebugSnapshot,
+	writeDebugLog,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import {
 	EscapeHandlerStack,
 	type ReleaseEscapeHandler,
@@ -176,8 +177,8 @@ import {
 	setKeybindings,
 	Text,
 	TruncatedText,
+	type TUI,
 	type TuiMode,
-	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { BoxRenderable, CliRenderEvents, type CliRenderer, type KeyEvent, MouseButton } from "@opentui/core";
 import { ComponentHostRenderable } from "../bridge/component-host.ts";
@@ -191,6 +192,7 @@ import {
 	getBuiltinCommand,
 	runKeyAction,
 } from "../commands/registry.ts";
+import { openHosted } from "../selectors/hosted.ts";
 import { MODE_STARTUP_FLOWS } from "../startup/index.ts";
 import type { ModeStartupPhase } from "../startup/types.ts";
 import { createUiTheme, type UiTheme } from "../theme/ui-theme.ts";
@@ -2149,8 +2151,60 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			showStatus: (message) => this.showStatus(message),
 			showWarning: (message) => this.showWarning(message),
 			showError: (message) => this.showError(message),
-			clearStatusIndicator: () => this.clearStatusIndicator(),
+			clearStatusIndicator: (kind) => this.clearStatusIndicator(kind),
 			shutdown: () => this.shutdown(),
+			runtimeHost: this.runtimeHost,
+			confirm: (title, message) => this.dialogs.confirm({ title, message }),
+			showEditorLoader: (message) => this.showLoaderOverlay(message),
+			handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+			debugSnapshot: () => this.debugSnapshot(),
+			setEditorText: (text) => this.editor.setText(text),
+			showSelector: (create) => {
+				void openHosted<void>(this, (done) => create(() => done(undefined)));
+			},
+			refreshChrome: () => this.refreshChrome(),
+			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
+			createProjectTrustContext: (cwd) => this.createProjectTrustContext(cwd),
+			select: (title, options) => this.selectDialog(title, options),
+			editor: (title, prefill) => this.editorDialog(title, prefill),
+			pushEscapeHandler: (handler) => this.pushEscapeHandler(handler),
+			showBranchSummaryIndicator: () => this.showStatusIndicator({ kind: "branchSummary" }),
+			restoreQueuedMessagesToEditor: () => this.restoreQueuedMessagesToEditor(),
+			flushCompactionQueue: (options) => this.flushCompactionQueue(options),
+			reloadTranscript: () => this.transcript.rebuildFromSession(),
+			getEditorText: () => this.editor.getText(),
+			terminalRows: () => this.requireUi().renderer.height,
+			theme: this.theme,
+			getHideThinkingBlock: () => this.getHideThinkingBlock(),
+			getTuiMode: () => this.getTuiMode(),
+			switchTuiMode: (mode) => this.switchTuiMode(mode),
+			applySettingsChange: (effect) => {
+				if (effect === "hideThinkingBlock") this.setHideThinkingBlock(this.settingsManager.getHideThinkingBlock());
+				// Every other setting is read back by applySettings / the autocomplete and chrome refresh.
+				this.applySettings();
+				this.refreshAutocomplete();
+				this.refreshChrome();
+			},
+		};
+	}
+
+	/** A cancellable `BorderedLoader` in a modal overlay (the editor slot of the built-in TUI). */
+	private showLoaderOverlay(message: string): ShareLoader {
+		let loader!: BorderedLoader;
+		let close: () => void = () => {};
+		void this.showComponent<void>((done, tui) => {
+			loader = new BorderedLoader(tui as unknown as TUI, theme, message);
+			close = () => done(undefined);
+			return { component: loader, dispose: () => loader.dispose() };
+		});
+		return {
+			get signal() {
+				return loader.signal;
+			},
+			onCancel: (handler) => {
+				loader.onAbort = handler;
+			},
+			close: () => close(),
 		};
 	}
 
@@ -2591,27 +2645,18 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	/** Write the rendered screen and the session messages to the debug log. Returns its path. */
-	writeDebugLog(): string {
+	/** Terminal size and every rendered line (transcript and regions), for the debug log. */
+	private debugSnapshot(): DebugSnapshot {
 		const ui = this.requireUi();
-		const width = ui.renderer.width;
-		const height = ui.renderer.height;
-		const allLines = [...ui.transcript.renderedLines(), ...ui.regionHosts.flatMap((host) => [...host.renderedLines])];
-		const debugLogPath = getDebugLogPath();
-		const debugData = [
-			`Debug output at ${new Date().toISOString()}`,
-			`Terminal: ${width}x${height}`,
-			`Total lines: ${allLines.length}`,
-			"",
-			"=== All rendered lines with visible widths ===",
-			...allLines.map((line, index) => `[${index}] (w=${visibleWidth(line)}) ${JSON.stringify(line)}`),
-			"",
-			"=== Agent messages (JSONL) ===",
-			...this.session.messages.map((message) => JSON.stringify(message)),
-			"",
-		].join("\n");
-		fs.mkdirSync(path.dirname(debugLogPath), { recursive: true });
-		fs.writeFileSync(debugLogPath, debugData);
-		return debugLogPath;
+		return {
+			width: ui.renderer.width,
+			height: ui.renderer.height,
+			lines: [...ui.transcript.renderedLines(), ...ui.regionHosts.flatMap((host) => [...host.renderedLines])],
+		};
+	}
+
+	writeDebugLog(): string {
+		return writeDebugLog(this.debugSnapshot(), this.session.messages);
 	}
 
 	async runExternal<T>(task: () => Promise<T>): Promise<T> {
@@ -2647,15 +2692,36 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	// --- Extension UI ----------------------------------------------------------------------------
 
+	/** Pick one of `options` (extension `ui.select` and shared commands). */
+	private selectDialog(
+		title: string,
+		options: string[],
+		opts?: ExtensionUIDialogOptions,
+	): Promise<string | undefined> {
+		return this.dialogs.select({
+			title,
+			items: options.map((option) => ({ value: option, label: option })),
+			signal: opts?.signal,
+			timeoutMs: opts?.timeout,
+		});
+	}
+
+	/** Multi-line editor dialog with the external-editor key (extension `ui.editor` and shared commands). */
+	private editorDialog(title: string, prefill?: string): Promise<string | undefined> {
+		return this.dialogs.editor({
+			title,
+			prefill,
+			openExternalEditor: async (text) => {
+				const command = this.settingsManager.getExternalEditorCommand();
+				const result = await this.runExternal(() => editInExternalEditor({ command, content: text }));
+				return result.status === "complete" ? result.content : undefined;
+			},
+		});
+	}
+
 	private createExtensionUIContext(): ExtensionUIContext {
 		return {
-			select: (title, options, opts) =>
-				this.dialogs.select({
-					title,
-					items: options.map((option) => ({ value: option, label: option })),
-					signal: opts?.signal,
-					timeoutMs: opts?.timeout,
-				}),
+			select: (title, options, opts) => this.selectDialog(title, options, opts),
 			confirm: (title, message, opts) =>
 				this.dialogs.confirm({ title, message, signal: opts?.signal, timeoutMs: opts?.timeout }),
 			input: (title, placeholder, opts) =>
@@ -2685,16 +2751,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			pasteToEditor: (text) => this.currentEditor.handleInput(`\x1b[200~${text}\x1b[201~`),
 			setEditorText: (text) => this.currentEditor.setText(text),
 			getEditorText: () => this.currentEditor.getExpandedText?.() ?? this.currentEditor.getText(),
-			editor: (title, prefill) =>
-				this.dialogs.editor({
-					title,
-					prefill,
-					openExternalEditor: async (text) => {
-						const command = this.settingsManager.getExternalEditorCommand();
-						const result = await this.runExternal(() => editInExternalEditor({ command, content: text }));
-						return result.status === "complete" ? result.content : undefined;
-					},
-				}),
+			editor: (title, prefill) => this.editorDialog(title, prefill),
 			addAutocompleteProvider: (factory) => {
 				this.autocompleteProviderWrappers.push(factory);
 				this.setupAutocompleteProvider();
