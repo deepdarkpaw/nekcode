@@ -87,4 +87,42 @@ describe("RPC JSONL framing", () => {
 		expect(lines).toHaveLength(1);
 		expect(JSON.parse(lines[0])).toEqual(record);
 	});
+
+	/** Feed `chunks` (strings or buffers) to a reader and collect what it emits. */
+	async function read(chunks: Array<string | Buffer>, maxLineLength?: number) {
+		const lines: string[] = [];
+		const overflows: number[] = [];
+		const stream = Readable.from(chunks);
+		const done = new Promise<void>((resolve) => stream.on("end", resolve));
+		attachJsonlLineReader(stream, (line) => lines.push(line), {
+			maxLineLength,
+			onOverflow: (length) => overflows.push(length),
+		});
+		await done;
+		return { lines, overflows };
+	}
+
+	test("joins a record split over many chunks, including a UTF-8 character split across chunks", async () => {
+		const record = { text: "中文 😀 ".repeat(2000) };
+		const bytes = Buffer.from(serializeJsonLine(record));
+		const chunks: Buffer[] = [];
+		for (let offset = 0; offset < bytes.length; offset += 7) chunks.push(bytes.subarray(offset, offset + 7));
+		const { lines } = await read([...chunks, Buffer.from('{"next":true}\n')]);
+		expect(lines.map((line) => JSON.parse(line))).toEqual([record, { next: true }]);
+	});
+
+	test("emits several records of one chunk and a last record without LF", async () => {
+		const { lines } = await read(['{"a":1}\n{"b":2}\r\n{"c"', ":3}"]);
+		expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}']);
+	});
+
+	test("drops a record over the limit and resumes at the next one", async () => {
+		const big = `{"big":"${"x".repeat(100)}"}`;
+		const { lines, overflows } = await read([big.slice(0, 40), big.slice(40), '\n{"ok":1}\n', `${big}\n`], 64);
+		expect(lines).toEqual(['{"ok":1}']);
+		expect(overflows).toHaveLength(2);
+		expect(overflows[0]).toBeGreaterThan(64);
+		// An overflowing record left at the end is dropped too.
+		expect((await read(['{"ok":2}\n', big], 64)).lines).toEqual(['{"ok":2}']);
+	});
 });
