@@ -1782,6 +1782,8 @@ export class AgentSession {
 		} catch (error) {
 			errors.push(error);
 		}
+		// The engine is closed: no loop event reaches `agent.subscribe()` listeners any more.
+		this._agentListeners.clear();
 		for (const error of errors) {
 			runner.emitError({
 				extensionPath: "<durable>",

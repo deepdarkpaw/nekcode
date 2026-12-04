@@ -95,7 +95,17 @@ export class CommittedWriteError extends Error {
 	}
 }
 
-const stores = new Map<string, DurableSessionStore>();
+/**
+ * Stores of session paths in this process. A path keeps one store while anything uses it, so every `SessionManager`
+ * of a session shares its write queue and pin; the map itself holds stores weakly: a store lives while a manager holds
+ * it (see `SessionManager`) or while it is active (`activeStores`), and its key goes once it is collected.
+ */
+const stores = new Map<string, WeakRef<DurableSessionStore>>();
+/** Stores an engine pinned, or that open or write through a Harness: held until their last owner closed them. */
+const activeStores = new Set<DurableSessionStore>();
+const collectedStores = new FinalizationRegistry<string>((key) => {
+	if (stores.get(key)?.deref() === undefined) stores.delete(key);
+});
 
 function storeKey(path: string): string {
 	return process.platform === "win32" ? path.toLowerCase() : path;
@@ -113,7 +123,8 @@ function storeKey(path: string): string {
  */
 export class DurableSessionStore {
 	readonly path: string | undefined;
-	readonly host = new StoreHost();
+	/** What the engine pinning this store binds; a closed store gets a fresh host, dropping the engine's closures. */
+	host = new StoreHost();
 	#lock: SessionLock | undefined;
 	#memory: MemoryStorage | undefined;
 	#harness: Harness | undefined;
@@ -135,10 +146,11 @@ export class DurableSessionStore {
 	/** The store of a session database path in this process. */
 	static forPath(path: string): DurableSessionStore {
 		const key = storeKey(path);
-		let store = stores.get(key);
+		let store = stores.get(key)?.deref();
 		if (store === undefined) {
 			store = new DurableSessionStore(path);
-			stores.set(key, store);
+			stores.set(key, new WeakRef(store));
+			collectedStores.register(store, key);
 		}
 		return store;
 	}
@@ -150,8 +162,14 @@ export class DurableSessionStore {
 
 	/** Whether an engine in this process has `path` open. */
 	static isPinned(path: string): boolean {
-		const store = stores.get(storeKey(path));
+		const store = stores.get(storeKey(path))?.deref();
 		return store !== undefined && store.#pins > 0;
+	}
+
+	/** Whether the store of `path` is pinned, opening, or writing through a Harness, and so held by the process. */
+	static isActive(path: string): boolean {
+		const store = stores.get(storeKey(path))?.deref();
+		return store !== undefined && activeStores.has(store);
 	}
 
 	/**
@@ -187,6 +205,7 @@ export class DurableSessionStore {
 		if (this.path !== undefined && this.#lock === undefined)
 			this.#lock = acquireSessionLock(sessionLockPath(this.path));
 		this.#pins++;
+		if (this.path !== undefined) activeStores.add(this);
 		try {
 			await this.flush();
 			return await this.#open(context);
@@ -228,9 +247,28 @@ export class DurableSessionStore {
 		} finally {
 			this.#projection = undefined;
 			if (summaryFresh) this.#writeSidecar();
-			this.#lock?.release();
-			this.#lock = undefined;
+			try {
+				this.#lock?.release();
+				this.#lock = undefined;
+			} finally {
+				this.#retire();
+			}
 		}
+	}
+
+	/**
+	 * Once the last owner closed the store, drop what it bound and cached: the engine's host closures, the placement and
+	 * summary indexes (reread at the next write), and the process's strong hold, so a closed session's objects can go.
+	 */
+	#retire(): void {
+		if (this.#pins > 0 || this.#harness !== undefined || this.#opening !== undefined || this.#drain !== undefined)
+			return;
+		this.host = new StoreHost();
+		this.#placement = undefined;
+		this.#placementSeq = undefined;
+		this.#summary = undefined;
+		this.#projection = undefined;
+		activeStores.delete(this);
 	}
 
 	/** Throws a plain error only when nothing was committed; a failure after the commit is a `CommittedWriteError`. */

@@ -582,6 +582,7 @@ export class DurableEngine {
 		this.#closed = true;
 		try {
 			await this.#detach();
+			this.#listeners.clear();
 			if (this.#store === undefined) await this.harness.close(BACKGROUND_CONTEXT);
 		} finally {
 			if (this.#store !== undefined) await this.#store.unpin();

@@ -153,6 +153,11 @@ function readLocatedHeader(location: SessionLocation): { header: SessionHeader |
 export class SessionManager extends SessionTree {
 	/** In-memory sessions get durable storage only when an engine asks for it. */
 	#memoryStore: DurableSessionStore | undefined;
+	/**
+	 * Store of the session file this manager uses, held so it survives between writes (the process holds stores
+	 * weakly unless an engine has them pinned), with the file it belongs to.
+	 */
+	#fileStore: { readonly file: string; readonly store: DurableSessionStore } | undefined;
 	/** Committed projection indexes; discarded only at explicit session initialization/switch boundaries. */
 	#projection: SnapshotProjection | undefined;
 	#refreshedLeaf: string | null | undefined;
@@ -276,21 +281,26 @@ export class SessionManager extends SessionTree {
 
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
-			try {
-				this._writeAll();
-			} catch (error) {
-				// The session was written even though finishing the write failed: never write it whole again.
-				if (error instanceof CommittedWriteError) this.flushed = true;
-				throw error;
-			}
-			this.flushed = true;
+			this.#writeFirst();
 		} else {
-			DurableSessionStore.forPath(this.sessionFile).write([this.#plan(entry)]);
+			this.#storeOf(this.sessionFile).write([this.#plan(entry)]);
 		}
 	}
 
 	protected override _persistedDespite(error: unknown): boolean {
 		return error instanceof CommittedWriteError;
+	}
+
+	/** Write the whole session the first time. A write that committed before finishing failed still counts. */
+	#writeFirst(): void {
+		try {
+			this._writeAll();
+		} catch (error) {
+			// Never write the session whole a second time.
+			if (error instanceof CommittedWriteError) this.flushed = true;
+			throw error;
+		}
+		this.flushed = true;
 	}
 
 	protected _rewriteFile(): void {
@@ -301,7 +311,13 @@ export class SessionManager extends SessionTree {
 	/** Write the header and every entry to the session's store. */
 	private _writeAll(): void {
 		if (!this.sessionFile) return;
-		DurableSessionStore.forPath(this.sessionFile).write(this.#planAll());
+		this.#storeOf(this.sessionFile).write(this.#planAll());
+	}
+
+	/** The store of `file`, held while this manager uses that file. */
+	#storeOf(file: string): DurableSessionStore {
+		if (this.#fileStore?.file !== file) this.#fileStore = { file, store: DurableSessionStore.forPath(file) };
+		return this.#fileStore.store;
 	}
 
 	#planAll(): EntryPlan[] {
@@ -328,7 +344,7 @@ export class SessionManager extends SessionTree {
 		let changes: SessionSyncChanges = { entries: [], added: [], replaced: [], contextChanged: false };
 		const store = this.persist
 			? this.sessionFile && existsSync(this.sessionFile)
-				? DurableSessionStore.forPath(this.sessionFile)
+				? this.#storeOf(this.sessionFile)
 				: undefined
 			: this.#memoryStore;
 		if (store) {
@@ -382,7 +398,7 @@ export class SessionManager extends SessionTree {
 			await this.#memoryStore?.waitForWrites();
 			return;
 		}
-		if (this.sessionFile && this.flushed) await DurableSessionStore.forPath(this.sessionFile).waitForWrites();
+		if (this.sessionFile && this.flushed) await this.#storeOf(this.sessionFile).waitForWrites();
 	}
 
 	/** Resolve once every entry appended so far is durably written; appends are synchronous unless an engine runs. */
@@ -391,7 +407,7 @@ export class SessionManager extends SessionTree {
 			await this.#memoryStore?.flush();
 			return;
 		}
-		if (this.sessionFile && this.flushed) await DurableSessionStore.forPath(this.sessionFile).flush();
+		if (this.sessionFile && this.flushed) await this.#storeOf(this.sessionFile).flush();
 	}
 
 	/** Committed branch position for attaching or forking the engine at the selected pi entry. */
@@ -406,11 +422,7 @@ export class SessionManager extends SessionTree {
 	/** Read committed identity indexes only; never flush, refresh, parse a body, or create/write a session. */
 	hasCommittedEntry(piId: string): boolean {
 		if (this.#projection?.placement.durableIds.has(piId)) return true;
-		const store = this.persist
-			? this.sessionFile
-				? DurableSessionStore.forPath(this.sessionFile)
-				: undefined
-			: this.#memoryStore;
+		const store = this.persist ? (this.sessionFile ? this.#storeOf(this.sessionFile) : undefined) : this.#memoryStore;
 		return store?.conversationOf(piId) !== undefined;
 	}
 
@@ -432,11 +444,8 @@ export class SessionManager extends SessionTree {
 			return this.#memoryStore;
 		}
 		if (!this.sessionFile) throw new Error("Session has no file");
-		if (!this.flushed) {
-			this._writeAll();
-			this.flushed = true;
-		}
-		return DurableSessionStore.forPath(this.sessionFile);
+		if (!this.flushed) this.#writeFirst();
+		return this.#storeOf(this.sessionFile);
 	}
 
 	/**
