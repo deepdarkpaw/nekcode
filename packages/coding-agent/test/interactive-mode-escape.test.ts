@@ -10,6 +10,7 @@ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import type { CommandContext } from "../src/modes/shared/commands/context.ts";
 import { showTreeSelector } from "../src/modes/shared/commands/navigation-commands.ts";
 import { EscapeHandlerStack } from "../src/modes/shared/escape-stack.ts";
+import { createTranscriptState } from "../src/modes/shared/transcript-controller.ts";
 import { assistantMsg, userMsg } from "./utilities.ts";
 
 type Step = AgentSessionEvent | "escape";
@@ -31,7 +32,7 @@ async function drive(steps: Step[]): Promise<string[]> {
 		isInitialized: true,
 		escapeStack: new EscapeHandlerStack(),
 		footer: { invalidate() {} },
-		pendingTools: new Map(),
+		transcriptState: createTranscriptState(),
 		settingsManager: { getShowTerminalProgress: () => false },
 		ui: { requestRender() {}, terminal: { setProgress() {} } },
 		chatContainer: { clear() {}, addChild() {}, removeChild() {} },

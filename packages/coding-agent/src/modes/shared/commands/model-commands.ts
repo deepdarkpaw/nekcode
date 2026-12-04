@@ -14,7 +14,14 @@ import { ScopedModelsSelectorComponent } from "../../interactive/components/scop
 import { ThinkingSelectorComponent } from "../../interactive/components/thinking-selector.ts";
 import { TrustSelectorComponent } from "../../interactive/components/trust-selector.ts";
 import { refreshModelCatalogs } from "../../interactive/model-catalog-refresh.ts";
-import type { CommandContext, SharedCommand } from "./context.ts";
+import type {
+	CommandContext,
+	CommandDialogContext,
+	CommandSessionContext,
+	CommandSettingsContext,
+	CommandTranscriptContext,
+	SharedCommand,
+} from "./context.ts";
 
 /** How long /model and /scoped-models wait for a catalog refresh before using cached models. */
 const MODEL_REFRESH_TIMEOUT_MS = 15_000;
@@ -56,7 +63,10 @@ export const modelCommand: SharedCommand = {
 };
 
 /** Exact match among scoped or cached models; without scoped models, refresh the catalogs once. */
-export async function findExactModelMatch(ctx: CommandContext, searchTerm: string): Promise<Model<Api> | undefined> {
+export async function findExactModelMatch(
+	ctx: Pick<CommandContext, "session" | "showStatus" | "showWarning">,
+	searchTerm: string,
+): Promise<Model<Api> | undefined> {
 	const session = ctx.session;
 	const cachedModels =
 		session.scopedModels.length > 0
@@ -92,7 +102,10 @@ export async function findExactModelMatch(ctx: CommandContext, searchTerm: strin
 }
 
 /** The model selector; "save as default" also switches the current model. */
-export function showModelSelector(ctx: CommandContext, initialSearchInput?: string): void {
+export function showModelSelector(
+	ctx: CommandSessionContext & CommandTranscriptContext & CommandDialogContext & CommandSettingsContext,
+	initialSearchInput?: string,
+): void {
 	ctx.showSelector((done) => {
 		const selectModel = async (model: Model<Api>, persist: boolean) => {
 			try {
@@ -193,7 +206,12 @@ export const scopedModelsCommand: SharedCommand = {
 	run: (ctx) => showScopedModelsSelector(ctx),
 };
 
-export function showScopedModelsSelector(ctx: CommandContext): void {
+export function showScopedModelsSelector(
+	ctx: Pick<
+		CommandContext,
+		"session" | "settingsManager" | "refreshChrome" | "showSelector" | "showStatus" | "requestRender"
+	>,
+): void {
 	const session = ctx.session;
 	let availableModels = [...session.modelRuntime.getAvailableSnapshot()];
 	let availableModelIds = new Set(availableModels.map(modelId));

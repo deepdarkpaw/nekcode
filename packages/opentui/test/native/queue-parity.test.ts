@@ -20,7 +20,11 @@ function adapter(queue: Queued[], fail?: string) {
 		if (kind === fail) throw new Error("send failed");
 	};
 	const mode = {
-		compactionQueuedMessages: queue.map((message) => ({ ...message })),
+		promptState: {
+			compactionQueue: queue.map((message) => ({ ...message })),
+			pendingBash: [],
+			bashComponent: undefined,
+		},
 		editor,
 		currentEditor: editor,
 		session: {
@@ -73,8 +77,8 @@ describe("native queue adapter parity", () => {
 				await Reflect.get(OpenTuiMode.prototype, "flushCompactionQueue").call(right.mode, { willRetry });
 				await Promise.resolve();
 				expect(right.trace).toEqual(left.trace);
-				expect(right.mode.compactionQueuedMessages).toEqual([]);
-				expect(left.mode.compactionQueuedMessages).toEqual([]);
+				expect(right.mode.promptState.compactionQueue).toEqual([]);
+				expect(left.mode.promptState.compactionQueue).toEqual([]);
 				const deliveries = left.trace.filter(
 					(item) => Array.isArray(item) && ["prompt", "steer", "followUp"].includes(item[0]),
 				);
@@ -99,8 +103,8 @@ describe("native queue adapter parity", () => {
 			await Reflect.get(OpenTuiMode.prototype, "flushCompactionQueue").call(right.mode);
 			await Promise.resolve();
 			expect(right.trace).toEqual(left.trace);
-			expect(left.mode.compactionQueuedMessages).toEqual(queue);
-			expect(right.mode.compactionQueuedMessages).toEqual(queue);
+			expect(left.mode.promptState.compactionQueue).toEqual(queue);
+			expect(right.mode.promptState.compactionQueue).toEqual(queue);
 			expect(left.trace).toContainEqual(["error", "Failed to send queued messages: send failed"]);
 		});
 	test("restores duplicate inputs and draft in the same order and always routes abort", () => {
@@ -123,6 +127,6 @@ describe("native queue adapter parity", () => {
 		Reflect.get(InteractiveMode.prototype, "queueCompactionMessage").call(left.mode, "queued", "followUp");
 		Reflect.get(OpenTuiMode.prototype, "queueCompactionMessage").call(right.mode, "queued", "followUp");
 		expect(right.trace).toEqual(left.trace);
-		expect(right.mode.compactionQueuedMessages).toEqual([{ text: "queued", mode: "followUp" }]);
+		expect(right.mode.promptState.compactionQueue).toEqual([{ text: "queued", mode: "followUp" }]);
 	});
 });

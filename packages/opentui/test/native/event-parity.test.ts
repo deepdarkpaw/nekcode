@@ -84,11 +84,15 @@ function adapter(prototype: object) {
 			chatContainer: chat,
 			transcript: { chat, clear: chat.clear },
 			defaultEditor: {},
-			pendingTools: new Map([["call", tool]]),
-			entriesRenderedByBoundaryCompaction: new Set<string>(),
-			streamingComponent: {
-				updateContent: (message: { stopReason: string; errorMessage?: string }, streaming: boolean) =>
-					trace.push(["content", message.stopReason, message.errorMessage, streaming]),
+			transcriptState: {
+				pendingTools: new Map([["call", tool]]),
+				entriesRenderedByBoundaryCompaction: new Set<string>(),
+				streamingComponent: {
+					updateContent: (message: { stopReason: string; errorMessage?: string }, streaming: boolean) =>
+						trace.push(["content", message.stopReason, message.errorMessage, streaming]),
+				},
+				releaseRetryEscape: undefined,
+				releaseCompactionEscape: undefined,
 			},
 			session: {
 				retryAttempt: 2,
@@ -143,7 +147,7 @@ describe("native business-event adapter parity", () => {
 				},
 			]);
 			if (stopReason === "stop") expect(result.trace).toContainEqual(["complete"]);
-			else expect(result.mode.pendingTools.size).toBe(0);
+			else expect(result.mode.transcriptState.pendingTools.size).toBe(0);
 		});
 	test("streams arguments, starts execution, updates output and removes a finished tool", async () => {
 		const message = fauxAssistantMessage(fauxToolCall("read", { path: "file.ts" }, { id: "call" }));
@@ -169,7 +173,7 @@ describe("native business-event adapter parity", () => {
 				isError: false,
 			},
 		]);
-		expect(result.mode.pendingTools.size).toBe(0);
+		expect(result.mode.transcriptState.pendingTools.size).toBe(0);
 		expect(result.trace.filter((item) => Array.isArray(item) && item[0] === "started")).toHaveLength(1);
 	});
 	test("rebuilds around a compaction boundary and suppresses already rendered appended entries", async () => {
@@ -181,7 +185,7 @@ describe("native business-event adapter parity", () => {
 		expect(result.trace).toContainEqual(["add", "UserMessageComponent"]);
 		expect(result.trace).toContainEqual(["add", "CompactionSummaryMessageComponent"]);
 		// The appended entry was already rendered by the rebuild: its event is skipped exactly once.
-		expect(result.mode.entriesRenderedByBoundaryCompaction.size).toBe(0);
+		expect(result.mode.transcriptState.entriesRenderedByBoundaryCompaction.size).toBe(0);
 	});
 	for (const reason of ["manual", "threshold", "overflow"] as const)
 		test(`cancels and flushes once: ${reason}`, async () => {

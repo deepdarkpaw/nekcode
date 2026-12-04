@@ -22,11 +22,25 @@ export interface CommandChat {
 	addChild(component: Component): unknown;
 }
 
-export interface CommandContext {
+/** The session and the runtime that owns it. */
+export interface CommandSessionContext {
 	/** The current session; re-read after session switches. */
 	readonly session: AgentSession;
+	/** Owns the current session: new, import, fork, switch. */
+	readonly runtimeHost: AgentSessionRuntime;
 	readonly settingsManager: SettingsManager;
 	readonly keybindings: KeybindingsManager;
+	/** Trust prompts for a session that switches to another project directory. */
+	createProjectTrustContext(cwd: string): ProjectTrustContext;
+	/** Warn once per run when an Anthropic model uses subscription auth (unless disabled). */
+	maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api>): Promise<void>;
+	shutdown(): Promise<void>;
+	/** Report a fatal runtime error, record the crash, restore the terminal and exit. */
+	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
+}
+
+/** The transcript, notices and the status line. */
+export interface CommandTranscriptContext {
 	readonly chat: CommandChat;
 	/** TUI for components that animate or request renders themselves. */
 	readonly tui: TUI;
@@ -37,44 +51,45 @@ export interface CommandContext {
 	showError(message: string): void;
 	/** Clear the status indicator, or only when it is of `kind`. */
 	clearStatusIndicator(kind?: StatusIndicatorKind): void;
-	shutdown(): Promise<void>;
-	/** Owns the current session: new, import, fork, switch. */
-	readonly runtimeHost: AgentSessionRuntime;
-	/** Yes/No question; resolves false when dismissed. */
-	confirm(title: string, message: string): Promise<boolean>;
-	/** A cancellable loader in place of the editor until closed. */
-	showEditorLoader(message: string): ShareLoader;
-	/** Report a fatal runtime error, record the crash, restore the terminal and exit. */
-	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
+	/** Show the "summarizing branch" status indicator. */
+	showBranchSummaryIndicator(): void;
+	/** Clear the chat and render the current session again (after tree navigation). */
+	reloadTranscript(): void;
 	/** Terminal size and every rendered line, for the debug log. */
 	debugSnapshot(): DebugSnapshot;
-	/** Replace the prompt editor's text. */
-	setEditorText(text: string): void;
-	/** Show a selector component until it calls `done` (the editor slot, or a modal overlay). */
-	showSelector(create: (done: () => void) => SelectorHosting): void;
-	/** Update what shows session state: editor border (thinking level), footer, provider count. */
-	refreshChrome(): void;
-	/** Warn once per run when an Anthropic model uses subscription auth (unless disabled). */
-	maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api>): Promise<void>;
-	/** Trust prompts for a session that switches to another project directory. */
-	createProjectTrustContext(cwd: string): ProjectTrustContext;
+	/** Terminal height in rows. */
+	terminalRows(): number;
+}
+
+/** Dialogs and selectors. */
+export interface CommandDialogContext {
+	/** Yes/No question; resolves false when dismissed. */
+	confirm(title: string, message: string): Promise<boolean>;
 	/** Pick one of `options`; resolves undefined when dismissed. */
 	select(title: string, options: string[]): Promise<string | undefined>;
 	/** Multi-line text editor dialog; resolves undefined when dismissed. */
 	editor(title: string, prefill?: string): Promise<string | undefined>;
-	/** Route the interrupt key to `handler` until the returned function restores the previous one. */
-	pushEscapeHandler(handler: () => void): () => void;
-	/** Show the "summarizing branch" status indicator. */
-	showBranchSummaryIndicator(): void;
+	/** Show a selector component until it calls `done` (the editor slot, or a modal overlay). */
+	showSelector(create: (done: () => void) => SelectorHosting): void;
+	/** A cancellable loader in place of the editor until closed. */
+	showEditorLoader(message: string): ShareLoader;
+}
+
+/** The prompt editor, its queues and the interrupt key. */
+export interface CommandEditorContext {
+	getEditorText(): string;
+	/** Replace the prompt editor's text. */
+	setEditorText(text: string): void;
 	/** Move queued steering/follow-up messages back into the editor. */
 	restoreQueuedMessagesToEditor(): number;
 	/** Send messages queued while compacting or navigating. */
 	flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void>;
-	/** Clear the chat and render the current session again (after tree navigation). */
-	reloadTranscript(): void;
-	getEditorText(): string;
-	/** Terminal height in rows. */
-	terminalRows(): number;
+	/** Route the interrupt key to `handler` until the returned function restores the previous one. */
+	pushEscapeHandler(handler: () => void): () => void;
+}
+
+/** Display settings and the chrome that shows session state. */
+export interface CommandSettingsContext {
 	/** Theme selection and preview. */
 	readonly theme: CommandTheme;
 	getHideThinkingBlock(): boolean;
@@ -84,7 +99,17 @@ export interface CommandContext {
 	switchTuiMode(mode: TuiMode): boolean;
 	/** Apply a setting that /settings just saved; `undefined` for settings without a visible effect. */
 	applySettingsChange(effect: SettingsEffect | undefined): void;
+	/** Update what shows session state: editor border (thinking level), footer, provider count. */
+	refreshChrome(): void;
 }
+
+/** Everything a shared command may use; helpers take only the parts they need. */
+export interface CommandContext
+	extends CommandSessionContext,
+		CommandTranscriptContext,
+		CommandDialogContext,
+		CommandEditorContext,
+		CommandSettingsContext {}
 
 /** Theme control (the built-in TUI's theme controller; OpenTUI's ThemeApi). */
 export interface CommandTheme {

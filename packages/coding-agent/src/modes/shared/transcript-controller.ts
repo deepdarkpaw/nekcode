@@ -82,7 +82,7 @@ export function containerSink(container: Container): TranscriptSink {
 	};
 }
 
-/** Streaming and tool state the controller reads and updates (the modes keep the fields). */
+/** Streaming and tool state of the transcript; a mode holds one (`createTranscriptState`). */
 export interface TranscriptState {
 	readonly pendingTools: Map<string, ToolExecutionComponent>;
 	streamingComponent: AssistantMessageComponent | undefined;
@@ -93,11 +93,31 @@ export interface TranscriptState {
 	releaseCompactionEscape: (() => void) | undefined;
 }
 
+export function createTranscriptState(): TranscriptState {
+	return {
+		pendingTools: new Map(),
+		streamingComponent: undefined,
+		streamingMessage: undefined,
+		entriesRenderedByBoundaryCompaction: new Set(),
+		releaseRetryEscape: undefined,
+		releaseCompactionEscape: undefined,
+	};
+}
+
+/** Forget the streaming message and pending tools (the session was replaced). */
+export function resetTranscriptStreaming(state: TranscriptState): void {
+	state.streamingComponent = undefined;
+	state.streamingMessage = undefined;
+	state.pendingTools.clear();
+}
+
 export interface TranscriptHost {
 	readonly chat: TranscriptSink;
 	readonly state: TranscriptState;
 	/** TUI handed to components that animate or request renders themselves. */
 	readonly tui: TUI;
+	/** TUI handed to status indicators (OpenTUI: a channel that re-renders only the status line). */
+	readonly indicatorTui: TUI;
 	readonly session: AgentSession;
 	readonly sessionManager: SessionManager;
 	readonly settingsManager: SettingsManager;
@@ -300,7 +320,7 @@ export async function handleSessionEvent(host: TranscriptHost, event: AgentSessi
 			// Keep the editor active; submissions are queued during compaction.
 			state.releaseCompactionEscape?.();
 			state.releaseCompactionEscape = host.pushEscapeHandler(() => host.session.abortCompaction());
-			host.showStatusIndicator(new CompactionStatusIndicator(host.tui, event.reason));
+			host.showStatusIndicator(new CompactionStatusIndicator(host.indicatorTui, event.reason));
 			break;
 
 		case "compaction_end":
@@ -311,7 +331,9 @@ export async function handleSessionEvent(host: TranscriptHost, event: AgentSessi
 			// Escape cancels the retry; consecutive retries replace the handler instead of stacking.
 			state.releaseRetryEscape?.();
 			state.releaseRetryEscape = host.pushEscapeHandler(() => host.session.abortRetry());
-			host.showStatusIndicator(new RetryStatusIndicator(host.tui, event.attempt, event.maxAttempts, event.delayMs));
+			host.showStatusIndicator(
+				new RetryStatusIndicator(host.indicatorTui, event.attempt, event.maxAttempts, event.delayMs),
+			);
 			break;
 
 		case "auto_retry_end":
@@ -324,15 +346,17 @@ export async function handleSessionEvent(host: TranscriptHost, event: AgentSessi
 
 		case "summarization_retry_scheduled":
 			host.showError(event.errorMessage);
-			host.showStatusIndicator(new RetryStatusIndicator(host.tui, event.attempt, event.maxAttempts, event.delayMs));
+			host.showStatusIndicator(
+				new RetryStatusIndicator(host.indicatorTui, event.attempt, event.maxAttempts, event.delayMs),
+			);
 			break;
 
 		case "summarization_retry_attempt_start":
 			host.clearStatusIndicator("retry");
 			host.showStatusIndicator(
 				event.source === "branchSummary"
-					? new BranchSummaryStatusIndicator(host.tui)
-					: new CompactionStatusIndicator(host.tui, event.reason),
+					? new BranchSummaryStatusIndicator(host.indicatorTui)
+					: new CompactionStatusIndicator(host.indicatorTui, event.reason),
 			);
 			break;
 

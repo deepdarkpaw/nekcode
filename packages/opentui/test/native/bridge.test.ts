@@ -163,6 +163,22 @@ describe("ComponentHostRenderable", () => {
 		expect(await settle(ui)).toContain("changed w=30");
 	});
 
+	test("requestOwnRender re-renders only that host, without a facade render request", async () => {
+		ui = await createTestUi({ width: 40 });
+		const status = new LinesProbe(["status 1"]);
+		const block = new LinesProbe(["block"]);
+		const statusHost = host(ui, status);
+		host(ui, block);
+		await settle(ui);
+		const generation = ui.tui.renderGeneration;
+		const blockRenders = block.renders;
+		status.lines = ["tick 2"];
+		statusHost.requestOwnRender();
+		expect(await settle(ui)).toContain("tick 2");
+		expect(ui.tui.renderGeneration).toBe(generation);
+		expect(block.renders).toBe(blockRenders);
+	});
+
 	test("tui.invalidate() invalidates hosted components", async () => {
 		ui = await createTestUi();
 		const component = new ProbeComponent();

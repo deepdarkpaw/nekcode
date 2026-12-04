@@ -7,7 +7,7 @@
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../../core/defaults.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../../core/http-dispatcher.ts";
 import { type SettingsConfig, SettingsSelectorComponent } from "../../interactive/components/settings-selector.ts";
-import type { CommandContext, SharedCommand } from "./context.ts";
+import type { CommandContext, CommandSessionContext, CommandSettingsContext, SharedCommand } from "./context.ts";
 
 /**
  * A saved setting that changes what is on screen. The frontend applies it; settings that only
@@ -39,7 +39,11 @@ export const settingsCommand: SharedCommand = {
 	run: (ctx) => showSettingsSelector(ctx),
 };
 
-function settingsConfig(ctx: CommandContext): SettingsConfig {
+type SettingsCommandContext = CommandSessionContext &
+	CommandSettingsContext &
+	Pick<CommandContext, "showSelector" | "showStatus" | "requestRender">;
+
+function settingsConfig(ctx: SettingsCommandContext): SettingsConfig {
 	const settings = ctx.settingsManager;
 	const defaultProvider = settings.getDefaultProvider();
 	const defaultModelId = settings.getDefaultModel();
@@ -87,7 +91,7 @@ function settingsConfig(ctx: CommandContext): SettingsConfig {
 	};
 }
 
-export function showSettingsSelector(ctx: CommandContext): void {
+export function showSettingsSelector(ctx: SettingsCommandContext): void {
 	const settings = ctx.settingsManager;
 	const applied = (effect?: SettingsEffect) => ctx.applySettingsChange(effect);
 	/** Apply a per-model thinking level change to the session when it is for the current model. */

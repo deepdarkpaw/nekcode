@@ -13,8 +13,8 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { APP_NAME, APP_TITLE, CONFIG_DIR_NAME, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { APP_TITLE, CONFIG_DIR_NAME, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/agent-session";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent/core/agent-session-runtime";
 import type {
@@ -33,17 +33,15 @@ import {
 	type ReadonlyFooterDataProvider,
 } from "@earendil-works/pi-coding-agent/core/footer-data-provider";
 import { configureHttpDispatcher } from "@earendil-works/pi-coding-agent/core/http-dispatcher";
-import { type AppKeybinding, KeybindingsManager } from "@earendil-works/pi-coding-agent/core/keybindings";
+import { KeybindingsManager } from "@earendil-works/pi-coding-agent/core/keybindings";
 import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/resource-loader";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
-import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
 import {
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent/core/trust-manager";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/assistant-message";
-import type { BashExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/bash-execution";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/modes/interactive/components/bordered-loader";
 import { CustomEditor } from "@earendil-works/pi-coding-agent/modes/interactive/components/custom-editor";
 import { DynamicBorder } from "@earendil-works/pi-coding-agent/modes/interactive/components/dynamic-border";
@@ -51,9 +49,7 @@ import { FooterComponent } from "@earendil-works/pi-coding-agent/modes/interacti
 import {
 	formatKeyText,
 	keyDisplayText,
-	keyHint,
 	keyText,
-	rawKeyHint,
 } from "@earendil-works/pi-coding-agent/modes/interactive/components/keybinding-hints";
 import {
 	type MentionLinks,
@@ -67,17 +63,12 @@ import {
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
-import type { ToolExecutionComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/tool-execution";
 import { editInExternalEditor } from "@earendil-works/pi-coding-agent/modes/interactive/external-editor";
 import {
 	formatResumeCommand,
 	type InteractiveModeOptions,
 } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import type { InteractiveModeLike } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode-factory";
-import {
-	type MentionTarget,
-	withMentionCompletions,
-} from "@earendil-works/pi-coding-agent/modes/interactive/mention-autocomplete";
 import * as PendingInput from "@earendil-works/pi-coding-agent/modes/interactive/pending-input";
 import {
 	ANTHROPIC_SUBSCRIPTION_AUTH_WARNING,
@@ -96,6 +87,10 @@ import {
 	theme,
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
+import {
+	createAutocompleteProvider,
+	wrapAutocompleteProvider,
+} from "@earendil-works/pi-coding-agent/modes/shared/autocomplete";
 import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
 import {
 	type DebugSnapshot,
@@ -105,7 +100,7 @@ import {
 	EscapeHandlerStack,
 	type ReleaseEscapeHandler,
 } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
-import { ExpandableText, isExpandable } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
+import { isExpandable } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
 import {
 	bindExtensionShortcuts,
 	builtInCommandConflictDiagnostics,
@@ -133,7 +128,9 @@ import {
 	registerProcessLifecycleHandlers,
 	suspendToBackground,
 } from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
+import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/shared/loaded-resources";
 import {
+	createPromptInputState,
 	flushCompactionQueue,
 	flushPendingBash,
 	type PromptInputHost,
@@ -143,26 +140,26 @@ import {
 	submitFollowUp,
 	submitPrompt,
 } from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
+import { createStartupHeader } from "@earendil-works/pi-coding-agent/modes/shared/startup-header";
 import {
+	createTranscriptState,
 	handleSessionEvent,
 	renderSessionEntries,
+	resetTranscriptStreaming,
 	type TranscriptHost,
 } from "@earendil-works/pi-coding-agent/modes/shared/transcript-controller";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import { extensionForImageMimeType, readClipboardImage } from "@earendil-works/pi-coding-agent/utils/clipboard-image";
-import { parseGitUrl } from "@earendil-works/pi-coding-agent/utils/git";
 import { loadAllHighlightLanguages } from "@earendil-works/pi-coding-agent/utils/syntax-highlight";
 import { ensureTool, type ToolStatus } from "@earendil-works/pi-coding-agent/utils/tools-manager";
 import {
 	type AutocompleteProvider,
-	CombinedAutocompleteProvider,
 	type Component,
 	Container,
 	type EditorComponent,
 	type MarkdownTheme,
 	type OverlayHandle,
 	type OverlayOptions,
-	type SlashCommand,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -189,7 +186,6 @@ import { createUiTheme, type UiTheme } from "../theme/ui-theme.ts";
 import { DialogFrame } from "../ui/dialog-frame.ts";
 import { openDialog, showConfirmDialog, showEditorDialog, showInputDialog, showSelectDialog } from "../ui/dialogs.ts";
 import { OverlayStack } from "../ui/overlay-stack.ts";
-import { renderLoadedResources } from "./loaded-resources.ts";
 import {
 	type ComponentFactory,
 	type DialogApi,
@@ -217,8 +213,6 @@ const TERMINAL_PROGRESS_CLEAR = "\x1b]9;4;0\x07";
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 
 type DisposableComponent = Component & { dispose?(): void };
-
-type CompactionQueuedMessage = PendingInput.CompactionQueuedMessage;
 
 interface WorkingStatusEditor extends EditorComponent {
 	readonly embedWorkingStatus: boolean;
@@ -248,6 +242,8 @@ interface ModeUi {
 	readonly piOverlays: PiOverlayRegistry;
 	/** Hosts the editor slot (`editorContainer`); pi-tui keys go through it. */
 	readonly editorHost: ComponentHostRenderable;
+	/** Hosts the status line (status indicators that are not embedded in the editor). */
+	readonly statusHost: ComponentHostRenderable;
 	/** Pending, status, widget, editor, and footer region hosts (debug output). */
 	readonly regionHosts: readonly ComponentHostRenderable[];
 	readonly inputRouter: RawInputRouter;
@@ -302,22 +298,17 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined;
 	private hiddenThinkingLabel = DEFAULT_HIDDEN_THINKING_LABEL;
 	private readonly escapeStack = new EscapeHandlerStack();
-	private releaseCompactionEscape: ReleaseEscapeHandler | undefined;
-	private releaseRetryEscape: ReleaseEscapeHandler | undefined;
+	/** Streaming message, pending tool rows and summary escape handlers (shared transcript controller). */
+	private readonly transcriptState = createTranscriptState();
+	/** Deferred bash output and the compaction queue (shared prompt input). */
+	private readonly promptState = createPromptInputState();
 
 	// Transcript state.
-	private streamingComponent: AssistantMessageComponent | undefined;
-	private streamingMessage: AssistantMessage | undefined;
-	private readonly pendingTools = new Map<string, ToolExecutionComponent>();
-	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private toolOutputExpanded = false;
 	private hideThinkingBlock: boolean;
 	private outputPad: number;
 	private managedToolStatusStarted = false;
 	private readonly mermaidMarkdownTransformer: MarkdownTransformer;
-	private bashComponent: BashExecutionComponent | undefined;
-	private pendingBashComponents: BashExecutionComponent[] = [];
-	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
 
 	// Input and lifecycle state.
 	private isBashMode = false;
@@ -564,6 +555,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			piOverlays,
 			editorHost,
 			regionHosts,
+			statusHost: regionHosts[1] as ComponentHostRenderable,
 			inputRouter,
 			regular,
 		};
@@ -875,10 +867,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.transcript.resourcesContainer.clear();
 		this.transcript.clear();
 		this.pendingMessagesContainer.clear();
-		this.compactionQueuedMessages = [];
-		this.streamingComponent = undefined;
-		this.streamingMessage = undefined;
-		this.pendingTools.clear();
+		this.promptState.compactionQueue = [];
+		resetTranscriptStreaming(this.transcriptState);
 		this.renderInitialMessages();
 	}
 
@@ -908,51 +898,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			header.addChild(this.builtInHeader);
 			return;
 		}
-		const logo = theme.bold(theme.fg("accent", APP_NAME)) + theme.fg("dim", ` v${NEK_VERSION}`);
-		const hint = (keybinding: AppKeybinding, description: string) => keyHint(keybinding, description);
-		const expandedInstructions = [
-			hint("app.interrupt", "to interrupt"),
-			hint("app.clear", "to clear"),
-			rawKeyHint(`${keyText("app.clear")} twice`, "to exit"),
-			hint("app.exit", "to exit (empty)"),
-			hint("app.suspend", "to suspend"),
-			keyHint("tui.editor.deleteToLineEnd", "to delete to end"),
-			hint("app.thinking.cycle", "to cycle thinking level"),
-			rawKeyHint(`${keyText("app.model.cycleForward")}/${keyText("app.model.cycleBackward")}`, "to cycle models"),
-			hint("app.model.select", "to select model"),
-			hint("app.tools.expand", "to expand tools"),
-			hint("app.thinking.toggle", "to expand thinking"),
-			hint("app.editor.external", "for external editor"),
-			rawKeyHint("/", "for commands"),
-			rawKeyHint("!", "to run bash"),
-			rawKeyHint("!!", "to run bash (no context)"),
-			hint("app.message.followUp", "to queue follow-up"),
-			hint("app.message.dequeue", "to edit all queued messages"),
-			hint("app.clipboard.pasteImage", "to paste image (with text fallback)"),
-			rawKeyHint("drop files", "to attach"),
-		].join("\n");
-		const compactInstructions = [
-			hint("app.interrupt", "interrupt"),
-			rawKeyHint(`${keyText("app.clear")}/${keyText("app.exit")}`, "clear/exit"),
-			rawKeyHint("/", "commands"),
-			rawKeyHint("!", "bash"),
-			hint("app.tools.expand", "more"),
-		].join(theme.fg("muted", " · "));
-		const compactOnboarding = theme.fg(
-			"dim",
-			`Press ${keyText("app.tools.expand")} to show full startup help and loaded resources.`,
-		);
-		const onboarding = theme.fg(
-			"dim",
-			"nekcode can explain its own features and look up its docs. Ask it how to use or extend nekcode.",
-		);
-		this.builtInHeader = new ExpandableText(
-			() => `${logo}\n${compactInstructions}\n${compactOnboarding}\n\n${onboarding}`,
-			() => `${logo}\n${expandedInstructions}\n\n${onboarding}`,
-			this.getStartupExpansionState(),
-			1,
-			0,
-		);
+		this.builtInHeader = createStartupHeader(NEK_VERSION, this.getStartupExpansionState());
 		header.addChild(new Spacer(1));
 		header.addChild(this.customHeader ?? this.builtInHeader);
 		header.addChild(new Spacer(1));
@@ -966,6 +912,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		const showListing = (this.options.verbose ?? false) || !this.settingsManager.getQuietStartup();
 		renderLoadedResources(this.transcript.resourcesContainer, {
 			session: this.session,
+			cwd: this.sessionManager.getCwd(),
 			showListing,
 			showDiagnostics: true,
 			expanded: this.getStartupExpansionState(),
@@ -1002,73 +949,22 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	// --- Autocomplete and shortcuts ----------------------------------------------------------------
 
-	private getAutocompleteSourceTag(sourceInfo?: SourceInfo): string | undefined {
-		if (!sourceInfo) return undefined;
-		const scopePrefix = sourceInfo.scope === "user" ? "u" : sourceInfo.scope === "project" ? "p" : "t";
-		const source = sourceInfo.source.trim();
-		if (source === "auto" || source === "local" || source === "cli") return scopePrefix;
-		if (source.startsWith("npm:")) return `${scopePrefix}:${source}`;
-		const gitSource = parseGitUrl(source);
-		if (gitSource) {
-			const ref = gitSource.ref ? `@${gitSource.ref}` : "";
-			return `${scopePrefix}:git:${gitSource.host}/${gitSource.path}${ref}`;
-		}
-		return scopePrefix;
-	}
-
-	private prefixAutocompleteDescription(description: string | undefined, sourceInfo?: SourceInfo): string | undefined {
-		const sourceTag = this.getAutocompleteSourceTag(sourceInfo);
-		if (!sourceTag) return description;
-		return description ? `[${sourceTag}] ${description}` : `[${sourceTag}]`;
-	}
-
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
-		const slashCommands = builtinSlashCommands(this);
-		const templateCommands: SlashCommand[] = this.session.promptTemplates.map((template) => ({
-			name: template.name,
-			description: this.prefixAutocompleteDescription(template.description, template.sourceInfo),
-			...(template.argumentHint && { argumentHint: template.argumentHint }),
-		}));
-		const builtinNames = builtinCommandNames();
-		const extensionCommands: SlashCommand[] = this.session.extensionRunner
-			.getRegisteredCommands()
-			.filter((command) => !builtinNames.has(command.name))
-			.map((command) => ({
-				name: command.invocationName,
-				description: this.prefixAutocompleteDescription(command.description, command.sourceInfo),
-				getArgumentCompletions: command.getArgumentCompletions,
-			}));
-		const skillCommands: SlashCommand[] = [];
-		if (this.settingsManager.getEnableSkillCommands()) {
-			for (const skill of this.session.resourceLoader.getSkills().skills) {
-				skillCommands.push({
-					name: `skill:${skill.name}`,
-					description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
-				});
-			}
-		}
-		// `@skill:name` mentions are offered whether or not skills are registered as commands.
-		const skillMentions: MentionTarget[] = this.session.resourceLoader.getSkills().skills.map((skill) => ({
-			kind: "skill",
-			name: skill.name,
-			description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
-		}));
-		const provider = new CombinedAutocompleteProvider(
-			[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommands],
-			this.sessionManager.getCwd(),
-			this.fdPath,
-		);
-		return withMentionCompletions(provider, () => skillMentions);
+		return createAutocompleteProvider({
+			session: this.session,
+			settingsManager: this.settingsManager,
+			builtins: builtinSlashCommands(this),
+			reservedNames: builtinCommandNames(),
+			cwd: this.sessionManager.getCwd(),
+			fdPath: this.fdPath,
+		});
 	}
 
 	private setupAutocompleteProvider(): void {
-		let provider = this.createBaseAutocompleteProvider();
-		const triggerCharacters: string[] = [];
-		for (const wrapProvider of this.autocompleteProviderWrappers) {
-			provider = wrapProvider(provider);
-			triggerCharacters.push(...(provider.triggerCharacters ?? []));
-		}
-		if (triggerCharacters.length > 0) provider.triggerCharacters = [...new Set(triggerCharacters)];
+		const provider = wrapAutocompleteProvider(
+			this.createBaseAutocompleteProvider(),
+			this.autocompleteProviderWrappers,
+		);
 		this.autocompleteProvider = provider;
 		this.defaultEditor.setAutocompleteProvider(provider);
 		if (this.currentEditor !== this.defaultEditor) this.currentEditor.setAutocompleteProvider?.(provider);
@@ -1380,25 +1276,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			get pendingArea() {
 				return mode.pendingMessagesContainer;
 			},
-			bash: {
-				get component() {
-					return mode.bashComponent;
-				},
-				set component(component) {
-					mode.bashComponent = component;
-				},
-				get pending() {
-					return mode.pendingBashComponents;
-				},
-				set pending(components) {
-					mode.pendingBashComponents = components;
-				},
-			},
-			get compactionQueue() {
-				return mode.compactionQueuedMessages;
-			},
-			set compactionQueue(messages) {
-				mode.compactionQueuedMessages = messages;
+			get state() {
+				return mode.promptState;
 			},
 			editor: () => mode.currentEditor,
 			isExtensionCommand: (text) => mode.isExtensionCommand(text),
@@ -1459,8 +1338,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	// --- Queues ----------------------------------------------------------------------------------
 
 	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.compactionQueuedMessages);
-		this.compactionQueuedMessages = [];
+		const messages = PendingInput.collectPendingMessages(this.session.clearQueue(), this.promptState.compactionQueue);
+		this.promptState.compactionQueue = [];
 		return messages;
 	}
 
@@ -1504,40 +1383,14 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			get chat() {
 				return mode.transcript.chat;
 			},
-			state: {
-				get pendingTools() {
-					return mode.pendingTools;
-				},
-				get streamingComponent() {
-					return mode.streamingComponent;
-				},
-				set streamingComponent(component) {
-					mode.streamingComponent = component;
-				},
-				get streamingMessage() {
-					return mode.streamingMessage;
-				},
-				set streamingMessage(message) {
-					mode.streamingMessage = message;
-				},
-				get entriesRenderedByBoundaryCompaction() {
-					return mode.entriesRenderedByBoundaryCompaction;
-				},
-				get releaseRetryEscape() {
-					return mode.releaseRetryEscape;
-				},
-				set releaseRetryEscape(release) {
-					mode.releaseRetryEscape = release;
-				},
-				get releaseCompactionEscape() {
-					return mode.releaseCompactionEscape;
-				},
-				set releaseCompactionEscape(release) {
-					mode.releaseCompactionEscape = release;
-				},
+			get state() {
+				return mode.transcriptState;
 			},
 			get tui() {
 				return mode.tui as unknown as TUI;
+			},
+			get indicatorTui() {
+				return mode.statusTui;
 			},
 			get session() {
 				return mode.session;
@@ -1777,9 +1630,10 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	// --- ModeContext: working state --------------------------------------------------------------
 
 	showStatusIndicator(spec: StatusIndicatorSpec): void {
-		if (spec.kind === "compaction") this.setStatusIndicator(new CompactionStatusIndicator(this.tui, spec.reason));
-		else if (spec.kind === "branchSummary") this.setStatusIndicator(new BranchSummaryStatusIndicator(this.tui));
-		else this.setStatusIndicator(new RetryStatusIndicator(this.tui, spec.attempt, spec.maxAttempts, spec.delayMs));
+		const tui = this.statusTui;
+		if (spec.kind === "compaction") this.setStatusIndicator(new CompactionStatusIndicator(tui, spec.reason));
+		else if (spec.kind === "branchSummary") this.setStatusIndicator(new BranchSummaryStatusIndicator(tui));
+		else this.setStatusIndicator(new RetryStatusIndicator(tui, spec.attempt, spec.maxAttempts, spec.delayMs));
 	}
 
 	clearStatusIndicator(kind?: StatusIndicatorKind): void {
@@ -1790,6 +1644,18 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.statusContainer.clear();
 		this.setEditorWorkingStatusIndicator(undefined);
 		this.requestRender();
+	}
+
+	/**
+	 * The TUI handed to status indicators: their spinner ticks and countdowns re-render only the host that shows
+	 * them (the status line, or the editor when the indicator is embedded in its border), not every block.
+	 */
+	private readonly statusTui = { requestRender: () => this.requestStatusRender() } as unknown as TUI;
+
+	private requestStatusRender(): void {
+		const ui = this.ui;
+		if (!ui || this.stopped) return;
+		(this.activeWorkingIndicatorEmbedded ? ui.editorHost : ui.statusHost).requestOwnRender();
 	}
 
 	pushEscapeHandler(handler: () => void): ReleaseEscapeHandler {
@@ -1826,7 +1692,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			: undefined;
 		this.setStatusIndicator(
 			new WorkingStatusIndicator(
-				this.tui,
+				this.statusTui,
 				this.workingMessage ?? DEFAULT_WORKING_MESSAGE,
 				this.workingIndicatorOptions,
 				colorFn,
@@ -1868,7 +1734,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 				if (child instanceof AssistantMessageComponent) child.setHiddenThinkingLabel(this.hiddenThinkingLabel);
 			}
 		}
-		this.streamingComponent?.setHiddenThinkingLabel(this.hiddenThinkingLabel);
+		this.transcriptState.streamingComponent?.setHiddenThinkingLabel(this.hiddenThinkingLabel);
 		this.ui?.regular.replay();
 		this.requestRender();
 	}
@@ -1983,8 +1849,9 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		const ui = this.ui;
 		if (!ui) return true;
 		if (!this.transcriptReady) return true;
-		if (component === this.streamingComponent || component === this.bashComponent) return true;
-		for (const tool of this.pendingTools.values()) if (tool === component) return true;
+		if (component === this.transcriptState.streamingComponent || component === this.promptState.bashComponent)
+			return true;
+		for (const tool of this.transcriptState.pendingTools.values()) if (tool === component) return true;
 		return ui.transcript.isReplaceableStatus(component);
 	}
 
