@@ -1,10 +1,22 @@
+import { createRequire } from "node:module";
 import { Marked, type Token } from "@earendil-works/pi-tui";
-import { type MermaidArt, render, type Span } from "grok-mermaid";
+import type { MermaidArt, render, Span } from "grok-mermaid";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import type { MermaidRenderingMode } from "../../../core/settings-manager.ts";
 import type { Theme } from "../theme/theme.ts";
 
 const markdownParser = new Marked();
+let renderDiagram: typeof render | undefined;
+
+function renderMermaid(source: string) {
+	if (!renderDiagram) {
+		// Literal require keeps this synchronous renderer inside standalone bundles without evaluating it at startup.
+		const module: typeof import("grok-mermaid") =
+			typeof require === "function" ? require("grok-mermaid") : createRequire(import.meta.url)("grok-mermaid");
+		renderDiagram = module.render;
+	}
+	return renderDiagram(source);
+}
 
 interface MermaidTransformerOptions {
 	getMode: () => MermaidRenderingMode;
@@ -72,7 +84,7 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 			.lexer(markdown)
 			.map((token) => {
 				if (!isMermaid(token)) return token.raw;
-				const art = render(token.text);
+				const art = renderMermaid(token.text);
 				if (!art || art.width > context.availableWidth) return token.raw;
 				if (!context.isStreaming && art.warnings.length > 0) {
 					const suffix = art.warnings.length > 1 ? ` (+${art.warnings.length - 1} more)` : "";

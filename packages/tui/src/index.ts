@@ -98,7 +98,7 @@ export {
 	setKittyProtocolActive,
 } from "./keys.ts";
 // LaTeX rendering
-export { type RenderLatexOptions, renderLatex } from "./latex.ts";
+export { type RenderLatexOptions, renderLatex } from "./latex.lazy.ts";
 // Native platform integration
 export { getNativeClipboard, type NativeClipboard } from "./native-platform.ts";
 // Input buffering for batch splitting
