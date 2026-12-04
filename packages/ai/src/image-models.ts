@@ -19,21 +19,21 @@ type BuiltinImageModel<
 	TModelId extends ImageModelIds<TProvider>,
 > = Catalog[TProvider][TModelId] extends ImageModel<infer TApi extends ImageApi> ? ImageModel<TApi> : never;
 
-const imageModelsByProvider = new Map<string, Map<string, ImageModel<ImageApi>>>();
-for (const [provider, models] of Object.entries(IMAGE_MODELS)) {
-	const imageModels = new Map<string, ImageModel<ImageApi>>();
-	for (const model of Object.values(models as Record<string, ImageModel<ImageApi>>)) {
-		imageModels.set(model.id, model);
-	}
-	if (imageModels.size > 0) imageModelsByProvider.set(provider, imageModels);
-}
+// The generated tables expose enumerable ids without materializing the corresponding model payloads.
+const imageModelsByProvider = new Map(
+	Object.entries(IMAGE_MODELS).filter(([, table]) => Object.keys(table).length > 0),
+) as ReadonlyMap<string, Record<string, ImageModel<ImageApi>>>;
 
 /** @deprecated Static catalog read. Use `getBuiltinImageModel` from "@earendil-works/pi-ai/providers/all" or `Models.getModelOfType("image", ...)`. */
 export function getImageModel<TProvider extends BuiltinImageProvider, TModelId extends ImageModelIds<TProvider>>(
 	provider: TProvider,
 	modelId: TModelId,
 ): BuiltinImageModel<TProvider, TModelId> {
-	return imageModelsByProvider.get(provider)?.get(modelId as string) as BuiltinImageModel<TProvider, TModelId>;
+	const models = imageModelsByProvider.get(provider);
+	return (models && Object.hasOwn(models, modelId) ? models[modelId as string] : undefined) as BuiltinImageModel<
+		TProvider,
+		TModelId
+	>;
 }
 
 /** @deprecated Static catalog read. Use `Models.getProviders()`. */
@@ -46,5 +46,5 @@ export function getImageModels<TProvider extends BuiltinImageProvider>(
 	provider: TProvider,
 ): BuiltinImageModel<TProvider, ImageModelIds<TProvider>>[] {
 	const models = imageModelsByProvider.get(provider);
-	return models ? (Array.from(models.values()) as BuiltinImageModel<TProvider, ImageModelIds<TProvider>>[]) : [];
+	return models ? (Object.values(models) as BuiltinImageModel<TProvider, ImageModelIds<TProvider>>[]) : [];
 }

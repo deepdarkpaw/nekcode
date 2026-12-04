@@ -23,10 +23,7 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 	const id = options.id ?? "radius";
 	const name = options.name ?? "Radius";
 	const gateway = normalizeRadiusGatewayUrl(options.gateway ?? DEFAULT_RADIUS_GATEWAY);
-	const baselineModels: Model<"pi-messages">[] =
-		gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
-			? Object.values(RADIUS_MODELS).map((model) => ({ ...model, provider: id }))
-			: [];
+	let baselineModels: Model<"pi-messages">[] | undefined;
 	let dynamicModels = getRadiusModels(id, undefined);
 	const streams = piMessagesApi();
 
@@ -38,6 +35,10 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway }) }),
 		},
 		getModels: () => {
+			baselineModels ??=
+				gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
+					? Object.values(RADIUS_MODELS).map((model) => ({ ...model, provider: id }))
+					: [];
 			const merged = [...baselineModels];
 			for (const model of dynamicModels) {
 				const index = merged.findIndex((entry) => entry.id === model.id);

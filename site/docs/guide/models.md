@@ -12,7 +12,7 @@ nek 通过**服务商（provider）**访问**模型（model）**。内置的服�
 | OpenAI / Anthropic / Google 兼容的接口（中转、Ollama、vLLM、LM Studio 等） | 写进 `models.json`，见 [配置兼容接口](#compatible-endpoint) |
 | 需要自定义协议或登录流程的服务 | 编写服务商扩展，见 [自定义服务商](/develop/custom-provider) |
 
-nek 自带一份模型目录（服务商、模型 ID、能力、上下文长度、价格），可以在 [pi.dev/models](https://pi.dev/models) 浏览。联网启动时最多每 4 小时刷新一次；离线或设置了 `NEK_OFFLINE=1` 时使用缓存的数据。
+nek 自带一份模型目录（服务商、模型 ID、能力、上下文长度、价格），可以在 [pi.dev/models](https://pi.dev/models) 浏览。模型详情按服务商读取；列出服务商名称不需要读完整目录。联网启动时最多每 4 小时刷新一次；离线或设置了 `NEK_OFFLINE=1` 时使用缓存的数据。源码开发者如果已有 `packages/ai/src/providers/data/` 的完整 JSON 和清单，可在仓库根目录运行 `npm run generate:model-index` 离线重建索引，再用 `npm run check:model-data` 检查。
 
 如果 `models.json` 校验失败，`Invalid models.json schema` 下会列出字段位置。比如 `providers.local.models.0.id: missing` 表示第一个模型缺少 ID，`expected number, got string` 表示数字被写成了字符串。配置文件不会像工具调用参数那样自动转换类型。
 

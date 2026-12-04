@@ -1007,9 +1007,9 @@ export interface CreateProviderOptions<TApi extends Api = Api> {
 	auth: ProviderAuth;
 	/**
 	 * Static baseline models of every type (empty for purely dynamic providers).
-	 * Models without `type` are chat models.
+	 * Models without `type` are chat models. A synchronous loader is called once on first catalog access.
 	 */
-	models: readonly ProviderModel<TApi>[];
+	models: readonly ProviderModel<TApi>[] | (() => readonly ProviderModel<TApi>[]);
 	/**
 	 * Fetch a dynamic model overlay of every type. createProvider restores and
 	 * publishes it transactionally and drops models of unknown types.
@@ -1057,10 +1057,12 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		throw new Error(`Provider ${input.id}: at least one of "api", "images", or "classifiers" is required.`);
 	}
 
-	const baselineModels = input.models;
+	const baseline = input.models;
+	let baselineModels: readonly ProviderModel<TApi>[] | undefined;
 	let dynamicModels: readonly ProviderModel<TApi>[] = [];
 	const fetchModels = input.fetchModels;
 	const currentModels = (): readonly ProviderModel<TApi>[] => {
+		baselineModels ??= typeof baseline === "function" ? baseline() : baseline;
 		const merged = [...baselineModels];
 		for (const model of dynamicModels) {
 			const index = merged.findIndex(

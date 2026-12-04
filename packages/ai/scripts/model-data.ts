@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { modelIndexSource, modelShardSource } from "./model-index.ts";
 
 export const MODEL_DATA_SCHEMA_VERSION = 6;
 export const MODEL_DATA_MANIFEST_FILE = ".manifest.json";
@@ -302,5 +303,13 @@ export function validateModelDataDirectory(structure: ModelDataStructure, dataDi
 
 export function validateGeneratedModelData(packageRoot: string): void {
 	const structure = readModelDataStructure(packageRoot);
-	validateModelDataDirectory(structure, join(packageRoot, "src", "providers", "data"));
+	const providersDir = join(packageRoot, "src", "providers");
+	const dataDir = join(providersDir, "data");
+	validateModelDataDirectory(structure, dataDir);
+	for (const id of Object.keys(structure)) {
+		const groups = JSON.parse(readFileSync(join(dataDir, `${id}.json`), "utf8"));
+		for (const [path, expected] of [[join(dataDir, `${id}.index.cjs`), modelIndexSource(id, groups)], [join(providersDir, `${id}.models.ts`), modelShardSource(id)]]) {
+			if (!existsSync(path) || readFileSync(path, "utf8").replaceAll("\r\n", "\n") !== expected) throw new Error(`Missing or stale catalog index: ${path}. Run npm run generate:model-index in packages/ai (offline).`);
+		}
+	}
 }

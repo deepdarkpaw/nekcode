@@ -13,15 +13,16 @@ const generatedCatalogDataDir = join(process.cwd(), "packages/ai/src/providers/d
 const generatedCatalogDataPlugin = {
 	name: "generated-model-catalog",
 	setup(build) {
-		build.onResolve({ filter: /^\.\/data\/[^/]+\.json$/ }, (args) => {
+		build.onResolve({ filter: /^\.\/(?:data\/)?[^/]+\.(?:json|index\.cjs)$/ }, (args) => {
 			const path = resolve(dirname(args.importer), args.path);
 			if (dirname(path) !== generatedCatalogDataDir || existsSync(path)) return;
 			return { path, namespace: "empty-generated-model-catalog" };
 		});
-		build.onLoad({ filter: /.*/, namespace: "empty-generated-model-catalog" }, () => ({
-			contents: "{}",
-			loader: "json",
-		}));
+		build.onLoad({ filter: /.*/, namespace: "empty-generated-model-catalog" }, ({path}) => {
+			if (!path.endsWith(".index.cjs")) return { contents: "{}", loader: "json" };
+			const file = normalizePath(path).split("/").at(-1).replace(/\.index\.cjs$/, ".json");
+			return { contents: `exports.groups = []; exports.read = () => require(${JSON.stringify(`./${file}`)});`, loader: "js", resolveDir: generatedCatalogDataDir };
+		});
 	},
 };
 
@@ -121,9 +122,10 @@ try {
 	const catalogInputs = Array.from(contributingInputs).filter((input) =>
 		normalizePath(input).includes("packages/ai/src/providers/data/"),
 	);
-	if (catalogInputs.length !== 1 || !normalizePath(catalogInputs[0]).endsWith("/anthropic.json")) {
+	const expectedCatalogFiles = ["anthropic.json", "anthropic.index.cjs"];
+	if (catalogInputs.length !== expectedCatalogFiles.length || !expectedCatalogFiles.every(file => catalogInputs.some(path => normalizePath(path).endsWith(`/${file}`)))) {
 		throw new Error(
-			`Agent selective-provider bundle catalogs: expected only anthropic.json, found ${catalogInputs.join(", ") || "none"}`,
+			`Agent selective-provider bundle catalogs: expected only anthropic.json and its read index, found ${catalogInputs.join(", ") || "none"}`,
 		);
 	}
 
