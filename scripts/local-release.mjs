@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { installCodingAgentConsumer, packReleasePackages, smokeTestCodingAgentConsumer } from "./coding-agent-consumer.mjs";
 
 const packages = [
+	{ directory: "packages/schema", name: "@earendil-works/pi-schema" },
 	{ directory: "packages/chord", name: "@earendil-works/chord" },
 	{ directory: "packages/mcp", name: "@earendil-works/pi-mcp" },
 	{ directory: "packages/ai", name: "@earendil-works/pi-ai" },
