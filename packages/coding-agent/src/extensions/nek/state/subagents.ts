@@ -19,26 +19,41 @@ function readRecord(value: unknown, id: string): SubagentRecord | undefined {
 	return record as SubagentRecord;
 }
 
+const CHILD_TOOLS = ["subagent", "await", "stop_subagent"];
+
+/**
+ * The child snapshots one persisted entry carries, unvalidated: the details of `subagent`, `await`, and
+ * `stop_subagent` results and of `nek.subagent_notice` messages, whether stored as a message or projected from the
+ * durable log as a top-level `custom_message`. These details are written by the runtime; tool arguments, written by
+ * the model, never count.
+ */
+export function subagentFacts(entry: SessionEntry): object[] {
+	let details: unknown;
+	if (entry.type === "message") {
+		const message = entry.message;
+		if (message.role === "toolResult") {
+			if (!CHILD_TOOLS.includes(message.toolName)) return [];
+		} else if (message.role !== "custom" || message.customType !== "nek.subagent_notice") {
+			return [];
+		}
+		details = message.details;
+	} else if (entry.type === "custom_message" && entry.customType === "nek.subagent_notice") {
+		details = entry.details;
+	} else {
+		return [];
+	}
+	if (typeof details !== "object" || details === null) return [];
+	const { subagent, subagents, running } = details as { subagent?: unknown; subagents?: unknown; running?: unknown };
+	return [subagent, ...(Array.isArray(subagents) ? subagents : []), ...(Array.isArray(running) ? running : [])].filter(
+		(fact): fact is object => typeof fact === "object" && fact !== null,
+	);
+}
+
 /** Latest saved child snapshot on this branch, including await/stop results and completion notices. */
 export function findBranchSubagentRecord(entries: readonly SessionEntry[], id: string): SubagentRecord | undefined {
 	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index];
-		if (entry.type !== "message") continue;
-		const message = entry.message;
-		if (message.role === "toolResult") {
-			if (!["subagent", "await", "stop_subagent"].includes(message.toolName)) continue;
-		} else if (message.role !== "custom" || message.customType !== "nek.subagent_notice") {
-			continue;
-		}
-		if (typeof message.details !== "object" || message.details === null) continue;
-		const details = message.details as { subagent?: unknown; subagents?: unknown; running?: unknown };
-		const candidates = [
-			details.subagent,
-			...(Array.isArray(details.subagents) ? details.subagents : []),
-			...(Array.isArray(details.running) ? details.running : []),
-		];
-		for (const candidate of candidates) {
-			const record = readRecord(candidate, id);
+		for (const fact of subagentFacts(entries[index]!)) {
+			const record = readRecord(fact, id);
 			if (record) return record;
 		}
 	}

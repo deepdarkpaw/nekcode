@@ -11,6 +11,7 @@ import {
 import { isSessionLocked, readSessionLockOwner, sessionLockPath } from "../../../core/durable/lock.ts";
 import { projectRecord } from "../../../core/durable/session-format.ts";
 import type { SessionEntry } from "../../../core/session-entries.ts";
+import { subagentFacts } from "../../../extensions/nek/state/subagents.ts";
 import { resolvePath } from "../../../utils/paths.ts";
 import type { GuiContext } from "./context.ts";
 import type {
@@ -36,7 +37,6 @@ const SECRET = randomBytes(32);
 const DEFAULT_BYTES = 1024 * 1024;
 const MAX_TOOL_ANCHORS = 256;
 const MAX_PAGE_ENTRIES = 2000;
-const CHILD_TOOLS = ["subagent", "await", "stop_subagent"];
 type Turn = { id: string; start: number; header: number; end: number; userEntryId: string | null };
 type Token = {
 	session: string;
@@ -376,27 +376,7 @@ function children(view: View): Map<string, RpcHistorySubagentRecord> {
 	let indexBytes = 0;
 	for (let position = 0; position < view.branch.length; position++) {
 		const entry = view.branch[position].entry;
-		const message =
-			entry.type === "message"
-				? (entry.message as unknown as Record<string, unknown>)
-				: entry.type === "custom_message"
-					? { role: "custom", customType: entry.customType, details: entry.details }
-					: undefined;
-		if (!message) continue;
-		if (
-			message.role === "toolResult"
-				? !CHILD_TOOLS.includes(String(message.toolName))
-				: message.role !== "custom" || message.customType !== "nek.subagent_notice"
-		)
-			continue;
-		const details = message.details as Record<string, unknown> | undefined;
-		if (!details) continue;
-		for (const raw of [
-			details.subagent,
-			...(Array.isArray(details.subagents) ? details.subagents : []),
-			...(Array.isArray(details.running) ? details.running : []),
-		]) {
-			if (!raw || typeof raw !== "object") continue;
+		for (const raw of subagentFacts(entry)) {
 			const fact = raw as Record<string, unknown>;
 			if (
 				typeof fact.id !== "string" ||

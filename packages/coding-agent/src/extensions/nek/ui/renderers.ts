@@ -4,12 +4,13 @@
  * Row headers use display names, never function names: `<display name> <primary argument> <muted metadata>`.
  */
 
-import { Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import type { ToolDefinition, ToolRenderContext, ToolRenderResultOptions } from "../../../core/extensions/types.ts";
 import { getTextOutput } from "../../../core/tools/render-utils.ts";
 import { renderDiff } from "../../../modes/interactive/components/diff.ts";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { TruncatedLines } from "../../../modes/interactive/components/truncated-lines.ts";
 import { getMarkdownTheme, type Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { PlanData, TodoListData } from "../types.ts";
 import { renderTodoLines } from "./todo-widget.ts";
@@ -36,15 +37,15 @@ function switchTarget(args: unknown): string | undefined {
 export const switchModeRenderers: SwitchModeRenderers = {
 	renderCall(args, theme) {
 		const target = switchTarget(args);
-		return new LinesComponent([
+		return new TruncatedLines([
 			toolTitle("Mode", theme) + (target ? theme.fg("accent", ` ${target === "plan" ? "Plan" : "Agent"}`) : ""),
 		]);
 	},
 	renderResult(result, _options, theme, context) {
 		const output = getTextOutput(result, context.showImages).trim();
-		if (context.isError) return new LinesComponent([theme.fg("error", output)]);
+		if (context.isError) return new TruncatedLines([theme.fg("error", output)]);
 		const compact = output.split("\n\n", 1)[0] || "Mode switch complete.";
-		return new LinesComponent([theme.fg("toolOutput", compact)]);
+		return new TruncatedLines([theme.fg("toolOutput", compact)]);
 	},
 };
 
@@ -107,19 +108,6 @@ export const askQuestionRenderers: AskQuestionRenderers = {
 };
 
 /** A block of pre-styled lines truncated to the render width on each frame. */
-class LinesComponent extends Container {
-	private readonly lines: readonly string[];
-
-	constructor(lines: readonly string[]) {
-		super();
-		this.lines = lines;
-	}
-
-	override render(width: number): string[] {
-		return this.lines.map((line) => truncateToWidth(line, width, ""));
-	}
-}
-
 type CreatePlanRenderers = Pick<ToolDefinition<TSchema, PlanData>, "renderShell" | "renderCall" | "renderResult">;
 
 /** Include the saved summary and implementation todos in the document under review. */
@@ -148,17 +136,17 @@ export const createPlanRenderers: CreatePlanRenderers = {
 	renderCall(args: unknown, theme, context) {
 		if (!context.isPartial) return new Container();
 		const name = typeof args === "object" && args !== null && "name" in args ? args.name : undefined;
-		return new LinesComponent([
+		return new TruncatedLines([
 			theme.style(" PLAN ", { fg: "borderAccent", bold: true, inverse: true }) +
 				(typeof name === "string" ? ` ${theme.fg("text", name)}` : ""),
 		]);
 	},
 	renderResult(result, _options, theme, context) {
 		const output = getTextOutput(result, context.showImages).trim();
-		if (context.isError) return new LinesComponent([` ${theme.fg("error", output)}`]);
+		if (context.isError) return new TruncatedLines([` ${theme.fg("error", output)}`]);
 		const details = result.details;
 		if (!details || typeof details.markdown !== "string" || typeof details.plan?.revision !== "number") {
-			return new LinesComponent([
+			return new TruncatedLines([
 				` ${theme.fg(
 					context.isPartial ? "muted" : "error",
 					context.isPartial ? "Saving plan..." : "Saved plan snapshot is missing.",
@@ -167,7 +155,7 @@ export const createPlanRenderers: CreatePlanRenderers = {
 		}
 		const record = details.plan;
 		const view = new Container();
-		view.addChild(new LinesComponent([planHeading(record.name, record.revision, theme)]));
+		view.addChild(new TruncatedLines([planHeading(record.name, record.revision, theme)]));
 		if (record.overview.trim()) view.addChild(new Text(theme.fg("muted", record.overview.trim()), 0, 0));
 		return view;
 	},
@@ -184,7 +172,7 @@ function updatePlanExplanation(args: unknown): string | undefined {
 
 /**
  * Collapse a long diff to a preview plus a hint. `renderDiff` colors the lines and handles context keywords; the
- * returned block is truncated per line by `LinesComponent`.
+ * returned block is truncated per line by `TruncatedLines`.
  */
 export function updatePlanDiffLines(diff: string, expanded: boolean, theme: Theme): string[] {
 	if (!diff) return [theme.fg("muted", "No changes to the plan.")];
@@ -206,16 +194,16 @@ export const updatePlanRenderers: UpdatePlanRenderers = {
 	renderCall(args, theme, context) {
 		if (!context.isPartial) return new Container();
 		const explanation = updatePlanExplanation(args);
-		return new LinesComponent([
+		return new TruncatedLines([
 			toolTitle("Plan update", theme) + (explanation ? ` ${theme.fg("text", explanation)}` : ""),
 		]);
 	},
 	renderResult(result, options, theme, context) {
 		const output = getTextOutput(result, context.showImages).trim();
-		if (context.isError) return new LinesComponent([theme.fg("error", output)]);
+		if (context.isError) return new TruncatedLines([theme.fg("error", output)]);
 		const details = result.details;
 		if (!details || typeof details.diff !== "string" || typeof details.plan?.revision !== "number") {
-			return new LinesComponent([
+			return new TruncatedLines([
 				theme.fg(
 					context.isPartial ? "muted" : "error",
 					context.isPartial ? "Saving plan..." : "Saved plan update is missing.",
@@ -229,7 +217,7 @@ export const updatePlanRenderers: UpdatePlanRenderers = {
 			...updatePlanDiffLines(details.diff, options.expanded, theme),
 		];
 		const view = new Container();
-		view.addChild(new LinesComponent(lines));
+		view.addChild(new TruncatedLines(lines));
 		if (options.expanded) {
 			view.addChild(new Spacer(1));
 			view.addChild(new Markdown(formatPlanDocument(details), 1, 0, getMarkdownTheme()));

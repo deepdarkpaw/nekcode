@@ -229,7 +229,7 @@ function getRegistry(wiring: SubagentWiring): SubagentRegistry {
 	wiring.registry ??= new SubagentRegistry(
 		wiring.nek.config.subagent,
 		() => deliverIdleNotices(wiring),
-		(record) => onSubagentChange(wiring, record),
+		(record, activity) => onSubagentChange(wiring, record, activity),
 	);
 	return wiring.registry;
 }
@@ -313,24 +313,36 @@ function deliverIdleNotices(wiring: SubagentWiring): void {
 	}
 }
 
-/** Emit one subagent update immediately or after the remaining 100 ms throttle window. */
-function onSubagentChange(wiring: SubagentWiring, record: SubagentRecord): void {
+/**
+ * Publish one subagent update (widget, `nek.state`, `nek.subagent`). Activity-only updates of a child are merged into
+ * at most one per 100 ms window, before any of that work; status, usage, and detach changes publish at once and carry
+ * the latest activity with them.
+ */
+function onSubagentChange(wiring: SubagentWiring, record: SubagentRecord, activity: boolean): void {
+	if (activity) {
+		const wait = (wiring.lastRpcEventAt.get(record.id) ?? 0) + 100 - Date.now();
+		if (wait > 0) {
+			if (!wiring.rpcTimers.has(record.id)) {
+				wiring.rpcTimers.set(
+					record.id,
+					setTimeout(() => publishSubagent(wiring, record), wait),
+				);
+			}
+			return;
+		}
+	}
+	publishSubagent(wiring, record);
+}
+
+function publishSubagent(wiring: SubagentWiring, record: SubagentRecord): void {
+	clearTimeout(wiring.rpcTimers.get(record.id));
+	wiring.rpcTimers.delete(record.id);
+	// A finished child publishes nothing more until it runs again: forget its window.
+	if (record.status === "running") wiring.lastRpcEventAt.set(record.id, Date.now());
+	else wiring.lastRpcEventAt.delete(record.id);
 	syncSubagentStatus(wiring);
 	wiring.nek.emitState();
-	const now = Date.now();
-	const last = wiring.lastRpcEventAt.get(record.id) ?? 0;
-	const elapsed = now - last;
-	const emit = () => {
-		wiring.rpcTimers.delete(record.id);
-		wiring.lastRpcEventAt.set(record.id, Date.now());
-		wiring.nek.emitSubagent(record);
-	};
-	if (elapsed >= 100) {
-		emit();
-		return;
-	}
-	if (wiring.rpcTimers.has(record.id)) return;
-	wiring.rpcTimers.set(record.id, setTimeout(emit, 100 - elapsed));
+	wiring.nek.emitSubagent(record);
 }
 
 /** Refresh the running-subagent widget above the editor; removes it when nothing is running in the background. */

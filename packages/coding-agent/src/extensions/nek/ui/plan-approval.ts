@@ -123,25 +123,38 @@ function createApprovalView(
 	});
 	list.onSelect = (item) => done(options.find((option) => option.choice === item.value)?.choice);
 	list.onCancel = () => done(undefined);
+	// Kept across renders: each re-wraps only when its text changes.
+	const heading = new Text("", 1, 0);
+	const title = new Text("", 1, 0);
+	const description = new Text("", 1, 0);
+	const transcriptHint = new Text("", 1, 0);
+	const keyHints = new Text("", 1, 0);
 	return {
 		render(width) {
 			if (width <= 0) return [];
 			const border = theme.fg("borderAccent", "─".repeat(width));
 			const selected = options.find((option) => option.choice === list.getSelectedItem()?.value);
-			const hints = `${keyHint("tui.select.up", "")}${keyHint("tui.select.down", "choose")}  ${keyHint("tui.select.confirm", "select")}  ${keyHint("tui.select.cancel", "dismiss")}`;
+			heading.setText(planHeading(snapshot.plan.name, snapshot.plan.revision, theme));
+			title.setText(theme.style(IMPLEMENT_TITLE, { fg: "borderAccent", bold: true }));
+			description.setText(theme.fg("muted", selected?.description ?? ""));
+			transcriptHint.setText(theme.fg("dim", PLAN_APPROVAL_TRANSCRIPT_HINT));
+			keyHints.setText(
+				`${keyHint("tui.select.up", "")}${keyHint("tui.select.down", "choose")}  ${keyHint("tui.select.confirm", "select")}  ${keyHint("tui.select.cancel", "dismiss")}`,
+			);
 			return [
 				border,
-				...new Text(planHeading(snapshot.plan.name, snapshot.plan.revision, theme), 1, 0).render(width),
-				...new Text(theme.style(IMPLEMENT_TITLE, { fg: "borderAccent", bold: true }), 1, 0).render(width),
+				...heading.render(width),
+				...title.render(width),
 				...list.render(width),
-				...new Text(theme.fg("muted", selected?.description ?? ""), 1, 0).render(width),
-				...new Text(theme.fg("dim", PLAN_APPROVAL_TRANSCRIPT_HINT), 1, 0).render(width),
-				...new Text(hints, 1, 0).render(width),
+				...description.render(width),
+				...transcriptHint.render(width),
+				...keyHints.render(width),
 				border,
 			].map((line) => truncateToWidth(line, width, ""));
 		},
 		invalidate() {
 			list.invalidate();
+			for (const text of [heading, title, description, transcriptHint, keyHints]) text.invalidate();
 		},
 		handleInput(data) {
 			list.handleInput(data);

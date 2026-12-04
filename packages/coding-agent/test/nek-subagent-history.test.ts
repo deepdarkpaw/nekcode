@@ -52,6 +52,26 @@ describe("saved subagent lookup", () => {
 		expect(child.status).toBe("running");
 	});
 
+	it("reads completion notices projected from the durable log as custom_message entries", () => {
+		// session-format projects the host's notice messages to top-level custom_message entries.
+		const projected: SessionEntry = {
+			id: "notice",
+			parentId: "result",
+			timestamp: new Date(2000).toISOString(),
+			type: "custom_message",
+			customType: "nek.subagent_notice",
+			content: "done",
+			display: true,
+			details: toStrictJson({ subagent: { ...child, status: "completed", finalText: "answer" } }),
+		};
+		expect(findBranchSubagentRecord([original, projected], child.id)).toMatchObject({
+			status: "completed",
+			finalText: "answer",
+		});
+		const unrelated: SessionEntry = { ...projected, customType: "other.notice" };
+		expect(findBranchSubagentRecord([original, unrelated], child.id)).toMatchObject({ status: "running" });
+	});
+
 	it("reads completion notices and ignores unrelated tools, malformed details and other ids", () => {
 		const notice: SessionEntry = {
 			...original,

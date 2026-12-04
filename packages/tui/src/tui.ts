@@ -326,6 +326,7 @@ type OverlayFocusRestorePolicy = "clear" | "preserve";
 export class Container implements Component {
 	children: Component[] = [];
 	private mouseLayout?: { width: number; children: Array<{ component: Component; height: number }> };
+	private renderCache?: { width: number; children: Component[]; childLines: string[][]; lines: string[] };
 
 	addChild(component: Component): void {
 		this.children.push(component);
@@ -370,19 +371,60 @@ export class Container implements Component {
 		return undefined;
 	}
 
+	/**
+	 * Renders the children and joins their lines. While the children and the arrays they return stay the same, and
+	 * neither those arrays nor the joined one changed in place, it returns the joined array of the last render.
+	 * Callers must not change a returned array in place; a change is detected and costs a full join.
+	 */
 	render(width: number): string[] {
+		const cache = this.renderCache;
+		const children = this.children;
+		let rendered: string[][] | undefined;
+		let reusable =
+			cache !== undefined &&
+			cache.width === width &&
+			cache.children.length === children.length &&
+			this.mouseLayout?.width === width;
+		for (let index = 0; index < children.length; index++) {
+			const child = children[index]!;
+			const childLines = child.render(width);
+			if (reusable && child === cache!.children[index] && childLines === cache!.childLines[index]) continue;
+			if (reusable) {
+				reusable = false;
+				rendered = cache!.childLines.slice(0, index);
+			}
+			rendered ??= [];
+			rendered.push(childLines);
+		}
+		if (reusable && joinedLinesUnchanged(cache!.childLines, cache!.lines)) return cache!.lines;
+		// Still undefined: the joined lines changed in place, or there are no children.
+		rendered ??= reusable ? cache!.childLines : [];
 		const lines: string[] = [];
 		const mouseChildren: Array<{ component: Component; height: number }> = [];
-		for (const child of this.children) {
-			const childLines = child.render(width);
-			mouseChildren.push({ component: child, height: childLines.length });
+		for (let index = 0; index < children.length; index++) {
+			const childLines = rendered[index]!;
+			mouseChildren.push({ component: children[index]!, height: childLines.length });
 			for (const line of childLines) {
 				lines.push(line);
 			}
 		}
 		this.mouseLayout = { width, children: mouseChildren };
+		this.renderCache = { width, children: children.slice(), childLines: rendered, lines };
 		return lines;
 	}
+}
+
+/** Whether `lines` is still the concatenation of `childLines`: nobody changed either in place. */
+function joinedLinesUnchanged(childLines: readonly (readonly string[])[], lines: readonly string[]): boolean {
+	let offset = 0;
+	for (const child of childLines) {
+		if (offset + child.length > lines.length) return false;
+		for (let index = 0; index < child.length; index++) {
+			if (child[index] !== lines[offset + index]) return false;
+		}
+		offset += child.length;
+	}
+	return offset === lines.length;
 }
 
 /**
