@@ -6,7 +6,12 @@
  */
 
 import { existsSync, rmSync, statSync } from "node:fs";
-import { isSessionLocked, readSessionLockOwner, sessionLockPath } from "../../../core/durable/lock.ts";
+import {
+	isSessionLocked,
+	primeSessionLocks,
+	readSessionLockOwner,
+	sessionLockPath,
+} from "../../../core/durable/lock.ts";
 import { sidecarPath } from "../../../core/durable/session-sidecar.ts";
 import { projectSnapshot, readSessionSnapshot } from "../../../core/durable/session-snapshot.ts";
 import {
@@ -63,7 +68,10 @@ export async function listSessions(
 		? await SessionManager.listAllMetadata(ctx.configuredSessionDir)
 		: await SessionManager.listMetadata(cwd, ctx.configuredSessionDir);
 	const limit = command.limit === undefined ? DEFAULT_SESSION_LIMIT : Math.max(1, Math.floor(command.limit));
-	return infos.slice(0, limit).map(toSessionSummary);
+	const listed = infos.slice(0, limit);
+	// One probe for every holder, instead of one blocking probe per holder while summarizing.
+	await primeSessionLocks(listed.map((info) => resolvePath(info.path)));
+	return listed.map(toSessionSummary);
 }
 
 /**
