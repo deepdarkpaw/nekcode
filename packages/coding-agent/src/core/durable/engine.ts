@@ -592,11 +592,12 @@ export class DurableEngine {
 		this.#closed = true;
 		try {
 			await this.#detach();
-			this.#listeners.clear();
 			if (this.#store === undefined) await this.harness.close(BACKGROUND_CONTEXT);
 		} finally {
 			if (this.#store !== undefined) await this.#store.unpin();
 			else this.#lock?.release();
+			// Events still in flight while closing (an aborted run's settlement) must reach listeners first.
+			this.#listeners.clear();
 		}
 	}
 
