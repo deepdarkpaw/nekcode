@@ -5,7 +5,7 @@ import {
 	type EntryRecord,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
-import type { SyncSqliteConnection } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { SyncSqliteConnection, SyncSqliteStatement } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { FileEntry, SessionEntry, SessionHeader } from "../session-entries.ts";
 import { derivedEntryId, hasStoredEntry, projectRecord, SESSION_HEADER_KIND } from "./session-format.ts";
 import { openSqlite } from "./sqlite.ts";
@@ -52,24 +52,52 @@ export function readSessionSnapshot(path: string): SessionSnapshot {
 
 /** Two indexed range reads in one SQLite snapshot; document-only commits return no historical rows. */
 export function readSnapshotDelta(path: string, water: SnapshotWater): SessionSnapshot {
-	const db = openDatabase(path);
+	const reader = new SnapshotReader(path);
 	try {
-		db.exec("BEGIN");
-		const conversations = (
-			db
-				.prepare("SELECT record FROM conversations WHERE id > ? ORDER BY id")
-				.all(water.conversationId) as RecordRow[]
-		).map((row) => JSON.parse(row.record) as ConversationRecord);
-		const entries = (
-			db.prepare("SELECT record FROM entries WHERE id > ? ORDER BY id").all(water.entryId) as RecordRow[]
-		).map((row) => JSON.parse(row.record) as EntryRecord);
-		const { next_seq: nextSeq } = db.prepare("SELECT next_seq FROM durable_metadata WHERE singleton = 1").get() as {
-			next_seq: number;
-		};
-		db.exec("COMMIT");
-		return { conversations, entries, nextSeq };
+		return reader.readDelta(water);
 	} finally {
-		db.close();
+		reader.close();
+	}
+}
+
+/**
+ * A read-only connection with prepared delta queries, reused for many reads while a session stays pinned. Every read
+ * is still its own short SQLite snapshot transaction, so it sees each commit made before it started.
+ */
+export class SnapshotReader {
+	readonly #db: SyncSqliteConnection;
+	readonly #conversations: SyncSqliteStatement;
+	readonly #entries: SyncSqliteStatement;
+	readonly #nextSeq: SyncSqliteStatement;
+
+	constructor(path: string) {
+		this.#db = openDatabase(path);
+		try {
+			this.#conversations = this.#db.prepare("SELECT record FROM conversations WHERE id > ? ORDER BY id");
+			this.#entries = this.#db.prepare("SELECT record FROM entries WHERE id > ? ORDER BY id");
+			this.#nextSeq = this.#db.prepare("SELECT next_seq FROM durable_metadata WHERE singleton = 1");
+		} catch (error) {
+			this.#db.close();
+			throw error;
+		}
+	}
+
+	/** One snapshot read. A failed read may leave its transaction open: close the reader then, never reuse it. */
+	readDelta(water: SnapshotWater): SessionSnapshot {
+		this.#db.exec("BEGIN");
+		const conversations = (this.#conversations.all(water.conversationId) as RecordRow[]).map(
+			(row) => JSON.parse(row.record) as ConversationRecord,
+		);
+		const entries = (this.#entries.all(water.entryId) as RecordRow[]).map(
+			(row) => JSON.parse(row.record) as EntryRecord,
+		);
+		const { next_seq: nextSeq } = this.#nextSeq.get() as { next_seq: number };
+		this.#db.exec("COMMIT");
+		return { conversations, entries, nextSeq };
+	}
+
+	close(): void {
+		this.#db.close();
 	}
 }
 

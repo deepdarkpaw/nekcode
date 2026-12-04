@@ -24,29 +24,32 @@ export function createToolSearchExtension(options: { sourceWaitMs?: number } = {
 		let syncing = false;
 		const sync = (): void => {
 			if (syncing) return;
-			const registered = pi.getAllTools();
+			let registered = pi.getAllTools();
 			const search = registered.find(isToolSearchTool);
 			if (!search || search.exposure === "hidden") return;
 			syncing = true;
 			try {
-				const active = pi.getActiveTools();
-				const deferred = registered.filter((tool) => tool.exposure === "deferred" && !active.includes(tool.name));
+				let nextActive = pi.getActiveTools();
+				let active = new Set(nextActive);
+				const isInactiveDeferred = (tool: (typeof registered)[number]) =>
+					tool.exposure === "deferred" && !active.has(tool.name);
 				const pending = getPendingDeferredSources(pi.events);
 				const sources = new Map<string, ToolNamespace>(
 					pending.map((source) => [source.namespace.name, source.namespace]),
 				);
-				for (const tool of deferred) {
-					if (tool.namespace) sources.set(tool.namespace.name, tool.namespace);
+				for (const tool of registered) {
+					if (tool.namespace && isInactiveDeferred(tool)) sources.set(tool.namespace.name, tool.namespace);
 				}
 				const description = createToolSearchDescription([...sources.values()]);
 				if (description !== definition.description) {
 					definition.description = description;
 					pi.registerTool({ ...definition });
+					// Registering refreshes the registry, which may change the tools and the active set: read them again.
+					registered = pi.getAllTools();
+					nextActive = pi.getActiveTools();
+					active = new Set(nextActive);
 				}
-				const nextActive = pi.getActiveTools();
-				const hasDeferred = pi
-					.getAllTools()
-					.some((tool) => tool.exposure === "deferred" && !nextActive.includes(tool.name));
+				const hasDeferred = registered.some(isInactiveDeferred);
 				const hasPending = getPendingDeferredSources(pi.events).length > 0;
 				const enabled = nextActive.includes(definition.name);
 				if ((hasDeferred || hasPending) && !enabled) pi.setActiveTools([...nextActive, definition.name]);

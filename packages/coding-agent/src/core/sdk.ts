@@ -9,11 +9,18 @@ import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
 import { CacheWarmer } from "./cache-warmer.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import { markRuntimeStreamFunction } from "./durable/models.ts";
+import {
+	cacheContextIsCurrent,
+	emitProviderResponse,
+	emitProviderStreamEvent,
+	providerRequestSettings,
+	transformProviderHeaders,
+	transformProviderPayload,
+} from "./durable/provider-hooks.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
 import { convertToLlm } from "./messages.ts";
 import { findInitialModel } from "./model-resolver.ts";
 import { ModelRuntime } from "./model-runtime.ts";
-import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader } from "./resource-loader.ts";
 import { getDefaultSessionDir, SessionManager } from "./session-manager.ts";
@@ -316,68 +323,28 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		requestModel: Model<any>,
 		options: ModelsSimpleStreamOptions = {},
 	): ModelsSimpleStreamOptions => {
-		const providerRetrySettings = settingsManager.getProviderRetrySettings();
-		const httpIdleTimeoutMs = settingsManager.getHttpIdleTimeoutMs();
-		const effectiveTimeoutMs = httpIdleTimeoutMs === 0 ? 2147483647 : httpIdleTimeoutMs;
+		const settings = providerRequestSettings(settingsManager);
 		const headerRunner = extensionRunnerRef.current;
 		return {
 			...options,
-			timeoutMs: options.timeoutMs ?? providerRetrySettings.timeoutMs ?? effectiveTimeoutMs,
-			websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settingsManager.getWebSocketConnectTimeoutMs(),
-			maxRetries: options.maxRetries ?? providerRetrySettings.maxRetries,
-			maxRetryDelayMs: options.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
-			onPayload: options.onPayload ?? transformProviderPayload,
+			timeoutMs: options.timeoutMs ?? settings.timeoutMs,
+			websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settings.websocketConnectTimeoutMs,
+			maxRetries: options.maxRetries ?? settings.maxRetries,
+			maxRetryDelayMs: options.maxRetryDelayMs ?? settings.maxRetryDelayMs,
+			onPayload: options.onPayload ?? transformPayload,
 			onResponse: options.onResponse ?? handleProviderResponse,
 			onProviderStreamEvent: options.onProviderStreamEvent ?? handleProviderStreamEvent,
-			transformHeaders: async (requestHeaders) => {
-				const headers = mergeProviderAttributionHeaders(requestModel, settingsManager, requestHeaders);
-				return headerRunner?.hasHandlers("before_provider_headers")
-					? headerRunner.emitBeforeProviderHeaders(headers ?? {})
-					: (headers ?? {});
-			},
+			transformHeaders: (requestHeaders) =>
+				transformProviderHeaders(headerRunner, settingsManager, requestModel, requestHeaders),
 		};
 	};
-	const transformProviderPayload = async (payload: unknown) => {
-		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("before_provider_request")) return payload;
-		return runner.emitBeforeProviderRequest(payload);
-	};
-	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response) => {
-		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("after_provider_response")) return;
-		await runner.emit({
-			type: "after_provider_response",
-			status: response.status,
-			headers: response.headers,
-		});
-	};
-	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = async (
+	const transformPayload = (payload: unknown) => transformProviderPayload(extensionRunnerRef.current, payload);
+	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = (response) =>
+		emitProviderResponse(extensionRunnerRef.current, response);
+	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = (
 		data,
 		requestModel,
-	) => {
-		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("provider_stream_event")) return;
-		await runner.emit({
-			data,
-			type: "provider_stream_event",
-			provider: requestModel.provider,
-			api: requestModel.api,
-			model: requestModel.id,
-		});
-	};
-	const cacheContextIsCurrent = (requestModel: Model<any>) => {
-		const messages = agent.state.messages;
-		return () => {
-			const currentModel = agent.state.model;
-			const currentMessages = agent.state.messages;
-			return (
-				currentModel.provider === requestModel.provider &&
-				currentModel.id === requestModel.id &&
-				messages.length <= currentMessages.length &&
-				messages.every((message, index) => currentMessages[index] === message)
-			);
-		};
-	};
+	) => emitProviderStreamEvent(extensionRunnerRef.current, data, requestModel);
 
 	const agent = new Agent({
 		initialState: {
@@ -395,12 +362,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			if (options?.sessionId === sessionManager.getSessionId()) {
 				cacheWarmer.start(
 					{ model: requestModel, context, options: requestOptions },
-					cacheContextIsCurrent(requestModel),
+					cacheContextIsCurrent(() => agent.state, requestModel),
 				);
 			}
 			return modelRuntime.streamSimple(requestModel, context, requestOptions);
 		}),
-		onPayload: transformProviderPayload,
+		onPayload: transformPayload,
 		onResponse: handleProviderResponse,
 		onProviderStreamEvent: handleProviderStreamEvent,
 		sessionId: sessionManager.getSessionId(),

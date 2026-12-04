@@ -29,6 +29,8 @@ export interface SubagentWiring {
 	agentTypes: readonly AgentType[];
 	/** Scoped models (`provider/id`) listed as model overrides in the `subagents` section; set on session_start. */
 	models: readonly string[];
+	/** The `subagents` section text for these types and models; rebuilt only after session_start changed them. */
+	section: string | undefined;
 	/** Created on first use with the loaded config; process-scoped, disposed on session_shutdown. */
 	registry: SubagentRegistry | undefined;
 	/** Latest context, used by background completions that arrive outside any event. */
@@ -98,6 +100,7 @@ export function registerSubagents(pi: ExtensionAPI, nek: NekRuntime): void {
 		nek,
 		agentTypes: BUILTIN_AGENT_TYPES,
 		models: [],
+		section: undefined,
 		registry: undefined,
 		ctx: undefined,
 		lastRpcEventAt: new Map(),
@@ -129,10 +132,8 @@ export function registerSubagents(pi: ExtensionAPI, nek: NekRuntime): void {
 	pi.on("session_start", (_event, ctx) => onSessionStart(wiring, ctx));
 	// Types and models change only on session_start, so the section stays byte-identical for the whole session.
 	pi.on("before_agent_start", (event) => {
-		event.systemPromptOptions.sections[SUBAGENTS_SECTION] = subagentsSection(
-			describeAgentTypes(wiring.agentTypes),
-			wiring.models,
-		);
+		wiring.section ??= subagentsSection(describeAgentTypes(wiring.agentTypes), wiring.models);
+		event.systemPromptOptions.sections[SUBAGENTS_SECTION] = wiring.section;
 	});
 	pi.on("input_queued", (event) => {
 		if (event.behavior === "steer" && event.source !== "extension") wiring.registry?.interruptWaits();
@@ -184,6 +185,7 @@ function onSessionStart(wiring: SubagentWiring, ctx: ExtensionContext): void {
 		ctx.ui.notify(`Some subagent definitions could not be loaded:\n${discovery.errors.join("\n")}`, "warning");
 	}
 	wiring.models = ctx.scopedModels.map((scoped) => modelRef(scoped.model));
+	wiring.section = undefined;
 	registerSubagentTools(wiring);
 	// The UI drops extension autocomplete wrappers whenever the session is replaced or reloaded, so add it per session.
 	ctx.ui.addAutocompleteProvider((current) =>

@@ -82,6 +82,14 @@ import { agentMessageEntry, type ConvertToLlm } from "./durable/entries.ts";
 import type { DurableHostHooks } from "./durable/hooks.ts";
 import { toStrictJson } from "./durable/json.ts";
 import { HookedModels, isCustomStreamFunction } from "./durable/models.ts";
+import {
+	cacheContextIsCurrent,
+	emitProviderResponse,
+	emitProviderStreamEvent,
+	providerRequestSettings,
+	transformProviderHeaders,
+	transformProviderPayload,
+} from "./durable/provider-hooks.ts";
 import type { PromptSection } from "./durable/registry.ts";
 import { derivedEntryId, plannedContextEdit } from "./durable/session-format.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
@@ -107,6 +115,7 @@ import {
 	type ToolExposure,
 	type ToolInfo,
 	type TreePreparation,
+	type TurnEndEvent,
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
@@ -115,7 +124,6 @@ import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./m
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
-import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
@@ -124,6 +132,7 @@ import {
 	getLatestCompactionEntry,
 	type SessionEntry,
 	SessionManager,
+	type SessionProjection,
 } from "./session-manager.ts";
 import type { CacheWarmingMode, SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
@@ -449,10 +458,23 @@ export class AgentSession {
 	/** Tool results of the run's last tool round, for recovery omissions. */
 	private _lastToolResults: AgentMessage[] = [];
 	private _cachedMessages: AgentMessage[];
-	private readonly _knownSessionEntryIds = new Set<string>();
+	/**
+	 * Entries announced before their committed records reached the cursor: host appends it announced itself, and
+	 * entries still unwritten when the session was bound. The cursor skips each once and forgets it.
+	 */
+	private readonly _announcedSessionEntryIds = new Set<string>();
 	private _knownSessionEntryPosition = 0;
 	private _knownSessionId = "";
 	private _finalizedContextVersion = -1;
+	/** The last rendered project instructions and the files they were rendered from. */
+	private _projectInstructions?: { files: { path: string; content: string }[]; text: string | undefined };
+	/** The one valid context usage: of which manager, at which tree revision, for which context window. */
+	private _contextUsageCache?: {
+		manager: SessionManager;
+		revision: number;
+		contextWindow: number;
+		usage: ContextUsage;
+	};
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
 	private _eventListeners: AgentSessionEventListener[] = [];
 	private _isAgentRunActive = false;
@@ -594,7 +616,7 @@ export class AgentSession {
 		this._cacheWarmer = config.cacheWarmer;
 		this._resumeInterruptedWork = config.resumeInterruptedWork ?? true;
 		if (this._cacheWarmer) {
-			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
+			this._cacheWarmer.onWarmed = (entry) => this._announceEntry(entry);
 		}
 		this._extensionRunnerRef = config.extensionRunnerRef;
 		this._initialActiveToolNames = config.initialActiveToolNames;
@@ -607,9 +629,8 @@ export class AgentSession {
 		this._restoreReadStateFromBranch().catch(() => {});
 
 		this._cachedMessages = this.sessionManager.buildSessionContext().messages;
-		for (const entry of this.sessionManager.getEntries()) this._knownSessionEntryIds.add(entry.id);
 		this._knownSessionId = this.sessionManager.getSessionId();
-		this._knownSessionEntryPosition = this.sessionManager.getCommittedEntryCount();
+		this._bindSessionEntryCursor();
 		this._buildRuntime({
 			activeToolNames: this._initialActiveToolNames,
 			includeAllExtensionTools: true,
@@ -703,18 +724,15 @@ export class AgentSession {
 				// commit; their pinned result applies once. agent_before_settle runs after agent_end, at settlement (see
 				// _settleRun).
 				await this.sessionManager.refresh();
-				const boundary = await this._extensionRunner.emitBoundary(
-					{
-						type: "turn_end",
-						turnIndex: this._turnIndex,
-						message,
-						toolResults: [],
-						messageEntryId: derivedEntryId(entryId),
-						toolResultEntryIds: [],
-						outcome: "completed",
-					},
-					(entries) => this._boundaryContext(entries),
-				);
+				const boundary = await this._emitTurnEndBoundary({
+					type: "turn_end",
+					turnIndex: this._turnIndex,
+					message,
+					toolResults: [],
+					messageEntryId: derivedEntryId(entryId),
+					toolResultEntryIds: [],
+					outcome: "completed",
+				});
 				// Pi continues only when the context with the committed entries ends in a non-assistant message.
 				const continues = boundary.continue && this._boundaryContext(boundary.entries).canContinue;
 				if (boundary.continue && !continues) this._reportInvalidBoundaryContinuation("turn_end");
@@ -728,18 +746,15 @@ export class AgentSession {
 				await this._compactBeforeNextTurn();
 			},
 			afterTools: async ({ assistant, results, message, toolResults }) => {
-				const boundary = await this._extensionRunner.emitBoundary(
-					{
-						type: "turn_end",
-						turnIndex: this._turnIndex,
-						message,
-						toolResults: [...toolResults],
-						messageEntryId: derivedEntryId(assistant),
-						toolResultEntryIds: results.map(derivedEntryId),
-						outcome: "completed",
-					},
-					(entries) => this._boundaryContext(entries),
-				);
+				const boundary = await this._emitTurnEndBoundary({
+					type: "turn_end",
+					turnIndex: this._turnIndex,
+					message,
+					toolResults: [...toolResults],
+					messageEntryId: derivedEntryId(assistant),
+					toolResultEntryIds: results.map(derivedEntryId),
+					outcome: "completed",
+				});
 				// The run continues with another request unless every call asked to terminate. Its turn_start handlers run
 				// now, before durable prepares it.
 				const terminated = toolResults.map(
@@ -753,61 +768,24 @@ export class AgentSession {
 			},
 		};
 		const models = new HookedModels(this._modelRuntime, {
-			transformPayload: async (payload) =>
-				this._extensionRunner.hasHandlers("before_provider_request")
-					? await this._extensionRunner.emitBeforeProviderRequest(payload)
-					: payload,
-			transformHeaders: async (headers, model) => {
-				const attributed = mergeProviderAttributionHeaders(model, this.settingsManager, headers);
-				return this._extensionRunner.hasHandlers("before_provider_headers")
-					? await this._extensionRunner.emitBeforeProviderHeaders(attributed ?? {})
-					: (attributed ?? {});
-			},
-			afterResponse: async (response) => {
-				if (!this._extensionRunner.hasHandlers("after_provider_response")) return;
-				await this._extensionRunner.emit({
-					type: "after_provider_response",
-					status: response.status,
-					headers: response.headers,
-				});
-			},
-			streamEvent: async (data, model) => {
-				if (!this._extensionRunner.hasHandlers("provider_stream_event")) return;
-				await this._extensionRunner.emit({
-					type: "provider_stream_event",
-					provider: model.provider,
-					api: model.api,
-					model: model.id,
-					data,
-				});
-			},
-			requestOptions: (_model): ModelsSimpleStreamOptions => {
-				const retry = this.settingsManager.getProviderRetrySettings();
-				const idleTimeout = this.settingsManager.getHttpIdleTimeoutMs();
-				return {
-					sessionId: this.sessionId,
-					// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
-					transport: this.agent.transport,
-					timeoutMs: retry.timeoutMs ?? (idleTimeout === 0 ? 2147483647 : idleTimeout),
-					websocketConnectTimeoutMs: this.settingsManager.getWebSocketConnectTimeoutMs(),
-					maxRetries: retry.maxRetries,
-					maxRetryDelayMs: retry.maxRetryDelayMs,
-					...this.settingsManager.getThinkingBudgets(),
-				};
-			},
+			transformPayload: (payload) => transformProviderPayload(this._extensionRunner, payload),
+			transformHeaders: (headers, model) =>
+				transformProviderHeaders(this._extensionRunner, this.settingsManager, model, headers),
+			afterResponse: (response) => emitProviderResponse(this._extensionRunner, response),
+			streamEvent: (data, model) => emitProviderStreamEvent(this._extensionRunner, data, model),
+			requestOptions: (_model): ModelsSimpleStreamOptions => ({
+				sessionId: this.sessionId,
+				// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
+				transport: this.agent.transport,
+				...providerRequestSettings(this.settingsManager),
+				...this.settingsManager.getThinkingBudgets(),
+			}),
 			beforeStream: (model, context, options) => {
 				if (this._cacheWarmer?.start === undefined) return;
-				const messages = this.agent.state.messages;
-				this._cacheWarmer.start({ model, context, options }, () => {
-					const currentModel = this.agent.state.model;
-					const currentMessages = this.agent.state.messages;
-					return (
-						currentModel.provider === model.provider &&
-						currentModel.id === model.id &&
-						messages.length <= currentMessages.length &&
-						messages.every((message, index) => currentMessages[index] === message)
-					);
-				});
+				this._cacheWarmer.start(
+					{ model, context, options },
+					cacheContextIsCurrent(() => this.agent.state, model),
+				);
 			},
 		});
 		models.setFallbackModel(this.model);
@@ -1061,6 +1039,14 @@ export class AgentSession {
 		});
 	}
 
+	/** Dispatch a completed turn's `turn_end`; without handlers nothing is previewed and nothing changes. */
+	private async _emitTurnEndBoundary(
+		event: Omit<TurnEndEvent, "entries" | "continue" | "context">,
+	): Promise<{ entries: SessionBoundaryDraft[]; continue: boolean }> {
+		if (!this._extensionRunner.hasHandlers("turn_end")) return { entries: [], continue: false };
+		return await this._extensionRunner.emitBoundary(event, (entries) => this._boundaryContext(entries));
+	}
+
 	private _boundaryContext(
 		entries: SessionBoundaryDraft[] = [],
 		boundary: "turn_end" | "agent_before_settle" = "turn_end",
@@ -1084,9 +1070,14 @@ export class AgentSession {
 		let contextEntries: BoundaryContextPreview["contextEntries"] = [];
 		let contextMessages: AgentMessage[] = this.messages;
 		if (header !== undefined && header !== null) {
-			const preview = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
-			this._applyBoundaryDrafts(preview, entries);
-			const projection = preview.buildSessionProjection();
+			// Without drafts the preview is the current branch itself: no temporary manager is needed.
+			let projection: SessionProjection;
+			if (entries.length === 0) projection = this.sessionManager.buildSessionProjection();
+			else {
+				const preview = SessionManager.inMemory(this._cwd, undefined, [header, ...this.sessionManager.getBranch()]);
+				this._applyBoundaryDrafts(preview, entries);
+				projection = preview.buildSessionProjection();
+			}
 			contextEntries = projection.entries;
 			contextMessages = projection.messages;
 		}
@@ -1262,8 +1253,7 @@ export class AgentSession {
 		const committed = this.sessionManager.getCommittedEntriesSince(this._knownSessionEntryPosition);
 		this._knownSessionEntryPosition = committed.position;
 		for (const entry of committed.entries) {
-			if (this._knownSessionEntryIds.has(entry.id)) continue;
-			this._knownSessionEntryIds.add(entry.id);
+			if (this._announcedSessionEntryIds.delete(entry.id)) continue;
 			if (
 				entry.type === "custom" ||
 				entry.type === "custom_message" ||
@@ -1665,13 +1655,29 @@ export class AgentSession {
 		const sessionId = this.sessionManager.getSessionId();
 		if (sessionId !== this._knownSessionId) {
 			this._knownSessionId = sessionId;
-			this._knownSessionEntryIds.clear();
-			for (const entry of this.sessionManager.getEntries()) this._knownSessionEntryIds.add(entry.id);
-			this._knownSessionEntryPosition = this.sessionManager.getCommittedEntryCount();
+			this._bindSessionEntryCursor();
 			this._finalizedContextVersion = -1;
 		}
 		await this.sessionManager.refreshChanges();
 		if (this._finalizedContextVersion !== this.sessionManager.getContextVersion()) this._refreshFinalizedContext();
+	}
+
+	/** Start the committed-entry cursor after the committed prefix; entries still unwritten count as announced. */
+	private _bindSessionEntryCursor(): void {
+		this._announcedSessionEntryIds.clear();
+		for (const entry of this.sessionManager.getUncommittedEntries()) this._announcedSessionEntryIds.add(entry.id);
+		this._knownSessionEntryPosition = this.sessionManager.getCommittedEntryCount();
+	}
+
+	/** A host append announced by other events (or none); its committed record is not announced again. */
+	private _suppressEntryAnnouncement(entryId: string): void {
+		this._announcedSessionEntryIds.add(entryId);
+	}
+
+	/** Announce a host append at once, before its record is committed; the cursor does not announce it again. */
+	private _announceEntry(entry: SessionEntry): void {
+		this._suppressEntryAnnouncement(entry.id);
+		this._emit({ type: "entry_appended", entry });
 	}
 
 	private _refreshFinalizedContext(): void {
@@ -1782,6 +1788,8 @@ export class AgentSession {
 		} catch (error) {
 			errors.push(error);
 		}
+		// The engine is closed: no loop event reaches `agent.subscribe()` listeners any more.
+		this._agentListeners.clear();
 		for (const error of errors) {
 			runner.emitError({
 				extensionPath: "<durable>",
@@ -2080,7 +2088,7 @@ export class AgentSession {
 	private _withProjectInstructions(messages: AgentMessage[]): AgentMessage[] {
 		const options = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
 		if (options.forceSystemPrompt !== undefined) return messages;
-		const text = renderProjectInstructions(options.contextFiles);
+		const text = this._renderProjectInstructions(options.contextFiles);
 		if (text === undefined) return messages;
 		const index = messages[0]?.role === "system" ? 1 : 0;
 		const instructions: AgentMessage = {
@@ -2089,6 +2097,27 @@ export class AgentSession {
 			timestamp: messages[0]?.timestamp ?? 0,
 		};
 		return [...messages.slice(0, index), instructions, ...messages.slice(index)];
+	}
+
+	/**
+	 * The project instructions message text, rendered again only when the files changed: every request of a run sends
+	 * the same files. Compared by path and content, since prompt options are shared with extensions and mutable.
+	 */
+	private _renderProjectInstructions(
+		contextFiles: ReadonlyArray<{ path: string; content: string }>,
+	): string | undefined {
+		const cached = this._projectInstructions;
+		if (
+			cached !== undefined &&
+			cached.files.length === contextFiles.length &&
+			cached.files.every(
+				(file, index) => file.path === contextFiles[index]!.path && file.content === contextFiles[index]!.content,
+			)
+		)
+			return cached.text;
+		const text = renderProjectInstructions(contextFiles);
+		this._projectInstructions = { files: contextFiles.map(({ path, content }) => ({ path, content })), text };
+		return text;
 	}
 
 	private _projectForcedPrompt(messages: AgentMessage[]): AgentMessage[] {
@@ -2894,7 +2923,7 @@ export class AgentSession {
 			appMessage.display,
 			appMessage.details,
 		);
-		this._knownSessionEntryIds.add(entryId);
+		this._suppressEntryAnnouncement(entryId);
 		this._refreshFinalizedContext();
 		this._hostAnnouncedCustom.push(customMessageKey(appMessage));
 		this._emit({ type: "message_start", message: appMessage });
@@ -3344,9 +3373,8 @@ export class AgentSession {
 		for (const targetId of targetIds) {
 			if (!targetId) continue;
 			const editId = this.sessionManager.appendContextEdit(targetId, null);
-			this._knownSessionEntryIds.add(editId);
 			const entry = this.sessionManager.getEntry(editId);
-			if (entry) this._emit({ type: "entry_appended", entry });
+			if (entry) this._announceEntry(entry);
 		}
 		this._refreshFinalizedContext();
 	}
@@ -3370,7 +3398,8 @@ export class AgentSession {
 		const sameModel =
 			this.model && assistantMessage.provider === this.model.provider && assistantMessage.model === this.model.id;
 		// A stale pre-compaction usage or error must not retrigger compaction right after one.
-		const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch());
+		const branch = this.sessionManager.getBranch();
+		const compactionEntry = getLatestCompactionEntry(branch);
 		const assistantIsFromBeforeCompaction =
 			compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
 		if (assistantIsFromBeforeCompaction) return false;
@@ -3385,7 +3414,6 @@ export class AgentSession {
 					entry.sourceEntry.id === assistantEntryId &&
 					entry.messages.some((message) => message.role === "assistant"),
 			);
-		const branch = this.sessionManager.getBranch();
 		const assistantIndex = assistantEntryId ? branch.findIndex((entry) => entry.id === assistantEntryId) : -1;
 		const entriesAfterAssistant = assistantIndex >= 0 ? branch.slice(assistantIndex + 1) : [];
 		const hasPostAssistantContextEdit = entriesAfterAssistant.some((entry) => entry.type === "context_edit");
@@ -3526,7 +3554,7 @@ export class AgentSession {
 			fromExtension,
 			usage,
 		);
-		this._knownSessionEntryIds.add(entryId);
+		this._suppressEntryAnnouncement(entryId);
 		await this.sessionManager.flush();
 		this._refreshFinalizedContext();
 		if (afterPersist) await afterPersist();
@@ -3889,9 +3917,7 @@ export class AgentSession {
 				appendEntry: (customType, data) => {
 					const entryId = this.sessionManager.appendCustomEntry(customType, data);
 					const entry = this.sessionManager.getEntry(entryId);
-					if (entry) {
-						this._emit({ type: "entry_appended", entry });
-					}
+					if (entry) this._announceEntry(entry);
 				},
 				setSessionName: (name) => {
 					this.setSessionName(name);
@@ -4677,6 +4703,18 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
+		// Derived from the branch alone: reuse it until the session tree or the context window changes.
+		const manager = this.sessionManager;
+		const revision = manager.getRevision();
+		const cached = this._contextUsageCache;
+		if (cached?.manager === manager && cached.revision === revision && cached.contextWindow === contextWindow)
+			return { ...cached.usage };
+		const usage = this._computeContextUsage(contextWindow);
+		this._contextUsageCache = { manager, revision, contextWindow, usage };
+		return { ...usage };
+	}
+
+	private _computeContextUsage(contextWindow: number): ContextUsage {
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.

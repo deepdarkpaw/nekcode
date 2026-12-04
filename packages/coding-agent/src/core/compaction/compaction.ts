@@ -244,6 +244,11 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 		};
 	}
 
+	return estimateFromUsage(messages, usageInfo);
+}
+
+/** The last usage plus an estimate of the messages after it. */
+function estimateFromUsage(messages: AgentMessage[], usageInfo: { usage: Usage; index: number }): ContextUsageEstimate {
 	const usageTokens = calculateContextTokens(usageInfo.usage);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
@@ -258,18 +263,21 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	};
 }
 
-/** Estimate projected context without trusting usage captured before a later edit or compaction. */
+/**
+ * Estimate projected context without trusting usage captured before a later edit or compaction. The usage is checked
+ * before anything is estimated, so the messages are estimated once.
+ */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
 	branchEntries: SessionEntry[],
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages);
-	if (estimate.lastUsageIndex !== null) {
+	const usageInfo = getLastAssistantUsageInfo(projection.messages);
+	if (usageInfo !== undefined) {
 		let projectedMessageIndex = 0;
 		let usageEntryId: string | undefined;
 		for (const entry of projection.entries) {
 			const nextMessageIndex = projectedMessageIndex + entry.messages.length;
-			if (estimate.lastUsageIndex < nextMessageIndex) {
+			if (usageInfo.index < nextMessageIndex) {
 				usageEntryId = entry.sourceEntry.id;
 				break;
 			}
@@ -285,7 +293,7 @@ export function estimateProjectedContextTokens(
 				break;
 			}
 		}
-		if (usageEntryIndex > latestInvalidatingEntryIndex) return estimate;
+		if (usageEntryIndex > latestInvalidatingEntryIndex) return estimateFromUsage(projection.messages, usageInfo);
 	}
 
 	const currentSystem = getCurrentSystemMessage(projection.messages);

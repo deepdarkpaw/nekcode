@@ -20,19 +20,10 @@
 		},
 		"./rpc-entry": {
 			"import": "./dist/bundle/rpc-entry.js"
-		},
-		"./client": {
-			"source": "./src/client/index.ts"
-		},
-		"./experimental/plugin": {
-			"source": "./src/experimental/plugin.ts"
 		}
 	},
 	"files": [
 		"dist",
-		"!dist/client",
-		"!dist/experimental",
-		"!dist/cli/experimental",
 		"docs",
 		"examples",
 		"containerization.md",
@@ -78,9 +69,6 @@
 		"protobufjs": "7.6.6"
 	},
 	"devDependencies": {
-		"@earendil-works/pi-client": "1.0.2",
-		"@earendil-works/pi-protocol": "1.0.2",
-		"@earendil-works/pi-server": "^1.0.2",
 		"@types/cross-spawn": "6.0.6",
 		"@types/hosted-git-info": "3.0.5",
 		"@types/node": "22.19.19",

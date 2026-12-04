@@ -551,8 +551,22 @@ export class DurableEventAdapter {
 	}
 }
 
+/**
+ * An independent copy of the adapter's partial message for one event: every object and array is new, so listeners can
+ * keep or change it without touching the adapter or another event, while strings (the streamed text and arguments,
+ * which only grow) are immutable and shared instead of copied byte by byte as `structuredClone` would.
+ */
 function snapshot(message: AssistantMessage): AssistantMessage {
-	return structuredClone(message);
+	return copyTree(message);
+}
+
+/** Copy the objects and arrays of a JSON-shaped value; primitives, strings included, are shared. */
+function copyTree<T>(value: T): T {
+	if (Array.isArray(value)) return value.map(copyTree) as T;
+	if (value === null || typeof value !== "object") return value;
+	const copy: Record<string, unknown> = {};
+	for (const key of Object.keys(value)) copy[key] = copyTree((value as Record<string, unknown>)[key]);
+	return copy as T;
 }
 
 function startType(block: Block): "text_start" | "thinking_start" | "toolcall_start" {

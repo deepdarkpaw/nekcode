@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/interactive/components/first-time-setup";
 import { SessionSelectorComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/session-selector";
 import { setTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { startStartupModelCatalogRefresh } from "@earendil-works/pi-coding-agent/modes/shared/model-catalog-startup";
 import {
 	getChangelogPath,
 	getNewEntries,
@@ -212,15 +213,10 @@ export const MODE_STARTUP_FLOWS: readonly ModeStartupFlow[] = [
 		id: "model-catalog-refresh",
 		phase: "run",
 		run: (ctx) => {
-			if (process.env.NEK_OFFLINE) return;
-			void ctx.session.modelRuntime
-				.refresh({ signal: AbortSignal.timeout(15_000) })
-				.then((result) => {
-					if (result.errors.size > 0)
-						ctx.showWarning(`Could not refresh ${[...result.errors.keys()].join(", ")}; using cached models.`);
-					ctx.refreshChrome();
-				})
-				.catch(() => {});
+			void startStartupModelCatalogRefresh(ctx.session.modelRuntime, {
+				warn: (message) => ctx.showWarning(message),
+				refreshed: () => ctx.refreshChrome(),
+			});
 		},
 	},
 ];

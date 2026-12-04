@@ -5,20 +5,23 @@
  * text (a selectable `TextRenderable`, so transcript selection includes bridged content), forwards
  * keys and pastes through the facade TUI's input pipeline to the focused pi-tui component, mirrors
  * focus to the facade TUI (so focusable components draw their cursor), and re-renders when the
- * width changes or the facade TUI receives a render request (spinners, async results).
+ * width changes or the facade TUI receives a render request (spinners, async results). A hidden
+ * host or one scrolled off screen catches up on render requests when it is drawn or read again.
  */
 
 import type { Component } from "@earendil-works/pi-tui";
 import {
 	type KeyEvent,
+	type OptimizedBuffer,
 	type PasteEvent,
 	Renderable,
 	type RenderableOptions,
 	type RenderContext,
 	type RGBA,
+	StyledText,
 	TextRenderable,
 } from "@opentui/core";
-import { ansiLinesToStyledText, type LineHighlights, parseAnsiLine, parseAnsiLines } from "./ansi.ts";
+import { type LineHighlights, parseAnsiLine, parseAnsiLines, parsedLinesToChunks } from "./ansi.ts";
 import type { FacadeTui } from "./facade-tui.ts";
 import { keyToSequence, pasteToSequence } from "./input.ts";
 
@@ -83,6 +86,12 @@ export function trimRuleLines(lines: readonly string[]): string[] {
 	return lines.slice(start, end);
 }
 
+function sameLines(left: readonly string[], right: readonly string[]): boolean {
+	if (left.length !== right.length) return false;
+	for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
+	return true;
+}
+
 export class ComponentHostRenderable extends Renderable {
 	readonly component: Component;
 	private readonly tui: FacadeTui;
@@ -93,9 +102,14 @@ export class ComponentHostRenderable extends Renderable {
 	private renderedWidth = -1;
 	private renderedGeneration = -1;
 	private seenInvalidation: number;
-	private renderedKey = "";
 	private forceRender = false;
 	private lastLines: string[] = [];
+	/** The lines last shown, as they were then: components may change a returned array in place. */
+	private shownLines: readonly string[] = [];
+	/** A render request arrived while the host was hidden or off screen; it re-renders once drawn or read. */
+	private stale = false;
+	/** `tui.catchUpGeneration` when the host became stale: a later catch-up renders it even off screen. */
+	private staleAt = 0;
 	private highlights: LineHighlights | undefined;
 	private contentVersion = 0;
 	private cursorPosition: { row: number; col: number } | undefined;
@@ -141,13 +155,15 @@ export class ComponentHostRenderable extends Renderable {
 		this.onLifecyclePass = () => this.refresh();
 	}
 
-	/** Lines from the last component render (with escape sequences). */
+	/** Lines from the last component render (with escape sequences); up to date even for a host off screen. */
 	get renderedLines(): readonly string[] {
+		this.refreshIfStale();
 		return this.lastLines;
 	}
 
 	/** Increments whenever the displayed lines change. */
 	get version(): number {
+		this.refreshIfStale();
 		return this.contentVersion;
 	}
 
@@ -156,8 +172,9 @@ export class ComponentHostRenderable extends Renderable {
 		return this.cursorPosition;
 	}
 
-	/** Plain text of the hosted lines (for tests and copy). */
+	/** Plain text of the hosted lines (for tests and copy); up to date even for a host off screen. */
 	get plainText(): string {
+		this.refreshIfStale();
 		return this.text.plainText;
 	}
 
@@ -165,12 +182,15 @@ export class ComponentHostRenderable extends Renderable {
 	setHighlights(highlights: LineHighlights | undefined): void {
 		if (!highlights && !this.highlights) return;
 		this.highlights = highlights;
-		this.renderedKey = "";
 		this.forceRender = true;
 		this.requestRender();
 	}
 
-	/** Re-render the component now if its width or the facade render generation changed. */
+	/**
+	 * Re-render the component now if its width or the facade render generation changed. A hidden or off-screen host
+	 * leaves render requests (spinners, streaming) for when it is drawn or read again, or for the facade's next
+	 * catch-up; a new width, a theme change, or a forced render is applied at once.
+	 */
 	refresh(): void {
 		const width = Math.floor(this.width);
 		if (width <= 0) return;
@@ -182,28 +202,67 @@ export class ComponentHostRenderable extends Renderable {
 			this.forceRender = true;
 		}
 		const generation = this.tui.renderGeneration;
-		if (!this.forceRender && width === this.renderedWidth && generation === this.renderedGeneration) return;
+		if (!this.forceRender && width === this.renderedWidth) {
+			if (generation === this.renderedGeneration) return;
+			if (this.isOffScreen()) {
+				if (!this.stale) {
+					this.stale = true;
+					this.staleAt = this.tui.catchUpGeneration;
+				}
+				// A hidden host is not in the layout: it only catches up when shown or read.
+				if (!this.visible) return;
+				if (this.staleAt === this.tui.catchUpGeneration) {
+					this.tui.deferRender();
+					return;
+				}
+			}
+		}
+		this.renderComponent(width, generation);
+	}
+
+	/** Hidden, or laid out last frame entirely outside the screen (scrolled out of a transcript view). */
+	private isOffScreen(): boolean {
+		if (this.renderedWidth <= 0) return false;
+		if (!this.visible) return true;
+		const top = this.screenY;
+		return top + this.height <= 0 || top >= this._ctx.height;
+	}
+
+	private refreshIfStale(): void {
+		const width = Math.floor(this.width);
+		if (this.stale && width > 0) this.renderComponent(width, this.tui.renderGeneration);
+	}
+
+	private renderComponent(width: number, generation: number): void {
 		const force = this.forceRender;
 		this.forceRender = false;
+		this.stale = false;
 		this.renderedWidth = width;
 		this.renderedGeneration = generation;
 		const lines = this.component.render(width);
 		if (!force && lines === this.lastLines) return;
 		this.lastLines = lines;
-		const key = lines.join("\n");
-		if (key === this.renderedKey) return;
-		this.renderedKey = key;
+		if (!force && sameLines(lines, this.shownLines)) return;
+		this.shownLines = lines.slice();
 		this.contentVersion++;
 		const shown = this.trimRules ? trimRuleLines(lines) : lines;
-		this.cursorPosition = parseAnsiLines(shown).cursor;
-		this.text.content = ansiLinesToStyledText(shown, this.highlights);
+		// Parse once: the same parse locates the cursor marker and styles the text.
+		const parsed = parseAnsiLines(shown);
+		this.cursorPosition = parsed.cursor;
+		this.text.content = new StyledText(parsedLinesToChunks(parsed.lines, this.highlights));
+	}
+
+	/** Drawn again with a render request left for later (scrolled into view): render on the next frame. */
+	protected override renderSelf(buffer: OptimizedBuffer, deltaTime: number): void {
+		super.renderSelf(buffer, deltaTime);
+		// Requests made during the render pass are dropped.
+		if (this.stale && !this.isOffScreen()) process.nextTick(() => this.requestRender());
 	}
 
 	/** Drop cached output: the component re-renders on the next frame. */
 	invalidateComponent(): void {
 		this.component.invalidate();
 		this.forceRender = true;
-		this.renderedKey = "";
 		this.requestRender();
 	}
 

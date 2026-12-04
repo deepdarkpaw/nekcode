@@ -16,7 +16,7 @@ import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
 import { type McpServerConfig, McpServerRegistry, mcpNamespace, validateMcpServerConfig } from "../mcp-servers.ts";
-import { readNekManifest } from "../nek-manifest.ts";
+import { resolveExtensionDirectoryEntries } from "../nek-manifest.ts";
 import { createSyntheticSourceInfo } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type {
@@ -224,6 +224,21 @@ export function createExtensionRuntime(): ExtensionRuntime {
 	return runtime;
 }
 
+/** How each extension API runs a batch of tool registrations; see `batchToolRegistrations`. */
+const toolBatches = new WeakMap<ExtensionAPI, (update: () => void) => void>();
+
+/**
+ * Run several `registerTool` calls as one catalog update: the runtime refreshes its tool registry (and notifies
+ * `tools_changed`) once, after `update` returns, instead of once per call. Registrations keep their order and
+ * first-come name ownership. For built-in extensions; it is not part of the public extension API. An API not
+ * created by the loader has no batching and refreshes per call, as `registerTool` always does.
+ */
+export function batchToolRegistrations(pi: ExtensionAPI, update: () => void): void {
+	const batch = toolBatches.get(pi);
+	if (batch === undefined) update();
+	else batch(update);
+}
+
 /**
  * Create the ExtensionAPI for an extension.
  * Registration methods write to the extension object.
@@ -239,6 +254,9 @@ function createExtensionAPI(
 	const pendingRuntimeChanges: Array<() => void> = [];
 	const loadingUnsubscribers: Array<() => void> = [];
 	let state: "loading" | "active" | "failed" = "loading";
+	/** Open `batchToolRegistrations` calls, and whether a tool was registered in them. */
+	let toolBatchDepth = 0;
+	let toolsRegisteredInBatch = false;
 	const assertActive = () => {
 		if (state === "failed") {
 			throw new Error(`Extension "${extension.path}" failed to load and its API is no longer active.`);
@@ -285,7 +303,8 @@ function createExtensionAPI(
 				definition: tool,
 				sourceInfo: extension.sourceInfo,
 			});
-			runtime.refreshTools();
+			if (toolBatchDepth > 0) toolsRegisteredInBatch = true;
+			else runtime.refreshTools();
 		},
 
 		registerCommand(name: string, options: Omit<RegisteredCommand, "name" | "sourceInfo">): void {
@@ -507,6 +526,18 @@ function createExtensionAPI(
 			},
 		},
 	} as ExtensionAPI;
+	toolBatches.set(api, (update) => {
+		toolBatchDepth++;
+		try {
+			update();
+		} finally {
+			toolBatchDepth--;
+			if (toolBatchDepth === 0 && toolsRegisteredInBatch) {
+				toolsRegisteredInBatch = false;
+				runtime.refreshTools();
+			}
+		}
+	});
 
 	return {
 		api,
@@ -724,47 +755,6 @@ function isExtensionFile(name: string): boolean {
 }
 
 /**
- * Resolve extension entry points from a directory.
- *
- * Checks for:
- * 1. package.json with "pi.extensions" field -> returns declared paths
- * 2. index.ts or index.js -> returns the index file
- *
- * Returns resolved paths or null if no entry points found.
- */
-function resolveExtensionEntries(dir: string): string[] | null {
-	// Check for package.json with "nek" field first
-	const packageJsonPath = path.join(dir, "package.json");
-	if (fs.existsSync(packageJsonPath)) {
-		const manifest = readNekManifest(packageJsonPath);
-		if (manifest?.extensions?.length) {
-			const entries: string[] = [];
-			for (const extPath of manifest.extensions) {
-				const resolvedExtPath = path.resolve(dir, extPath);
-				if (fs.existsSync(resolvedExtPath)) {
-					entries.push(resolvedExtPath);
-				}
-			}
-			if (entries.length > 0) {
-				return entries;
-			}
-		}
-	}
-
-	// Check for index.ts or index.js
-	const indexTs = path.join(dir, "index.ts");
-	const indexJs = path.join(dir, "index.js");
-	if (fs.existsSync(indexTs)) {
-		return [indexTs];
-	}
-	if (fs.existsSync(indexJs)) {
-		return [indexJs];
-	}
-
-	return null;
-}
-
-/**
  * Discover extensions in a directory.
  *
  * Discovery rules:
@@ -795,7 +785,7 @@ function discoverExtensionsInDir(dir: string): string[] {
 
 			// 2 & 3. Subdirectories
 			if (entry.isDirectory() || entry.isSymbolicLink()) {
-				const entries = resolveExtensionEntries(entryPath);
+				const entries = resolveExtensionDirectoryEntries(entryPath);
 				if (entries) {
 					discovered.push(...entries);
 				}
@@ -845,7 +835,7 @@ export async function discoverAndLoadExtensions(
 		const resolved = resolvePath(p, resolvedCwd, { normalizeUnicodeSpaces: true });
 		if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
 			// Check for package.json with pi manifest or index.ts
-			const entries = resolveExtensionEntries(resolved);
+			const entries = resolveExtensionDirectoryEntries(resolved);
 			if (entries) {
 				addPaths(entries);
 				continue;

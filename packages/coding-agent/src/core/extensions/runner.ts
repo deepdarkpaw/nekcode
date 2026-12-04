@@ -1060,6 +1060,8 @@ export class ExtensionRunner {
 
 	async emit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
 		if (event.type === "session_start") this.reportUnhandledMcpServers();
+		// Without listeners there is nothing to dispatch: no context or handler snapshot is built.
+		if (!this.hasHandlers(event.type)) return undefined as RunnerEmitResult<TEvent>;
 		const ctx = this.createContext();
 		let result: SessionBeforeEventResult | undefined;
 
@@ -1268,6 +1270,8 @@ export class ExtensionRunner {
 	 * handlers then see the full transcript and their output is used as returned.
 	 */
 	async emitContext(messages: AgentMessage[]): Promise<AgentMessage[]> {
+		// Nothing can change the messages without listeners: return them as they are, without a defensive copy.
+		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
 		const ctx = this.createContext();
 		let currentMessages = structuredClone(messages);
 

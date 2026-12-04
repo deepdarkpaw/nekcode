@@ -139,6 +139,8 @@ export class DurableEngine {
 	#resumed = false;
 	/** Keys of the installed prompt extension's sections, in order. */
 	#promptKeys: string[] = [PROMPT_SECTION_KEY];
+	/** The tools the installed tools extension offers, in order. */
+	#tools: readonly AgentTool[];
 
 	private constructor(
 		harness: Harness,
@@ -157,6 +159,7 @@ export class DurableEngine {
 		this.#options = options;
 		this.#store = store;
 		this.#model = options.model;
+		this.#tools = options.tools;
 	}
 
 	/**
@@ -501,8 +504,15 @@ export class DurableEngine {
 		await this.#conversation.configure({ thinkingLevel }, BACKGROUND_CONTEXT);
 	}
 
-	/** Replace the offered tools; the next request offers them through a `pi.system` tool change. */
+	/**
+	 * Replace the offered tools; the next request offers them through a `pi.system` tool change. The same tools in the
+	 * same order are not installed again: a host rebuilds its tool objects whenever a registration changes them, so
+	 * identical members mean an unchanged loadout.
+	 */
 	setTools(tools: readonly AgentTool[]): void {
+		const current = this.#tools;
+		if (tools.length === current.length && tools.every((tool, index) => tool === current[index])) return;
+		this.#tools = [...tools];
 		this.#registry.install(createToolsExtension(tools, this.#pending));
 	}
 
@@ -586,6 +596,8 @@ export class DurableEngine {
 		} finally {
 			if (this.#store !== undefined) await this.#store.unpin();
 			else this.#lock?.release();
+			// Events still in flight while closing (an aborted run's settlement) must reach listeners first.
+			this.#listeners.clear();
 		}
 	}
 
@@ -601,7 +613,7 @@ export class DurableEngine {
 		const drafts = planSystemEntries(view, sections, agent.tools, Date.now());
 		await conversation.commit(async (tx) => {
 			const doc = await tx.doc(PromptDoc, conversation.id);
-			if (JSON.stringify(storedPromptSections(doc)) !== JSON.stringify(sections)) {
+			if (!samePromptSections(storedPromptSections(doc), sections)) {
 				doc.sections = sections.map((part) => ({ key: part.key, value: part.value }));
 				doc.text = "";
 			}
@@ -727,4 +739,12 @@ export class DurableEngine {
 		} while (cursor !== undefined);
 		return newestFirst.reverse();
 	}
+}
+
+/** Same sections in the same order, compared field by field instead of through two JSON strings. */
+function samePromptSections(left: readonly PromptSection[], right: readonly PromptSection[]): boolean {
+	return (
+		left.length === right.length &&
+		left.every((section, index) => section.key === right[index]!.key && section.value === right[index]!.value)
+	);
 }

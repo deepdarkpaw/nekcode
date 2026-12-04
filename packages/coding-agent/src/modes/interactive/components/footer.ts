@@ -114,8 +114,9 @@ export class FooterComponent implements Component {
 	}
 
 	/**
-	 * No-op: git branch caching now handled by provider.
-	 * Kept for compatibility with existing call sites in interactive-mode.
+	 * Required by `Component` (the TUI calls it on theme changes). The footer derives its
+	 * output from live session state on every render, and the git branch is cached by the
+	 * data provider, so there is nothing to drop; callers do not need to invoke it.
 	 */
 	invalidate(): void {
 		// No-op: git branch is cached/invalidated by provider

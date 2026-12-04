@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type Component, CURSOR_MARKER, type Focusable, Text } from "@earendil-works/pi-tui";
+import { ScrollBoxRenderable } from "@opentui/core";
 import { ComponentHostRenderable } from "../../src/bridge/component-host.ts";
 import {
 	keyToSequence,
@@ -33,6 +34,32 @@ class ProbeComponent implements Component, Focusable {
 	invalidate(): void {
 		this.invalidations++;
 	}
+}
+
+/** Returns `lines` (with the label in place of their first word once one is set) and counts renders. */
+class LinesProbe implements Component {
+	lines: string[];
+	label: string | undefined;
+	renders = 0;
+	private shown: string[] = [];
+
+	constructor(lines: string[]) {
+		this.lines = lines;
+	}
+
+	render(): string[] {
+		this.renders++;
+		if (this.label === undefined) return this.lines;
+		const label = this.label;
+		const lines = this.lines.map((line, index) => (index === 0 ? line.replace(/^\S+/, label) : line));
+		if (lines.length === this.shown.length && lines.every((line, index) => line === this.shown[index])) {
+			return this.shown;
+		}
+		this.shown = lines;
+		return lines;
+	}
+
+	invalidate(): void {}
 }
 
 let ui: TestUi | undefined;
@@ -177,6 +204,97 @@ describe("ComponentHostRenderable", () => {
 		await settle(ui);
 		renderable.destroyRecursively();
 		expect(disposed).toBe(true);
+	});
+
+	test("compares lines by content, as they were when shown", async () => {
+		ui = await createTestUi({ width: 40 });
+		const component = new LinesProbe(["one", "two"]);
+		const renderable = host(ui, component);
+		await settle(ui);
+		const version = renderable.version;
+		// A new array with the same lines is no change.
+		component.lines = ["one", "two"];
+		ui.tui.requestRender();
+		await settle(ui);
+		expect(renderable.version).toBe(version);
+		// The shown array changed in place, then returned as a new array: still a change.
+		const shown = component.lines;
+		shown[1] = "three";
+		component.lines = [...shown];
+		ui.tui.requestRender();
+		expect(await settle(ui)).toContain("three");
+		expect(renderable.version).toBe(version + 1);
+	});
+
+	/** 30 two-line blocks in a 10-row transcript view; blocks 0-4 are on screen. */
+	async function transcript(deferredRenderLimitMs: number) {
+		ui = await createTestUi({ width: 40, height: 10, deferredRenderLimitMs });
+		const scrollBox = new ScrollBoxRenderable(ui.renderer, {
+			flexGrow: 1,
+			scrollY: true,
+			viewportCulling: true,
+			contentOptions: { flexDirection: "column" },
+		});
+		ui.root.add(scrollBox);
+		const components = Array.from({ length: 30 }, (_, index) => new LinesProbe([`block ${index}`, ""]));
+		const hosts = components.map((component) => {
+			const renderable = new ComponentHostRenderable(ui!.renderer, { component, tui: ui!.tui });
+			scrollBox.add(renderable);
+			return renderable;
+		});
+		await settle(ui);
+		const renders = components.map((component) => component.renders);
+		const rerendered = () =>
+			components.flatMap((component, index) => (component.renders > renders[index]! ? [index] : []));
+		return { ui, scrollBox, components, hosts, rerendered };
+	}
+
+	test("hosts scrolled out of view leave render requests until they are drawn or read", async () => {
+		const { ui, scrollBox, components, hosts, rerendered } = await transcript(60_000);
+		for (const component of components) component.label = "tick";
+		ui.tui.requestRender();
+		await settle(ui);
+		expect(rerendered()).toEqual([0, 1, 2, 3, 4]);
+
+		// Reading an off-screen host renders it first.
+		expect(hosts[20]!.renderedLines[0]).toBe("tick 20");
+		expect(hosts[20]!.plainText).toBe("tick 20\n");
+
+		// Scrolled into view: the stale host catches up on the next frame.
+		scrollBox.scrollTo(hosts[25]!.y - scrollBox.content.y);
+		const frame = await settle(ui);
+		expect(frame).toContain("tick 25");
+		expect(frame).not.toContain("block 25");
+		expect(rerendered()).toContain(29);
+	});
+
+	test("hosts out of view catch up on render requests within the limit", async () => {
+		const { ui, components, hosts, rerendered } = await transcript(50);
+		const height = hosts[20]!.height;
+		components[20]!.lines = ["block 20", "", "", ""];
+		ui.tui.requestRender();
+		await settle(ui);
+		expect(rerendered()).toEqual([0, 1, 2, 3, 4]);
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		await settle(ui);
+		expect(rerendered()).toHaveLength(30);
+		expect(hosts[20]!.height).toBe(height + 2);
+	});
+
+	test("hidden hosts render again once shown", async () => {
+		ui = await createTestUi({ width: 40 });
+		const component = new LinesProbe(["visible"]);
+		const renderable = host(ui, component);
+		await settle(ui);
+		renderable.visible = false;
+		await settle(ui);
+		const renders = component.renders;
+		component.label = "updated";
+		ui.tui.requestRender();
+		await settle(ui);
+		expect(component.renders).toBe(renders);
+		renderable.visible = true;
+		expect(await settle(ui)).toContain("updated");
 	});
 });
 

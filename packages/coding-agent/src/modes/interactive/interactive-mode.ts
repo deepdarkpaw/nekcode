@@ -15,7 +15,6 @@ import type {
 	AutocompleteProvider,
 	EditorComponent,
 	Keybinding,
-	KeyId,
 	MarkdownTheme,
 	OverlayHandle,
 	OverlayOptions,
@@ -29,7 +28,6 @@ import {
 	Container,
 	fuzzyFilter,
 	Markdown,
-	matchesKey,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -59,13 +57,12 @@ import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { type CacheMiss, collectCacheMisses, detectCacheMiss } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
-import { findExtensionStackMatches, recordCrash, takeUnnotifiedCrash } from "../../core/crash-log.ts";
+import { takeUnnotifiedCrash } from "../../core/crash-log.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
 	ExtensionCommandContext,
-	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
@@ -99,10 +96,27 @@ import { copyToClipboard, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
-import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
+import { EscapeHandlerStack, type ReleaseEscapeHandler } from "../shared/escape-stack.ts";
+import { ExpandableText, isExpandable } from "../shared/expandable-text.ts";
+import {
+	bindExtensionShortcuts,
+	builtInCommandConflictDiagnostics,
+	createShortcutContext,
+} from "../shared/extension-shortcuts.ts";
+import {
+	crashExtensionHint,
+	crashReportInstructions,
+	exitForDeadTerminal,
+	exitForUncaughtException,
+	recordCrashSafely,
+	registerProcessLifecycleHandlers,
+	suspendToBackground,
+} from "../shared/lifecycle.ts";
+import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import { createChatViewport } from "./chat-viewport.ts";
+import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
@@ -193,11 +207,6 @@ import { createInteractiveTui, createInteractiveTuiReference } from "./tui-rende
 
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
-/** Interface for components that can be expanded/collapsed */
-interface Expandable {
-	setExpanded(expanded: boolean): void;
-}
-
 interface WorkingStatusEditor extends EditorComponent {
 	readonly embedWorkingStatus: boolean;
 	setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void;
@@ -212,59 +221,9 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 	);
 }
 
-function isExpandable(obj: unknown): obj is Expandable {
-	return typeof obj === "object" && obj !== null && "setExpanded" in obj && typeof obj.setExpanded === "function";
-}
-
-class ExpandableText extends Text implements Expandable {
-	private readonly getCollapsedText: () => string;
-	private readonly getExpandedText: () => string;
-
-	constructor(
-		getCollapsedText: () => string,
-		getExpandedText: () => string,
-		expanded = false,
-		paddingX = 0,
-		paddingY = 0,
-	) {
-		super(expanded ? getExpandedText() : getCollapsedText(), paddingX, paddingY);
-		this.getCollapsedText = getCollapsedText;
-		this.getExpandedText = getExpandedText;
-	}
-
-	setExpanded(expanded: boolean): void {
-		this.setText(expanded ? this.getExpandedText() : this.getCollapsedText());
-	}
-}
-
 type CompactionQueuedMessage = PendingInput.CompactionQueuedMessage;
 
-const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
-
-function isDeadTerminalError(error: unknown): boolean {
-	if (!error || typeof error !== "object" || !("code" in error)) {
-		return false;
-	}
-	const code = (error as NodeJS.ErrnoException).code;
-	return code !== undefined && DEAD_TERMINAL_ERROR_CODES.has(code);
-}
-
-export function formatCrashExtensionHint(extensionMatches: readonly string[] | undefined): string | undefined {
-	const matches = Array.isArray(extensionMatches)
-		? extensionMatches.filter((match): match is string => typeof match === "string" && match.length > 0)
-		: [];
-	if (matches.length === 0) return undefined;
-	const quoted = matches.map((match) => `\`${match}\``);
-	const labels =
-		quoted.length === 1
-			? quoted[0]
-			: quoted.length === 2
-				? quoted.join(" and ")
-				: `${quoted.slice(0, -1).join(", ")}, and ${quoted[quoted.length - 1]}`;
-	const noun = matches.length === 1 ? "extension" : "extensions";
-	const pronoun = matches.length === 1 ? "it" : "them";
-	return `A stack frame came from loaded ${noun} ${labels}, which may be involved. Run \`${APP_NAME}\` without the matching \`-e\` ${pronoun === "it" ? "option" : "options"} to confirm.`;
-}
+export { formatCrashExtensionHint } from "../shared/lifecycle.ts";
 
 function isUnknownModel(model: Model<any> | undefined): boolean {
 	return !!model && model.provider === "unknown" && model.id === "unknown" && model.api === "unknown";
@@ -471,11 +430,10 @@ export class InteractiveMode {
 	// Track pending bash components (shown in pending area, moved to chat on submit)
 	private pendingBashComponents: BashExecutionComponent[] = [];
 
-	// Auto-compaction state
-	private autoCompactionEscapeHandler?: () => void;
-
-	// Auto-retry state
-	private retryEscapeHandler?: () => void;
+	// Temporary Escape handlers (retry, compaction, branch summary); the main logic runs when empty.
+	private readonly escapeStack = new EscapeHandlerStack();
+	private releaseCompactionEscape?: ReleaseEscapeHandler;
+	private releaseRetryEscape?: ReleaseEscapeHandler;
 
 	// Messages queued while compaction is running
 	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
@@ -630,18 +588,7 @@ export class InteractiveMode {
 	}
 
 	private getBuiltInCommandConflictDiagnostics(extensionRunner: ExtensionRunner): ResourceDiagnostic[] {
-		const builtinNames = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
-		return extensionRunner
-			.getRegisteredCommands()
-			.filter((command) => builtinNames.has(command.name))
-			.map((command) => ({
-				type: "warning" as const,
-				message:
-					command.invocationName === command.name
-						? `Extension command '/${command.name}' conflicts with built-in interactive command. Skipping in autocomplete.`
-						: `Extension command '/${command.name}' conflicts with built-in interactive command. Available as '/${command.invocationName}'.`,
-				path: command.sourceInfo.path,
-			}));
+		return builtInCommandConflictDiagnostics(extensionRunner);
 	}
 
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
@@ -1055,14 +1002,10 @@ export class InteractiveMode {
 	async run(): Promise<void> {
 		await this.init();
 
-		if (!process.env.NEK_OFFLINE) {
-			const controller = new AbortController();
-			const timeout = setTimeout(() => controller.abort(), 15_000);
-			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
-				.then(() => this.updateAvailableProviderCount())
-				.catch(() => {})
-				.finally(() => clearTimeout(timeout));
-		}
+		void startStartupModelCatalogRefresh(this.session.modelRuntime, {
+			warn: (message) => this.showWarning(message),
+			refreshed: () => this.updateAvailableProviderCount(),
+		});
 
 		// Check tmux keyboard setup asynchronously
 		this.checkTmuxKeyboardSetup().then((warning) => {
@@ -1668,37 +1611,18 @@ export class InteractiveMode {
 	}
 
 	private getCrashExtensionHint(error: unknown): string | undefined {
-		try {
-			return formatCrashExtensionHint(
-				findExtensionStackMatches(
-					error instanceof Error ? error.stack : undefined,
-					this.session.resourceLoader.getExtensions().extensions,
-				),
-			);
-		} catch {
-			return undefined;
-		}
+		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
 	}
 
-	/** Persist a crash for inspection on the next start. Returns false when nothing was written. */
 	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		try {
-			return (
-				recordCrash({
-					kind,
-					error,
-					sessionFile: this.session.sessionFile,
-					cwd: this.session.sessionManager.getCwd(),
-				}) !== undefined
-			);
-		} catch {
-			return false;
-		}
+		return recordCrashSafely(kind, error, () => ({
+			sessionFile: this.session.sessionFile,
+			cwd: this.session.sessionManager.getCwd(),
+		}));
 	}
 
 	private crashReportInstructions(): string {
-		const resume = this.session.sessionFile ? `run \`${APP_NAME} -r\` to resume the session.` : "restart nek.";
-		return `A crash occurred: ${resume}`;
+		return crashReportInstructions(this.session.sessionFile);
 	}
 
 	private renderCurrentSessionState(): void {
@@ -1735,59 +1659,23 @@ export class InteractiveMode {
 	 * Set up keyboard shortcuts registered by extensions.
 	 */
 	private setupExtensionShortcuts(extensionRunner: ExtensionRunner): void {
-		const shortcuts = extensionRunner.getShortcuts(this.keybindings.getEffectiveConfig());
-		if (shortcuts.size === 0) return;
-
-		// Create a context for shortcut handlers
-		const createContext = (): ExtensionContext => ({
-			ui: this.createExtensionUIContext(),
-			mode: "tui",
-			hasUI: true,
-			cwd: this.sessionManager.getCwd(),
-			sessionManager: this.sessionManager,
-			modelRegistry: extensionRunner.getModelRegistry(),
-			model: this.session.model,
-			scopedModels: this.session.scopedModels,
-			thinkingLevel: this.session.thinkingLevel,
-			isIdle: () => this.session.isIdle,
-			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
-			signal: this.session.agent.signal,
-			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			hasPendingMessages: () => this.session.pendingMessageCount > 0,
-			shutdown: () => {
-				this.shutdownRequested = true;
-			},
-			getContextUsage: () => this.session.getContextUsage(),
-			compact: (options) => {
-				void (async () => {
-					try {
-						const result = await this.session.compact(options?.customInstructions);
-						options?.onComplete?.(result);
-					} catch (error) {
-						const err = error instanceof Error ? error : new Error(String(error));
-						options?.onError?.(err);
-					}
-				})();
-			},
-			getSystemPrompt: () => this.session.systemPrompt,
-		});
-
-		// Set up the extension shortcut handler on the default editor
-		this.defaultEditor.onExtensionShortcut = (data: string) => {
-			for (const [shortcutStr, shortcut] of shortcuts) {
-				// Cast to KeyId - extension shortcuts use the same format
-				if (matchesKey(data, shortcutStr as KeyId)) {
-					// Run handler async, don't block input
-					Promise.resolve(shortcut.handler(createContext())).catch((err) => {
-						this.showError(`Shortcut handler error: ${err instanceof Error ? err.message : String(err)}`);
-					});
-					return true;
-				}
-			}
-			return false;
-		};
+		bindExtensionShortcuts(
+			this.defaultEditor,
+			extensionRunner,
+			this.keybindings,
+			() =>
+				createShortcutContext(extensionRunner, {
+					session: this.session,
+					sessionManager: this.sessionManager,
+					settingsManager: this.settingsManager,
+					createUI: () => this.createExtensionUIContext(),
+					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+					requestShutdown: () => {
+						this.shutdownRequested = true;
+					},
+				}),
+			(message) => this.showError(message),
+		);
 	}
 
 	/**
@@ -1977,7 +1865,6 @@ export class InteractiveMode {
 		this.footerDataProvider.clearExtensionStatuses();
 		this.isPlanMode = false;
 		this.updateEditorBorderColor();
-		this.footer.invalidate();
 		this.autocompleteProviderWrappers = [];
 		this.setCustomEditorComponent(undefined);
 		this.setupAutocompleteProvider();
@@ -2529,33 +2416,7 @@ export class InteractiveMode {
 	private setupKeyHandlers(): void {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
-		this.defaultEditor.onEscape = () => {
-			if (this.session.isStreaming) {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			} else if (this.session.isBashRunning) {
-				this.session.abortBash();
-			} else if (this.isBashMode) {
-				this.editor.setText("");
-				this.isBashMode = false;
-				this.updateEditorBorderColor();
-			} else if (!this.editor.getText().trim()) {
-				// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
-				const action = this.settingsManager.getDoubleEscapeAction();
-				if (action !== "none") {
-					const now = Date.now();
-					if (now - this.lastEscapeTime < 500) {
-						if (action === "tree") {
-							this.showTreeSelector();
-						} else {
-							this.showUserMessageSelector();
-						}
-						this.lastEscapeTime = 0;
-					} else {
-						this.lastEscapeTime = now;
-					}
-				}
-			}
-		};
+		this.defaultEditor.onEscape = () => this.handleEscape();
 
 		// Register app action handlers
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
@@ -2595,6 +2456,36 @@ export class InteractiveMode {
 		this.defaultEditor.onPasteImage = () => {
 			void this.handleClipboardPaste();
 		};
+	}
+
+	/** Escape: the newest temporary handler wins; otherwise abort streaming/bash or run double-escape. */
+	private handleEscape(): void {
+		if (this.escapeStack.dispatch()) return;
+		if (this.session.isStreaming) {
+			this.restoreQueuedMessagesToEditor({ abort: true });
+		} else if (this.session.isBashRunning) {
+			this.session.abortBash();
+		} else if (this.isBashMode) {
+			this.editor.setText("");
+			this.isBashMode = false;
+			this.updateEditorBorderColor();
+		} else if (!this.editor.getText().trim()) {
+			// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
+			const action = this.settingsManager.getDoubleEscapeAction();
+			if (action !== "none") {
+				const now = Date.now();
+				if (now - this.lastEscapeTime < 500) {
+					if (action === "tree") {
+						this.showTreeSelector();
+					} else {
+						this.showUserMessageSelector();
+					}
+					this.lastEscapeTime = 0;
+				} else {
+					this.lastEscapeTime = now;
+				}
+			}
+		}
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
@@ -2641,144 +2532,48 @@ export class InteractiveMode {
 		this.showStatus("Startup is still in progress");
 	}
 
+	/** Bound entry points the built-in command table calls. */
+	private createCommandHost(): InteractiveCommandHost {
+		return {
+			clearEditor: () => this.editor.setText(""),
+			showSettingsSelector: () => this.showSettingsSelector(),
+			showModelsSelector: () => this.showModelsSelector(),
+			handleModelCommand: (searchTerm) => this.handleModelCommand(searchTerm),
+			handleThinkingCommand: (searchTerm) => this.handleThinkingCommand(searchTerm),
+			handleExportCommand: (text) => this.handleExportCommand(text),
+			handleImportCommand: (text) => this.handleImportCommand(text),
+			handleShareCommand: () => this.handleShareCommand(),
+			handleCopyCommand: () => this.handleCopyCommand(),
+			handleNameCommand: (text) => this.handleNameCommand(text),
+			handleSessionCommand: () => this.handleSessionCommand(),
+			handleChangelogCommand: () => this.handleChangelogCommand(),
+			handleHotkeysCommand: () => this.handleHotkeysCommand(),
+			showUserMessageSelector: () => this.showUserMessageSelector(),
+			handleCloneCommand: () => this.handleCloneCommand(),
+			showTreeSelector: () => this.showTreeSelector(),
+			showTrustSelector: () => this.showTrustSelector(),
+			handleLoginCommand: (providerRef) => this.handleLoginCommand(providerRef),
+			showLogoutSelector: () => this.showOAuthSelector("logout"),
+			handleClearCommand: () => this.handleClearCommand(),
+			handleCompactCommand: (customInstructions) => this.handleCompactCommand(customInstructions),
+			handleReloadCommand: () => this.handleReloadCommand(),
+			handleDebugCommand: () => this.handleDebugCommand(),
+			handleArminSaysHi: () => this.handleArminSaysHi(),
+			handleDementedDelves: () => this.handleDementedDelves(),
+			showSessionSelector: () => this.showSessionSelector(),
+			shutdown: () => this.shutdown(),
+		};
+	}
+
 	private setupEditorSubmitHandler(): void {
 		this.defaultEditor.onSubmit = async (text: string) => {
 			text = text.trim();
 			if (!text) return;
 
-			// Handle commands
-			if (text === "/settings") {
-				this.showSettingsSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/scoped-models") {
-				this.editor.setText("");
-				await this.showModelsSelector();
-				return;
-			}
-			if (text === "/model" || text.startsWith("/model ")) {
-				const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
-				await this.handleModelCommand(searchTerm);
-				return;
-			}
-			if (text === "/thinking" || text.startsWith("/thinking ")) {
-				const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
-				this.editor.setText("");
-				this.handleThinkingCommand(searchTerm);
-				return;
-			}
-			if (text === "/export" || text.startsWith("/export ")) {
-				await this.handleExportCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/import" || text.startsWith("/import ")) {
-				await this.handleImportCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/share") {
-				await this.handleShareCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/copy") {
-				await this.handleCopyCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/name" || text.startsWith("/name ")) {
-				this.handleNameCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/session") {
-				this.handleSessionCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/changelog") {
-				this.handleChangelogCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/hotkeys") {
-				this.handleHotkeysCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/fork") {
-				this.showUserMessageSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/clone") {
-				this.editor.setText("");
-				await this.handleCloneCommand();
-				return;
-			}
-			if (text === "/tree") {
-				this.showTreeSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/trust") {
-				this.showTrustSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/login" || text.startsWith("/login ")) {
-				const providerRef = text.startsWith("/login ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
-				await this.handleLoginCommand(providerRef);
-				return;
-			}
-			if (text === "/logout") {
-				this.showOAuthSelector("logout");
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/new") {
-				this.editor.setText("");
-				await this.handleClearCommand();
-				return;
-			}
-			if (text === "/compact" || text.startsWith("/compact ")) {
-				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
-				this.editor.setText("");
-				await this.handleCompactCommand(customInstructions);
-				return;
-			}
-			if (text === "/reload") {
-				this.editor.setText("");
-				await this.handleReloadCommand();
-				return;
-			}
-			if (text === "/debug") {
-				this.handleDebugCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/arminsayshi") {
-				this.handleArminSaysHi();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/dementedelves") {
-				this.handleDementedDelves();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/resume") {
-				this.showSessionSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/quit") {
-				this.editor.setText("");
-				await this.shutdown();
+			// Built-in commands (see commands/registry.ts for each command's editor-clearing point)
+			const command = matchInteractiveCommand(text);
+			if (command) {
+				await runInteractiveCommand(this.createCommandHost(), command);
 				return;
 			}
 
@@ -2847,17 +2642,12 @@ export class InteractiveMode {
 			await this.init();
 		}
 
-		this.footer.invalidate();
-
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
-				// Restore main escape handler if retry handler is still active
-				// (retry success event fires later, but we need main handler now)
-				if (this.retryEscapeHandler) {
-					this.defaultEditor.onEscape = this.retryEscapeHandler;
-					this.retryEscapeHandler = undefined;
-				}
+				// A new run no longer has a retry to cancel (retry success can arrive later).
+				this.releaseRetryEscape?.();
+				this.releaseRetryEscape = undefined;
 				break;
 
 			case "turn_start":
@@ -2910,19 +2700,16 @@ export class InteractiveMode {
 						cost: (notice) => this.addCompactionCostNotice(notice),
 					});
 					for (const entryId of plan.rememberIds) this.entriesRenderedByBoundaryCompaction.add(entryId);
-					this.footer.invalidate();
 					this.ui.requestRender();
 				}
 				break;
 
 			case "session_info_changed":
 				this.updateTerminalTitle();
-				this.footer.invalidate();
 				this.ui.requestRender();
 				break;
 
 			case "thinking_level_changed":
-				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				break;
 
@@ -2990,7 +2777,6 @@ export class InteractiveMode {
 					}
 					this.streamingComponent = undefined;
 					this.streamingMessage = undefined;
-					this.footer.invalidate();
 				}
 				this.ui.requestRender();
 				break;
@@ -3066,10 +2852,8 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(true);
 				}
 				// Keep editor active; submissions are queued during compaction.
-				this.autoCompactionEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortCompaction();
-				};
+				this.releaseCompactionEscape?.();
+				this.releaseCompactionEscape = this.escapeStack.push(() => this.session.abortCompaction());
 				this.showStatusIndicator(new CompactionStatusIndicator(this.ui, event.reason));
 				this.ui.requestRender();
 				break;
@@ -3079,10 +2863,8 @@ export class InteractiveMode {
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
 				}
-				if (this.autoCompactionEscapeHandler) {
-					this.defaultEditor.onEscape = this.autoCompactionEscapeHandler;
-					this.autoCompactionEscapeHandler = undefined;
-				}
+				this.releaseCompactionEscape?.();
+				this.releaseCompactionEscape = undefined;
 				this.clearStatusIndicator("compaction");
 				if (event.aborted) {
 					if (event.reason === "manual") {
@@ -3102,7 +2884,6 @@ export class InteractiveMode {
 						message: (message) => this.addMessageToChat(message),
 						cost: (notice) => this.addCompactionCostNotice(notice),
 					});
-					this.footer.invalidate();
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
 						this.showError(event.errorMessage);
@@ -3117,11 +2898,9 @@ export class InteractiveMode {
 			}
 
 			case "auto_retry_start": {
-				// Set up escape to abort retry
-				this.retryEscapeHandler = this.defaultEditor.onEscape;
-				this.defaultEditor.onEscape = () => {
-					this.session.abortRetry();
-				};
+				// Escape cancels the retry; consecutive retries replace the handler instead of stacking.
+				this.releaseRetryEscape?.();
+				this.releaseRetryEscape = this.escapeStack.push(() => this.session.abortRetry());
 				this.showStatusIndicator(
 					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
 				);
@@ -3130,11 +2909,8 @@ export class InteractiveMode {
 			}
 
 			case "auto_retry_end": {
-				// Restore escape handler
-				if (this.retryEscapeHandler) {
-					this.defaultEditor.onEscape = this.retryEscapeHandler;
-					this.retryEscapeHandler = undefined;
-				}
+				this.releaseRetryEscape?.();
+				this.releaseRetryEscape = undefined;
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
 				if (!event.success) {
@@ -3368,7 +3144,6 @@ export class InteractiveMode {
 			: new Map<AssistantMessage, CacheMiss>();
 
 		if (options.updateFooter) {
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 		}
 
@@ -3632,11 +3407,7 @@ export class InteractiveMode {
 
 	private emergencyTerminalExit(): never {
 		this.isShuttingDown = true;
-		this.unregisterSignalHandlers();
-		killTrackedDetachedChildren();
-		// The terminal is gone. Do not run normal shutdown because TUI and
-		// extension cleanup can write restore sequences and re-trigger EIO.
-		process.exit(129);
+		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
 	}
 
 	/**
@@ -3655,23 +3426,13 @@ export class InteractiveMode {
 			process.exit(1);
 		}
 		this.isShuttingDown = true;
-		try {
-			this.unregisterSignalHandlers();
-		} catch {}
-		try {
-			killTrackedDetachedChildren();
-		} catch {}
-		try {
-			this.ui.stop();
-		} catch {}
-		console.error(`${APP_NAME} exiting due to uncaughtException:`);
-		console.error(error);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint) console.error(`\n${extensionHint}`);
-		if (this.recordCrash("uncaught_exception", error)) {
-			console.error(`\n${this.crashReportInstructions()}`);
-		}
-		process.exit(1);
+		return exitForUncaughtException(error, {
+			unregister: () => this.unregisterSignalHandlers(),
+			restoreTerminal: () => this.ui.stop(),
+			extensionHint: (cause) => this.getCrashExtensionHint(cause),
+			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
+			crashReportInstructions: () => this.crashReportInstructions(),
+		});
 	}
 
 	/**
@@ -3684,42 +3445,13 @@ export class InteractiveMode {
 
 	private registerSignalHandlers(): void {
 		this.unregisterSignalHandlers();
-
-		const signals: NodeJS.Signals[] = ["SIGTERM"];
-		if (process.platform !== "win32") {
-			signals.push("SIGHUP");
-		}
-
-		for (const signal of signals) {
-			const handler = () => {
-				// SIGHUP no longer hard-exits: graceful shutdown emits session_shutdown
-				// first, then attempts terminal restore. A genuinely dead terminal
-				// surfaces as an EIO on the restore writes, which the stdout/stderr
-				// error handler converts into emergencyTerminalExit (see #4144, #5080).
-				killTrackedDetachedChildren();
-				void this.shutdown({ fromSignal: true });
-			};
-			process.prependListener(signal, handler);
-			this.signalCleanupHandlers.push(() => process.off(signal, handler));
-		}
-
-		const terminalErrorHandler = (error: Error) => {
-			if (isDeadTerminalError(error)) {
-				this.emergencyTerminalExit();
-			}
-			throw error;
-		};
-		process.stdout.on("error", terminalErrorHandler);
-		process.stderr.on("error", terminalErrorHandler);
-		this.signalCleanupHandlers.push(() => process.stdout.off("error", terminalErrorHandler));
-		this.signalCleanupHandlers.push(() => process.stderr.off("error", terminalErrorHandler));
-
-		// Restore the terminal before the process dies on any uncaught throw.
-		// Without this, an unhandled exception from extension code (or anywhere
-		// in nekcode) leaves the terminal in raw mode with no cursor.
-		const uncaughtExceptionHandler = (error: Error) => this.uncaughtCrash(error);
-		process.prependListener("uncaughtException", uncaughtExceptionHandler);
-		this.signalCleanupHandlers.push(() => process.off("uncaughtException", uncaughtExceptionHandler));
+		this.signalCleanupHandlers.push(
+			registerProcessLifecycleHandlers({
+				onSignal: () => void this.shutdown({ fromSignal: true }),
+				onDeadTerminal: () => this.emergencyTerminalExit(),
+				onUncaughtException: (error) => this.uncaughtCrash(error),
+			}),
+		);
 	}
 
 	private unregisterSignalHandlers(): void {
@@ -3730,40 +3462,14 @@ export class InteractiveMode {
 	}
 
 	private handleCtrlZ(): void {
-		if (process.platform === "win32") {
-			this.showStatus("Suspend to background is not supported on Windows");
-			return;
-		}
-
-		// Keep the event loop alive while suspended. Without this, stopping the TUI
-		// can leave Node with no ref'ed handles, causing the process to exit on fg
-		// before the SIGCONT handler gets a chance to restore the terminal.
-		const suspendKeepAlive = setInterval(() => {}, 2 ** 30);
-
-		// Ignore SIGINT while suspended so Ctrl+C in the terminal does not
-		// kill the backgrounded process. The handler is removed on resume.
-		const ignoreSigint = () => {};
-		process.on("SIGINT", ignoreSigint);
-
-		// Set up handler to restore TUI when resumed
-		process.once("SIGCONT", () => {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			this.ui.start();
-			this.ui.requestRender(true);
+		suspendToBackground({
+			showStatus: (message) => this.showStatus(message),
+			suspend: () => this.ui.stop(),
+			resume: () => {
+				this.ui.start();
+				this.ui.requestRender(true);
+			},
 		});
-
-		try {
-			// Stop the TUI (restore terminal to normal mode)
-			this.ui.stop();
-
-			// Send SIGTSTP to process group (pid=0 means all processes in group)
-			process.kill(0, "SIGTSTP");
-		} catch (error) {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			throw error;
-		}
 	}
 
 	private async handleFollowUp(): Promise<void> {
@@ -3829,7 +3535,6 @@ export class InteractiveMode {
 		if (newLevel === undefined) {
 			this.showStatus("Current model does not support thinking");
 		} else {
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			this.showStatus(`Thinking level: ${newLevel}`);
 		}
@@ -3842,7 +3547,6 @@ export class InteractiveMode {
 				const msg = this.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available";
 				this.showStatus(msg);
 			} else {
-				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				const thinkingStr =
 					result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
@@ -4040,9 +3744,8 @@ export class InteractiveMode {
 			if (this.activeSelectorToken !== token) return;
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
-			this.editorContainer.clear();
-			this.editorContainer.addChild(this.editor);
-			this.ui.setFocus(this.editor);
+			// Restore whatever owns the editor slot: an open extension dialog, else the editor.
+			this.showTopExtensionDialog();
 		};
 		const created = create(done);
 		dispose = created.dispose;
@@ -4160,7 +3863,6 @@ export class InteractiveMode {
 						const current = this.session.model;
 						if (current && current.provider === provider && current.id === modelId) {
 							this.session.setThinkingLevel(level);
-							this.footer.invalidate();
 							this.updateEditorBorderColor();
 						}
 					},
@@ -4171,7 +3873,6 @@ export class InteractiveMode {
 						if (current && current.provider === provider && current.id === modelId) {
 							const globalDefault = this.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL;
 							this.session.setThinkingLevel(globalDefault);
-							this.footer.invalidate();
 							this.updateEditorBorderColor();
 						}
 					},
@@ -4315,7 +4016,6 @@ export class InteractiveMode {
 	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
 		try {
 			this.session.setThinkingLevel(level, { persist });
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			this.showStatus(persist ? `Default thinking level: ${level}` : `Thinking level: ${level}`);
 		} catch (error) {
@@ -4354,7 +4054,6 @@ export class InteractiveMode {
 		if (model) {
 			try {
 				await this.session.setModel(model, { persist: false });
-				this.footer.invalidate();
 				this.updateEditorBorderColor();
 				this.showStatus(`Model: ${model.id}`);
 				void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
@@ -4495,7 +4194,6 @@ export class InteractiveMode {
 				try {
 					await this.session.setModel(model, { persist });
 					this.updateAvailableProviderCount();
-					this.footer.invalidate();
 					this.updateEditorBorderColor();
 					done();
 					this.showStatus(persist ? `Default model: ${model.provider}/${model.id}` : `Model: ${model.id}`);
@@ -4782,12 +4480,10 @@ export class InteractiveMode {
 
 					// Set up escape handler and status indicator if summarizing
 					let showingSummaryIndicator = false;
-					const originalOnEscape = this.defaultEditor.onEscape;
+					let releaseSummaryEscape: (() => void) | undefined;
 
 					if (wantsSummary) {
-						this.defaultEditor.onEscape = () => {
-							this.session.abortBranchSummary();
-						};
+						releaseSummaryEscape = this.escapeStack.push(() => this.session.abortBranchSummary());
 						this.chatContainer.addChild(new Spacer(1));
 						this.showStatusIndicator(new BranchSummaryStatusIndicator(this.ui));
 						showingSummaryIndicator = true;
@@ -4825,7 +4521,7 @@ export class InteractiveMode {
 						if (showingSummaryIndicator) {
 							this.clearStatusIndicator("branchSummary");
 						}
-						this.defaultEditor.onEscape = originalOnEscape;
+						releaseSummaryEscape?.();
 					}
 				},
 				() => {
@@ -5235,7 +4931,6 @@ export class InteractiveMode {
 			}
 
 			await this.updateAvailableProviderCount();
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 			if (selectedModel) {
 				this.showStatus(`${actionLabel}. Selected ${selectedModel.id}. Credentials saved to ${getAuthPath()}`);
@@ -5270,7 +4965,6 @@ export class InteractiveMode {
 					await finishAuthentication();
 				}
 				this.updateAvailableProviderCount();
-				this.footer.invalidate();
 				this.ui.requestRender();
 			})
 			.catch((error: unknown) => {

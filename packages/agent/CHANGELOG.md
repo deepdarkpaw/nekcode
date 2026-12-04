@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Removed the experimental harness from `@earendil-works/pi-agent-core` (upstream 7fd478a2e): `AgentHarness`, sessions and session storage, the harness runtime, pico3, harness tools, compaction, skills, prompt templates, system prompt helpers, telemetry schemas, the search service types, and the `uuidv7` and pi-telemetry re-exports. The `./node`, `./harness/*`, and `./experimental/pico3` subpath exports are gone. The package now contains only `Agent`, the agent loop, the proxy stream, `setDefaultStreamFn`, and their types. nek sessions use `@earendil-works/pi-durable`.
+
 ## [0.87.1] - 2026-09-22
 
 ## [0.87.0] - 2026-09-21

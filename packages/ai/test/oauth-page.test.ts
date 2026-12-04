@@ -1,5 +1,5 @@
-import { oauthErrorHtml, oauthSuccessHtml } from "@earendil-works/pi-ai/utils/oauth-page";
 import { describe, expect, it } from "vitest";
+import { oauthErrorHtml, oauthSuccessHtml } from "../src/utils/oauth-page.ts";
 
 describe("OAuth callback pages", () => {
 	it("renders both outcomes with the shared colored logo and escaped text", () => {

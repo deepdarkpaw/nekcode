@@ -119,13 +119,17 @@ describe("durable session lock", { timeout: 60_000 }, () => {
 		// Reading works; writing is refused while the owner lives.
 		const second = SessionManager.open(database);
 		expect(second.getEntries()).toHaveLength(1);
+		const firstId = second.getLeafId();
 		expect(() => second.appendMessage({ role: "user", content: "blocked", timestamp: 2 })).toThrow(
 			SessionLockedError,
 		);
+		// The refused entry is not kept: the failed writer's leaf, count, and next parent stay on what is stored.
+		expect(second.getLeafId()).toBe(firstId);
+		expect(second.getEntryCount()).toBe(1);
 
 		await kill(child);
-		const third = SessionManager.open(database);
-		third.appendMessage({ role: "user", content: "after owner died", timestamp: 3 });
+		const afterId = second.appendMessage({ role: "user", content: "after owner died", timestamp: 3 });
+		expect(second.getEntry(afterId)?.parentId).toBe(firstId);
 		expect(
 			SessionManager.open(database)
 				.getEntries()

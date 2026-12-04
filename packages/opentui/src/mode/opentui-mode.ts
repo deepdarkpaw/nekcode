@@ -30,11 +30,9 @@ import {
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent/core/agent-session-runtime";
 import { type CacheMiss, collectCacheMisses, detectCacheMiss } from "@earendil-works/pi-coding-agent/core/cache-stats";
 import { formatCacheWarmingUsage } from "@earendil-works/pi-coding-agent/core/cache-warmer";
-import { findExtensionStackMatches, recordCrash } from "@earendil-works/pi-coding-agent/core/crash-log";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
-	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
 	ExtensionWidgetOptions,
@@ -53,7 +51,6 @@ import { createCustomMessage } from "@earendil-works/pi-coding-agent/core/messag
 import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/resource-loader";
 import type { SessionEntry, UsageEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
-import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
 import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
 import { withBuiltInRenderers } from "@earendil-works/pi-coding-agent/core/tools/renderers/index";
 import type { TruncationResult } from "@earendil-works/pi-coding-agent/core/tools/truncate";
@@ -94,7 +91,6 @@ import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent/modes/in
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent/modes/interactive/components/user-message";
 import { editInExternalEditor } from "@earendil-works/pi-coding-agent/modes/interactive/external-editor";
 import {
-	formatCrashExtensionHint,
 	formatResumeCommand,
 	type InteractiveModeOptions,
 } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
@@ -140,10 +136,28 @@ import {
 	theme,
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
+import {
+	EscapeHandlerStack,
+	type ReleaseEscapeHandler,
+} from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
+import { ExpandableText, isExpandable } from "@earendil-works/pi-coding-agent/modes/shared/expandable-text";
+import {
+	bindExtensionShortcuts,
+	builtInCommandConflictDiagnostics,
+	createShortcutContext,
+} from "@earendil-works/pi-coding-agent/modes/shared/extension-shortcuts";
+import {
+	crashExtensionHint,
+	crashReportInstructions,
+	exitForDeadTerminal,
+	exitForUncaughtException,
+	recordCrashSafely,
+	registerProcessLifecycleHandlers,
+	suspendToBackground,
+} from "@earendil-works/pi-coding-agent/modes/shared/lifecycle";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import { extensionForImageMimeType, readClipboardImage } from "@earendil-works/pi-coding-agent/utils/clipboard-image";
 import { parseGitUrl } from "@earendil-works/pi-coding-agent/utils/git";
-import { killTrackedDetachedChildren } from "@earendil-works/pi-coding-agent/utils/shell";
 import { loadAllHighlightLanguages } from "@earendil-works/pi-coding-agent/utils/syntax-highlight";
 import { ensureTool, type ToolStatus } from "@earendil-works/pi-coding-agent/utils/tools-manager";
 import {
@@ -152,9 +166,7 @@ import {
 	type Component,
 	Container,
 	type EditorComponent,
-	type KeyId,
 	type MarkdownTheme,
-	matchesKey,
 	type OverlayHandle,
 	type OverlayOptions,
 	type SlashCommand,
@@ -184,7 +196,6 @@ import { createUiTheme, type UiTheme } from "../theme/ui-theme.ts";
 import { DialogFrame } from "../ui/dialog-frame.ts";
 import { openDialog, showConfirmDialog, showEditorDialog, showInputDialog, showSelectDialog } from "../ui/dialogs.ts";
 import { OverlayStack } from "../ui/overlay-stack.ts";
-import { ExpandableText, isExpandable } from "./expandable-text.ts";
 import { renderLoadedResources } from "./loaded-resources.ts";
 import {
 	type ComponentFactory,
@@ -210,7 +221,6 @@ const DOUBLE_PRESS_MS = 500;
 const MAX_WIDGET_LINES = 10;
 const DEFAULT_WORKING_MESSAGE = "Working";
 const DEFAULT_HIDDEN_THINKING_LABEL = "Thinking...";
-const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
 const TERMINAL_PROGRESS_ACTIVE = "\x1b]9;4;3\x07";
 const TERMINAL_PROGRESS_CLEAR = "\x1b]9;4;0\x07";
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
@@ -231,12 +241,6 @@ function isWorkingStatusEditor(editor: EditorComponent): editor is WorkingStatus
 		"setWorkingStatusIndicator" in editor &&
 		typeof editor.setWorkingStatusIndicator === "function"
 	);
-}
-
-function isDeadTerminalError(error: unknown): boolean {
-	if (!error || typeof error !== "object" || !("code" in error)) return false;
-	const code = (error as NodeJS.ErrnoException).code;
-	return code !== undefined && DEAD_TERMINAL_ERROR_CODES.has(code);
 }
 
 function errorText(error: unknown): string {
@@ -307,9 +311,9 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private workingVisible = true;
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined;
 	private hiddenThinkingLabel = DEFAULT_HIDDEN_THINKING_LABEL;
-	private readonly escapeHandlers: Array<() => void> = [];
-	private releaseCompactionEscape: (() => void) | undefined;
-	private releaseRetryEscape: (() => void) | undefined;
+	private readonly escapeStack = new EscapeHandlerStack();
+	private releaseCompactionEscape: ReleaseEscapeHandler | undefined;
+	private releaseRetryEscape: ReleaseEscapeHandler | undefined;
 
 	// Transcript state.
 	private streamingComponent: AssistantMessageComponent | undefined;
@@ -718,58 +722,29 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private getCrashExtensionHint(error: unknown): string | undefined {
-		try {
-			return formatCrashExtensionHint(
-				findExtensionStackMatches(
-					error instanceof Error ? error.stack : undefined,
-					this.session.resourceLoader.getExtensions().extensions,
-				),
-			);
-		} catch {
-			return undefined;
-		}
+		return crashExtensionHint(error, () => this.session.resourceLoader.getExtensions().extensions);
 	}
 
-	/** Persist a crash for inspection on the next start. Returns false when nothing was written. */
 	private recordCrash(kind: "uncaught_exception" | "fatal_error", error: unknown): boolean {
-		try {
-			return (
-				recordCrash({ kind, error, sessionFile: this.session.sessionFile, cwd: this.sessionManager.getCwd() }) !==
-				undefined
-			);
-		} catch {
-			return false;
-		}
+		return recordCrashSafely(kind, error, () => ({
+			sessionFile: this.session.sessionFile,
+			cwd: this.sessionManager.getCwd(),
+		}));
 	}
 
 	private crashReportInstructions(): string {
-		const resume = this.session.sessionFile ? `run \`${APP_NAME} -r\` to resume the session.` : "restart nek.";
-		return `A crash occurred: ${resume}`;
+		return crashReportInstructions(this.session.sessionFile);
 	}
 
 	private registerSignalHandlers(): void {
 		this.unregisterSignalHandlers();
-		const signals: NodeJS.Signals[] = ["SIGTERM"];
-		if (process.platform !== "win32") signals.push("SIGHUP");
-		for (const signal of signals) {
-			const handler = () => {
-				killTrackedDetachedChildren();
-				void this.shutdown({ fromSignal: true });
-			};
-			process.prependListener(signal, handler);
-			this.signalCleanupHandlers.push(() => process.off(signal, handler));
-		}
-		const terminalErrorHandler = (error: Error) => {
-			if (isDeadTerminalError(error)) this.emergencyTerminalExit();
-			throw error;
-		};
-		process.stdout.on("error", terminalErrorHandler);
-		process.stderr.on("error", terminalErrorHandler);
-		this.signalCleanupHandlers.push(() => process.stdout.off("error", terminalErrorHandler));
-		this.signalCleanupHandlers.push(() => process.stderr.off("error", terminalErrorHandler));
-		const uncaughtExceptionHandler = (error: Error) => this.uncaughtCrash(error);
-		process.prependListener("uncaughtException", uncaughtExceptionHandler);
-		this.signalCleanupHandlers.push(() => process.off("uncaughtException", uncaughtExceptionHandler));
+		this.signalCleanupHandlers.push(
+			registerProcessLifecycleHandlers({
+				onSignal: () => void this.shutdown({ fromSignal: true }),
+				onDeadTerminal: () => this.emergencyTerminalExit(),
+				onUncaughtException: (error) => this.uncaughtCrash(error),
+			}),
+		);
 	}
 
 	private unregisterSignalHandlers(): void {
@@ -779,30 +754,20 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	private emergencyTerminalExit(): never {
 		this.isShuttingDown = true;
-		this.unregisterSignalHandlers();
-		killTrackedDetachedChildren();
-		process.exit(129);
+		return exitForDeadTerminal(() => this.unregisterSignalHandlers());
 	}
 
 	/** Restore the terminal before the process dies on an uncaught throw. */
 	private uncaughtCrash(error: Error): never {
 		if (this.isShuttingDown) process.exit(1);
 		this.isShuttingDown = true;
-		try {
-			this.unregisterSignalHandlers();
-		} catch {}
-		try {
-			killTrackedDetachedChildren();
-		} catch {}
-		try {
-			this.rendererHost.destroy();
-		} catch {}
-		console.error(`${APP_NAME} exiting due to uncaughtException:`);
-		console.error(error);
-		const extensionHint = this.getCrashExtensionHint(error);
-		if (extensionHint) console.error(`\n${extensionHint}`);
-		if (this.recordCrash("uncaught_exception", error)) console.error(`\n${this.crashReportInstructions()}`);
-		process.exit(1);
+		return exitForUncaughtException(error, {
+			unregister: () => this.unregisterSignalHandlers(),
+			restoreTerminal: () => this.rendererHost.destroy(),
+			extensionHint: (cause) => this.getCrashExtensionHint(cause),
+			recordCrash: (cause) => this.recordCrash("uncaught_exception", cause),
+			crashReportInstructions: () => this.crashReportInstructions(),
+		});
 	}
 
 	private async checkShutdownRequested(): Promise<void> {
@@ -1004,18 +969,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private getBuiltInCommandConflictDiagnostics(extensionRunner: ExtensionRunner): ResourceDiagnostic[] {
-		const builtinNames = new Set(BUILTIN_SLASH_COMMANDS.map((command) => command.name));
-		return extensionRunner
-			.getRegisteredCommands()
-			.filter((command) => builtinNames.has(command.name))
-			.map((command) => ({
-				type: "warning" as const,
-				message:
-					command.invocationName === command.name
-						? `Extension command '/${command.name}' conflicts with built-in interactive command. Skipping in autocomplete.`
-						: `Extension command '/${command.name}' conflicts with built-in interactive command. Available as '/${command.invocationName}'.`,
-				path: command.sourceInfo.path,
-			}));
+		return builtInCommandConflictDiagnostics(extensionRunner);
 	}
 
 	private showLoadedResources(): void {
@@ -1131,54 +1085,23 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private setupExtensionShortcuts(extensionRunner: ExtensionRunner): void {
-		const shortcuts = extensionRunner.getShortcuts(this.keybindings.getEffectiveConfig());
-		if (shortcuts.size === 0) {
-			this.defaultEditor.onExtensionShortcut = undefined;
-			return;
-		}
-		const createContext = (): ExtensionContext => ({
-			ui: this.createExtensionUIContext(),
-			mode: "tui",
-			hasUI: true,
-			cwd: this.sessionManager.getCwd(),
-			sessionManager: this.sessionManager,
-			modelRegistry: extensionRunner.getModelRegistry(),
-			model: this.session.model,
-			scopedModels: this.session.scopedModels,
-			thinkingLevel: this.session.thinkingLevel,
-			isIdle: () => this.session.isIdle,
-			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
-			signal: this.session.agent.signal,
-			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			},
-			hasPendingMessages: () => this.session.pendingMessageCount > 0,
-			shutdown: () => {
-				this.shutdownRequested = true;
-			},
-			getContextUsage: () => this.session.getContextUsage(),
-			compact: (compactOptions) => {
-				void (async () => {
-					try {
-						const result = await this.session.compact(compactOptions?.customInstructions);
-						compactOptions?.onComplete?.(result);
-					} catch (error) {
-						compactOptions?.onError?.(error instanceof Error ? error : new Error(String(error)));
-					}
-				})();
-			},
-			getSystemPrompt: () => this.session.systemPrompt,
-		});
-		this.defaultEditor.onExtensionShortcut = (data: string) => {
-			for (const [shortcutKey, shortcut] of shortcuts) {
-				if (!matchesKey(data, shortcutKey as KeyId)) continue;
-				Promise.resolve(shortcut.handler(createContext())).catch((error: unknown) => {
-					this.showError(`Shortcut handler error: ${errorText(error)}`);
-				});
-				return true;
-			}
-			return false;
-		};
+		bindExtensionShortcuts(
+			this.defaultEditor,
+			extensionRunner,
+			this.keybindings,
+			() =>
+				createShortcutContext(extensionRunner, {
+					session: this.session,
+					sessionManager: this.sessionManager,
+					settingsManager: this.settingsManager,
+					createUI: () => this.createExtensionUIContext(),
+					abort: () => this.restoreQueuedMessagesToEditor({ abort: true }),
+					requestShutdown: () => {
+						this.shutdownRequested = true;
+					},
+				}),
+			(message) => this.showError(message),
+		);
 	}
 
 	// --- Editor slot and focus ---------------------------------------------------------------------
@@ -1297,11 +1220,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private handleEscape(): void {
-		const handler = this.escapeHandlers[this.escapeHandlers.length - 1];
-		if (handler) {
-			handler();
-			return;
-		}
+		if (this.escapeStack.dispatch()) return;
 		if (this.session.isStreaming) {
 			this.restoreQueuedMessagesToEditor({ abort: true });
 		} else if (this.session.isBashRunning) {
@@ -1351,31 +1270,17 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private handleCtrlZ(): void {
-		if (process.platform === "win32") {
-			this.showStatus("Suspend to background is not supported on Windows");
-			return;
-		}
 		const renderer = this.renderer;
-		// Keep the event loop alive while suspended so the process survives until SIGCONT.
-		const suspendKeepAlive = setInterval(() => {}, 2 ** 30);
-		const ignoreSigint = () => {};
-		process.on("SIGINT", ignoreSigint);
-		process.once("SIGCONT", () => {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			renderer.resume();
-			this.tui.invalidate();
-			this.requestRender();
+		suspendToBackground({
+			showStatus: (message) => this.showStatus(message),
+			suspend: () => renderer.suspend(),
+			resume: () => {
+				renderer.resume();
+				this.tui.invalidate();
+				this.requestRender();
+			},
+			recoverFromFailedSuspend: () => renderer.resume(),
 		});
-		try {
-			renderer.suspend();
-			process.kill(0, "SIGTSTP");
-		} catch (error) {
-			clearInterval(suspendKeepAlive);
-			process.removeListener("SIGINT", ignoreSigint);
-			renderer.resume();
-			throw error;
-		}
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
@@ -1697,7 +1602,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
 		if (!this.ui || this.stopped) return;
-		this.footer.invalidate();
 		const chat = this.transcript.chat;
 		switch (event.type) {
 			case "agent_start":
@@ -2076,7 +1980,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
 			: new Map<AssistantMessage, CacheMiss>();
 		if (options.updateFooter) {
-			this.footer.invalidate();
 			this.updateEditorBorderColor();
 		}
 		const chat = this.transcript.chat;
@@ -2303,12 +2206,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.requestRender();
 	}
 
-	pushEscapeHandler(handler: () => void): () => void {
-		this.escapeHandlers.push(handler);
-		return () => {
-			const index = this.escapeHandlers.lastIndexOf(handler);
-			if (index !== -1) this.escapeHandlers.splice(index, 1);
-		};
+	pushEscapeHandler(handler: () => void): ReleaseEscapeHandler {
+		return this.escapeStack.push(handler);
 	}
 
 	/** Embed the indicator in the editor's top border when the editor supports it. */
@@ -2508,7 +2407,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	refreshChrome(): void {
 		this.footer.setSession(this.session);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
-		this.footer.invalidate();
 		this.updateAvailableProviderCount();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
@@ -3031,7 +2929,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.footerDataProvider.clearExtensionStatuses();
 		this.isPlanMode = false;
 		this.updateEditorBorderColor();
-		this.footer.invalidate();
 		this.autocompleteProviderWrappers = [];
 		this.setCustomEditorComponent(undefined);
 		this.setupAutocompleteProvider();
