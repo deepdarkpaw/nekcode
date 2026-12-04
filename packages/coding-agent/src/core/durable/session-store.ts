@@ -31,6 +31,7 @@ import {
 	readSnapshotDelta,
 	type SessionSnapshot,
 	SnapshotProjection,
+	SnapshotReader,
 	type SnapshotWater,
 } from "./session-snapshot.ts";
 import { openSqliteStorage } from "./sqlite.ts";
@@ -81,7 +82,31 @@ function createSwitchableSettings(current: () => HarnessSettings): HarnessSettin
 	};
 }
 
-const stores = new Map<string, DurableSessionStore>();
+/**
+ * A synchronous write committed its entries, but releasing the session lock afterwards failed. The entries are
+ * stored, so callers keep them in memory and still surface the error.
+ */
+export class CommittedWriteError extends Error {
+	constructor(path: string, cause: unknown) {
+		super(
+			`Session ${path} was written, but its lock could not be released: ${cause instanceof Error ? cause.message : String(cause)}`,
+			{ cause },
+		);
+		this.name = "CommittedWriteError";
+	}
+}
+
+/**
+ * Stores of session paths in this process. A path keeps one store while anything uses it, so every `SessionManager`
+ * of a session shares its write queue and pin; the map itself holds stores weakly: a store lives while a manager holds
+ * it (see `SessionManager`) or while it is active (`activeStores`), and its key goes once it is collected.
+ */
+const stores = new Map<string, WeakRef<DurableSessionStore>>();
+/** Stores an engine pinned, or that open or write through a Harness: held until their last owner closed them. */
+const activeStores = new Set<DurableSessionStore>();
+const collectedStores = new FinalizationRegistry<string>((key) => {
+	if (stores.get(key)?.deref() === undefined) stores.delete(key);
+});
 
 function storeKey(path: string): string {
 	return process.platform === "win32" ? path.toLowerCase() : path;
@@ -99,7 +124,8 @@ function storeKey(path: string): string {
  */
 export class DurableSessionStore {
 	readonly path: string | undefined;
-	readonly host = new StoreHost();
+	/** What the engine pinning this store binds; a closed store gets a fresh host, dropping the engine's closures. */
+	host = new StoreHost();
 	#lock: SessionLock | undefined;
 	#memory: MemoryStorage | undefined;
 	#harness: Harness | undefined;
@@ -109,6 +135,8 @@ export class DurableSessionStore {
 	#placementSeq: number | undefined;
 	#projection: SnapshotProjection | undefined;
 	#summary: SessionInfoBuilder | undefined;
+	/** Read-only connection reused for committed-record reads while the store is pinned; closed with the Harness. */
+	#reader: SnapshotReader | undefined;
 	#pins = 0;
 	#queue: EntryPlan[] = [];
 	#drain: Promise<void> | undefined;
@@ -121,10 +149,11 @@ export class DurableSessionStore {
 	/** The store of a session database path in this process. */
 	static forPath(path: string): DurableSessionStore {
 		const key = storeKey(path);
-		let store = stores.get(key);
+		let store = stores.get(key)?.deref();
 		if (store === undefined) {
 			store = new DurableSessionStore(path);
-			stores.set(key, store);
+			stores.set(key, new WeakRef(store));
+			collectedStores.register(store, key);
 		}
 		return store;
 	}
@@ -136,8 +165,14 @@ export class DurableSessionStore {
 
 	/** Whether an engine in this process has `path` open. */
 	static isPinned(path: string): boolean {
-		const store = stores.get(storeKey(path));
+		const store = stores.get(storeKey(path))?.deref();
 		return store !== undefined && store.#pins > 0;
+	}
+
+	/** Whether the store of `path` is pinned, opening, or writing through a Harness, and so held by the process. */
+	static isActive(path: string): boolean {
+		const store = stores.get(storeKey(path))?.deref();
+		return store !== undefined && activeStores.has(store);
 	}
 
 	/**
@@ -173,6 +208,7 @@ export class DurableSessionStore {
 		if (this.path !== undefined && this.#lock === undefined)
 			this.#lock = acquireSessionLock(sessionLockPath(this.path));
 		this.#pins++;
+		if (this.path !== undefined) activeStores.add(this);
 		try {
 			await this.flush();
 			return await this.#open(context);
@@ -195,6 +231,7 @@ export class DurableSessionStore {
 
 	/** Flush, close the Harness, and release the lock. An in-memory store keeps its Harness: it holds the session. */
 	async close(): Promise<void> {
+		this.#closeReader();
 		await this.flush();
 		if (this.path === undefined) return;
 		const harness = this.#harness;
@@ -214,21 +251,49 @@ export class DurableSessionStore {
 		} finally {
 			this.#projection = undefined;
 			if (summaryFresh) this.#writeSidecar();
-			this.#lock?.release();
-			this.#lock = undefined;
+			try {
+				this.#lock?.release();
+				this.#lock = undefined;
+			} finally {
+				this.#retire();
+			}
 		}
 	}
 
+	/**
+	 * Once the last owner closed the store, drop what it bound and cached: the engine's host closures, the placement and
+	 * summary indexes (reread at the next write), and the process's strong hold, so a closed session's objects can go.
+	 */
+	#retire(): void {
+		if (this.#pins > 0 || this.#harness !== undefined || this.#opening !== undefined || this.#drain !== undefined)
+			return;
+		this.host = new StoreHost();
+		this.#placement = undefined;
+		this.#placementSeq = undefined;
+		this.#summary = undefined;
+		this.#projection = undefined;
+		activeStores.delete(this);
+	}
+
+	/** Throws a plain error only when nothing was committed; a failure after the commit is a `CommittedWriteError`. */
 	#writeSync(path: string, plans: readonly EntryPlan[]): void {
 		const lock = this.#lock === undefined ? acquireSessionLock(sessionLockPath(path)) : undefined;
 		try {
 			if (!existsSync(path)) this.#create(path, plans);
 			else this.#append(path, plans);
-		} finally {
+		} catch (error) {
 			this.#projection = undefined;
 			lock?.release();
+			throw error;
 		}
-		this.#writeSidecar();
+		this.#projection = undefined;
+		try {
+			lock?.release();
+		} catch (error) {
+			throw new CommittedWriteError(path, error);
+		} finally {
+			this.#writeSidecar();
+		}
 	}
 
 	/** Write a new session to a temporary database and move it into place. */
@@ -313,11 +378,26 @@ export class DurableSessionStore {
 		}
 	}
 
-	/** Read immutable committed rows only; both backends have indexed entry/conversation ranges. */
+	/**
+	 * Read immutable committed rows only; both backends have indexed entry/conversation ranges. While pinned, reads share
+	 * one read-only connection instead of opening the database for every progress event.
+	 */
 	readDelta(water: SnapshotWater): SessionSnapshot | undefined {
-		return this.path === undefined
-			? this.#memory?.readCommittedRecordsSince(water)
-			: readSnapshotDelta(this.path, water);
+		if (this.path === undefined) return this.#memory?.readCommittedRecordsSince(water);
+		if (this.#pins === 0) return readSnapshotDelta(this.path, water);
+		this.#reader ??= new SnapshotReader(this.path);
+		try {
+			return this.#reader.readDelta(water);
+		} catch (error) {
+			this.#closeReader();
+			throw error;
+		}
+	}
+
+	#closeReader(): void {
+		const reader = this.#reader;
+		this.#reader = undefined;
+		reader?.close();
 	}
 
 	/** Full snapshot facade retained for callers that explicitly initialize a memory projection. */

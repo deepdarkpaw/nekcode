@@ -461,7 +461,11 @@ export function buildContextEntries(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
-	const path = buildSessionPath(entries, leafId, byId);
+	return contextEntriesFromPath(buildSessionPath(entries, leafId, byId));
+}
+
+/** The compaction-aware context entries of a root-to-leaf path (see `buildContextEntries`). */
+export function contextEntriesFromPath(path: SessionEntry[]): SessionEntry[] {
 	let compaction: CompactionEntry | null = null;
 
 	for (const entry of path) {
@@ -531,9 +535,13 @@ export function buildSessionProjection(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionProjection {
-	const path = buildSessionPath(entries, leafId, byId);
+	return projectSessionPath(buildSessionPath(entries, leafId, byId));
+}
+
+/** The projection of a root-to-leaf path; the path is walked once, not again for its context entries. */
+export function projectSessionPath(path: SessionEntry[]): SessionProjection {
 	const { thinkingLevel, model } = getSessionContextSettings(path);
-	const contextEntries = buildContextEntries(entries, leafId, byId);
+	const contextEntries = contextEntriesFromPath(path);
 	const edits = new Map<string, Pick<ContextEditEntry, "replacement">>();
 	const activeIds = new Set(contextEntries.map((entry) => entry.id));
 	const pathById = new Map(path.map((entry) => [entry.id, entry]));

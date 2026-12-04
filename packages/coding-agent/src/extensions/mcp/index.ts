@@ -2,8 +2,9 @@
 
 import { join, resolve } from "node:path";
 import type { SelectItem } from "@earendil-works/pi-tui";
-import type { TSchema } from "typebox";
+import { type TSchema, Type } from "typebox";
 import { CONFIG_DIR_NAME, getAgentDir } from "../../config.ts";
+import { batchToolRegistrations } from "../../core/extensions/loader.ts";
 import type {
 	ExtensionAPI,
 	ExtensionCommandContext,
@@ -199,10 +200,8 @@ function describeState(server: McpServer, withError = true): string {
 		case "failed":
 			return withError ? `failed: ${firstLine(connection.error ?? "unknown error")}` : "failed";
 		case "connected": {
-			const { tools, resources } = connection;
-			const count = resources.length;
-			const resourceCount = count > 0 ? ` · ${count} resource${count === 1 ? "" : "s"}` : "";
-			return `connected · ${tools.length} tool${tools.length === 1 ? "" : "s"}${resourceCount}`;
+			const { tools, hasResources } = connection;
+			return `connected · ${tools.length} tool${tools.length === 1 ? "" : "s"}${hasResources ? " · resources" : ""}`;
 		}
 		case "connecting":
 			return "connecting…";
@@ -360,10 +359,35 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const toolOwners = new Map<string, string>();
 		/** Tool names currently offered by each server. */
 		const serverTools = new Map<string, Set<string>>();
-		/** Last definition registered under each tool name, to re-register withdrawn tools as hidden. */
+		/**
+		 * Last definition registered under each tool name: the live one while its server offers it, then a hidden
+		 * tombstone that keeps only what history rendering needs (no connection, no input schema).
+		 */
 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
 
+		/** Withdraw a tool: tools cannot be unregistered, so it is re-registered as a hidden tombstone. */
+		const withdrawTool = (name: string) => {
+			const definition = definitions.get(name);
+			if (definition === undefined) return;
+			const tombstone: ToolDefinition<TSchema, McpToolDetails> = {
+				...definition,
+				exposure: "hidden",
+				parameters: Type.Object({}),
+				outputSchema: undefined,
+				async execute() {
+					throw new Error(`MCP tool ${definition.label} is not offered by its server now`);
+				},
+			};
+			definitions.set(name, tombstone);
+			pi.registerTool(tombstone);
+		};
+
 		const registerTools = (connection: McpServerConnection) => {
+			batchToolRegistrations(pi, () => registerServerTools(connection));
+			syncResourceTools();
+		};
+
+		const registerServerTools = (connection: McpServerConnection) => {
 			const server = connection.entry.name;
 			const entry = findServer(server)?.entry ?? connection.entry;
 			const description = entry.config.description?.trim();
@@ -375,16 +399,18 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const current = new Set<string>();
 			// Like Codex, all tools whose names sanitize to the same name get the hash suffix, so which
 			// one would keep the plain name does not depend on the order of the list.
-			const plain = [...new Set(connection.tools.map((tool) => tool.name))].map((tool) =>
-				createMcpToolName(server, tool),
-			);
+			const plainCounts = new Map<string, number>();
+			for (const tool of new Set(connection.tools.map((each) => each.name))) {
+				const plain = createMcpToolName(server, tool);
+				plainCounts.set(plain, (plainCounts.get(plain) ?? 0) + 1);
+			}
 			const assignName = (tool: string, owner: string) => {
 				const name = createMcpToolName(server, tool, (candidate) => {
 					const existing = toolOwners.get(candidate);
 					return (
 						(existing !== undefined && existing !== owner) ||
 						current.has(candidate) ||
-						plain.indexOf(candidate) !== plain.lastIndexOf(candidate)
+						(plainCounts.get(candidate) ?? 0) > 1
 					);
 				});
 				toolOwners.set(name, owner);
@@ -406,21 +432,16 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				pi.registerTool(definition);
 			}
 			serverTools.set(server, current);
-			// Tools cannot be unregistered, so tools the server dropped are re-registered as hidden. When
-			// the server offers them again they are registered with their configured exposure above.
-			for (const name of previous) {
-				const definition = definitions.get(name);
-				if (!current.has(name) && definition) pi.registerTool({ ...definition, exposure: "hidden" });
-			}
-			syncResourceTools();
+			// Tools the server dropped are withdrawn. When the server offers them again they are registered
+			// with their configured exposure above.
+			for (const name of previous) if (!current.has(name)) withdrawTool(name);
 		};
 
 		/** Make a disabled server's tools unreachable. */
 		const hideTools = (server: string) => {
-			for (const name of serverTools.get(server) ?? []) {
-				const definition = definitions.get(name);
-				if (definition) pi.registerTool({ ...definition, exposure: "hidden" });
-			}
+			batchToolRegistrations(pi, () => {
+				for (const name of serverTools.get(server) ?? []) withdrawTool(name);
+			});
 			serverTools.set(server, new Set());
 			syncResourceTools();
 		};
@@ -447,7 +468,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const wasDirect = resourceToolsExposure === "direct";
 			resourceToolsExposure = next;
 			const resourceDefinitions = createMcpResourceToolDefinitions({ exposure: next, servers: resourceServers });
-			for (const definition of resourceDefinitions) pi.registerTool(definition);
+			batchToolRegistrations(pi, () => {
+				for (const definition of resourceDefinitions) pi.registerTool(definition);
+			});
 			if (wasDirect) {
 				const names = new Set(resourceDefinitions.map((definition) => definition.name));
 				pi.setActiveTools(pi.getActiveTools().filter((name) => !names.has(name)));

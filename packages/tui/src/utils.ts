@@ -1159,6 +1159,13 @@ export function truncateToWidth(
 		return finalizeTruncatedResult(text.slice(0, targetWidth), targetWidth, ellipsis, ellipsisWidth, maxWidth, pad);
 	}
 
+	// Text that already fits is returned as is, as the scan below would, without segmenting it grapheme by grapheme:
+	// styled lines take `visibleWidth`'s ASCII fast path, others its width cache.
+	const textWidth = visibleWidth(text);
+	if (textWidth <= maxWidth) {
+		return pad ? text + " ".repeat(maxWidth - textWidth) : text;
+	}
+
 	const targetWidth = maxWidth - ellipsisWidth;
 	let result = "";
 	let pendingAnsi = "";

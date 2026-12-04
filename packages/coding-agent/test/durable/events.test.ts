@@ -1,4 +1,10 @@
-import { type AssistantMessage, fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	fauxAssistantMessage,
+	fauxToolCall,
+	type Message,
+	type ToolCall,
+} from "@earendil-works/pi-ai";
 import type { ConversationId, EntryId, EntryRecord, SnapshotEvent } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { DurableEventAdapter, type DurableSessionEvent } from "../../src/core/durable/events.ts";
@@ -160,5 +166,45 @@ describe("DurableEventAdapter snapshot catch-up", () => {
 			"queue_update",
 		]);
 		expect(adapter.running).toBe(true);
+	});
+});
+
+describe("DurableEventAdapter partial snapshots", () => {
+	type Update = Extract<DurableSessionEvent, { type: "message_update" }>;
+	const contentOf = (event: Update) => (event.message as AssistantMessage).content;
+
+	it("gives every update its own message and partial, unchanged by later deltas or by listeners", async () => {
+		const { adapter, events } = adapterWith([]);
+		const partial = fauxAssistantMessage([
+			{ type: "text", text: "" },
+			fauxToolCall("write", { path: "a.txt", content: "" }, { id: "write-1" }),
+		]);
+		await adapter.handle([{ type: "message_start", message: partial }]);
+		const delta = async (change: Update["assistantMessageEvent"] | object) =>
+			adapter.handle([{ type: "message_update", usage: partial.usage, changes: [change as never] }]);
+		await delta({ type: "text_delta", contentIndex: 0, delta: "Hello" });
+		await delta({ type: "toolcall_delta", contentIndex: 1, path: ["content"], delta: "first" });
+		const updates = events.filter((event): event is Update => event.type === "message_update");
+		const textUpdate = updates.find((event) => event.assistantMessageEvent.type === "text_delta")!;
+		const argsUpdate = updates.findLast((event) => event.assistantMessageEvent.type === "toolcall_delta")!;
+		const textBlock = contentOf(textUpdate)[0] as { text: string };
+		expect(textBlock.text).toBe("Hello");
+
+		// A listener changes one side of an event: the other side and the adapter's own message stay as they were.
+		textBlock.text = "changed by a listener";
+		(contentOf(argsUpdate)[1] as ToolCall).arguments.content = "mutated";
+		expect((textUpdate.assistantMessageEvent as { partial: AssistantMessage }).partial.content[0]).toMatchObject({
+			text: "Hello",
+		});
+		await delta({ type: "text_delta", contentIndex: 0, delta: " world" });
+		await delta({ type: "toolcall_delta", contentIndex: 1, path: ["content"], delta: " second" });
+		const last = events.findLast((event): event is Update => event.type === "message_update")!;
+		expect(contentOf(last)[0]).toMatchObject({ text: "Hello world" });
+		expect(contentOf(last)[1]).toMatchObject({ arguments: { path: "a.txt", content: "first second" } });
+		expect(contentOf(last)).not.toBe((last.assistantMessageEvent as { partial: AssistantMessage }).partial.content);
+		// Earlier events keep their content.
+		expect((argsUpdate.assistantMessageEvent as { partial: AssistantMessage }).partial.content[1]).toMatchObject({
+			arguments: { content: "first" },
+		});
 	});
 });
