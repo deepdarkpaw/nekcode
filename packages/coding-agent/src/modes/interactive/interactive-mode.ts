@@ -116,6 +116,7 @@ import {
 } from "../shared/lifecycle.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import { createChatViewport } from "./chat-viewport.ts";
+import { type InteractiveCommandHost, matchInteractiveCommand, runInteractiveCommand } from "./commands/registry.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
@@ -2531,144 +2532,48 @@ export class InteractiveMode {
 		this.showStatus("Startup is still in progress");
 	}
 
+	/** Bound entry points the built-in command table calls. */
+	private createCommandHost(): InteractiveCommandHost {
+		return {
+			clearEditor: () => this.editor.setText(""),
+			showSettingsSelector: () => this.showSettingsSelector(),
+			showModelsSelector: () => this.showModelsSelector(),
+			handleModelCommand: (searchTerm) => this.handleModelCommand(searchTerm),
+			handleThinkingCommand: (searchTerm) => this.handleThinkingCommand(searchTerm),
+			handleExportCommand: (text) => this.handleExportCommand(text),
+			handleImportCommand: (text) => this.handleImportCommand(text),
+			handleShareCommand: () => this.handleShareCommand(),
+			handleCopyCommand: () => this.handleCopyCommand(),
+			handleNameCommand: (text) => this.handleNameCommand(text),
+			handleSessionCommand: () => this.handleSessionCommand(),
+			handleChangelogCommand: () => this.handleChangelogCommand(),
+			handleHotkeysCommand: () => this.handleHotkeysCommand(),
+			showUserMessageSelector: () => this.showUserMessageSelector(),
+			handleCloneCommand: () => this.handleCloneCommand(),
+			showTreeSelector: () => this.showTreeSelector(),
+			showTrustSelector: () => this.showTrustSelector(),
+			handleLoginCommand: (providerRef) => this.handleLoginCommand(providerRef),
+			showLogoutSelector: () => this.showOAuthSelector("logout"),
+			handleClearCommand: () => this.handleClearCommand(),
+			handleCompactCommand: (customInstructions) => this.handleCompactCommand(customInstructions),
+			handleReloadCommand: () => this.handleReloadCommand(),
+			handleDebugCommand: () => this.handleDebugCommand(),
+			handleArminSaysHi: () => this.handleArminSaysHi(),
+			handleDementedDelves: () => this.handleDementedDelves(),
+			showSessionSelector: () => this.showSessionSelector(),
+			shutdown: () => this.shutdown(),
+		};
+	}
+
 	private setupEditorSubmitHandler(): void {
 		this.defaultEditor.onSubmit = async (text: string) => {
 			text = text.trim();
 			if (!text) return;
 
-			// Handle commands
-			if (text === "/settings") {
-				this.showSettingsSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/scoped-models") {
-				this.editor.setText("");
-				await this.showModelsSelector();
-				return;
-			}
-			if (text === "/model" || text.startsWith("/model ")) {
-				const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
-				await this.handleModelCommand(searchTerm);
-				return;
-			}
-			if (text === "/thinking" || text.startsWith("/thinking ")) {
-				const searchTerm = text.startsWith("/thinking ") ? text.slice(10).trim() : undefined;
-				this.editor.setText("");
-				this.handleThinkingCommand(searchTerm);
-				return;
-			}
-			if (text === "/export" || text.startsWith("/export ")) {
-				await this.handleExportCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/import" || text.startsWith("/import ")) {
-				await this.handleImportCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/share") {
-				await this.handleShareCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/copy") {
-				await this.handleCopyCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/name" || text.startsWith("/name ")) {
-				this.handleNameCommand(text);
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/session") {
-				this.handleSessionCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/changelog") {
-				this.handleChangelogCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/hotkeys") {
-				this.handleHotkeysCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/fork") {
-				this.showUserMessageSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/clone") {
-				this.editor.setText("");
-				await this.handleCloneCommand();
-				return;
-			}
-			if (text === "/tree") {
-				this.showTreeSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/trust") {
-				this.showTrustSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/login" || text.startsWith("/login ")) {
-				const providerRef = text.startsWith("/login ") ? text.slice(7).trim() : undefined;
-				this.editor.setText("");
-				await this.handleLoginCommand(providerRef);
-				return;
-			}
-			if (text === "/logout") {
-				this.showOAuthSelector("logout");
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/new") {
-				this.editor.setText("");
-				await this.handleClearCommand();
-				return;
-			}
-			if (text === "/compact" || text.startsWith("/compact ")) {
-				const customInstructions = text.startsWith("/compact ") ? text.slice(9).trim() : undefined;
-				this.editor.setText("");
-				await this.handleCompactCommand(customInstructions);
-				return;
-			}
-			if (text === "/reload") {
-				this.editor.setText("");
-				await this.handleReloadCommand();
-				return;
-			}
-			if (text === "/debug") {
-				this.handleDebugCommand();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/arminsayshi") {
-				this.handleArminSaysHi();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/dementedelves") {
-				this.handleDementedDelves();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/resume") {
-				this.showSessionSelector();
-				this.editor.setText("");
-				return;
-			}
-			if (text === "/quit") {
-				this.editor.setText("");
-				await this.shutdown();
+			// Built-in commands (see commands/registry.ts for each command's editor-clearing point)
+			const command = matchInteractiveCommand(text);
+			if (command) {
+				await runInteractiveCommand(this.createCommandHost(), command);
 				return;
 			}
 

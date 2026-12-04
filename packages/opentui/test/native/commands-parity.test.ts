@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { INTERACTIVE_COMMANDS } from "@earendil-works/pi-coding-agent/modes/interactive/commands/registry";
 import {
 	BUILTIN_COMMANDS,
 	findKeyAction,
@@ -52,5 +53,20 @@ describe("native command-owned keys and startup", () => {
 		]) {
 			expect(ids.has(id)).toBe(true);
 		}
+	});
+});
+
+describe("built-in command table parity", () => {
+	test("both frontends register the same commands with the same argument and editor-clearing rules", () => {
+		const shape = (commands: readonly { name: string; acceptsArgs: boolean; clearEditor: string }[]) =>
+			Object.fromEntries(commands.map(({ name, acceptsArgs, clearEditor }) => [name, { acceptsArgs, clearEditor }]));
+		const builtIn = shape(INTERACTIVE_COMMANDS);
+		const openTui = shape(BUILTIN_COMMANDS);
+		// Known difference: /fork clears the editor after opening the selector in the built-in TUI.
+		expect(builtIn.fork).toEqual({ acceptsArgs: false, clearEditor: "after" });
+		expect(openTui.fork).toEqual({ acceptsArgs: false, clearEditor: "before" });
+		delete builtIn.fork;
+		delete openTui.fork;
+		expect(openTui).toEqual(builtIn);
 	});
 });
