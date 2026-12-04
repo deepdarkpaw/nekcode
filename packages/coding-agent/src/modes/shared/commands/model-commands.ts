@@ -392,3 +392,38 @@ export function thinkingArgumentCompletions(
 	if (matches.length === 0) return null;
 	return matches.map((level) => ({ value: level, label: level }));
 }
+
+/** The thinking-level cycle key. */
+export function cycleThinkingLevel(ctx: Pick<CommandContext, "session" | "showStatus" | "refreshChrome">): void {
+	const level = ctx.session.cycleThinkingLevel();
+	if (level === undefined) {
+		ctx.showStatus("Current model does not support thinking");
+		return;
+	}
+	ctx.refreshChrome();
+	ctx.showStatus(`Thinking level: ${level}`);
+}
+
+/** The model cycle keys: the next or previous scoped (else available) model. */
+export async function cycleModel(
+	ctx: Pick<
+		CommandContext,
+		"session" | "showStatus" | "showError" | "refreshChrome" | "maybeWarnAboutAnthropicSubscriptionAuth"
+	>,
+	direction: "forward" | "backward",
+): Promise<void> {
+	try {
+		const result = await ctx.session.cycleModel(direction);
+		if (result === undefined) {
+			ctx.showStatus(ctx.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
+			return;
+		}
+		ctx.refreshChrome();
+		const thinking =
+			result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
+		ctx.showStatus(`Switched to ${result.model.name || result.model.id}${thinking}`);
+		void ctx.maybeWarnAboutAnthropicSubscriptionAuth(result.model);
+	} catch (error) {
+		ctx.showError(error instanceof Error ? error.message : String(error));
+	}
+}

@@ -9,9 +9,6 @@
  * stays untouched); see `docs/opentui.md` for the differences.
  */
 
-import * as crypto from "node:crypto";
-import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { APP_TITLE, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
@@ -84,6 +81,7 @@ import {
 	type DebugSnapshot,
 	writeDebugLog,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
+import { EditorKeys } from "@earendil-works/pi-coding-agent/modes/shared/editor-keys";
 import {
 	EscapeHandlerStack,
 	type ReleaseEscapeHandler,
@@ -137,7 +135,6 @@ import {
 	type TranscriptHost,
 } from "@earendil-works/pi-coding-agent/modes/shared/transcript-controller";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
-import { extensionForImageMimeType, readClipboardImage } from "@earendil-works/pi-coding-agent/utils/clipboard-image";
 import { loadAllHighlightLanguages } from "@earendil-works/pi-coding-agent/utils/syntax-highlight";
 import { ensureTool, type ToolStatus } from "@earendil-works/pi-coding-agent/utils/tools-manager";
 import {
@@ -193,7 +190,7 @@ import { TranscriptView } from "./transcript.ts";
 import { TranscriptViewport } from "./viewport.ts";
 
 /** Two `app.clear` presses (or escapes for the double-escape action) within this window. */
-const DOUBLE_PRESS_MS = 500;
+const _DOUBLE_PRESS_MS = 500;
 const DEFAULT_WORKING_MESSAGE = "Working";
 const DEFAULT_HIDDEN_THINKING_LABEL = "Thinking...";
 const TERMINAL_PROGRESS_ACTIVE = "\x1b]9;4;3\x07";
@@ -286,6 +283,23 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined;
 	private hiddenThinkingLabel = DEFAULT_HIDDEN_THINKING_LABEL;
 	private readonly escapeStack = new EscapeHandlerStack();
+	/** Escape, clear, dequeue and clipboard paste (shared with the other frontend). */
+	private readonly keys = new EditorKeys({
+		escapeStack: this.escapeStack,
+		session: () => this.session,
+		editor: () => this.currentEditor,
+		isBashMode: () => this.isBashMode,
+		leaveBashMode: () => {
+			this.isBashMode = false;
+			this.updateEditorBorderColor();
+		},
+		restoreQueuedMessagesToEditor: (options) => this.restoreQueuedMessagesToEditor(options),
+		openTree: () => void this.runBuiltinCommand("tree"),
+		openFork: () => void this.runBuiltinCommand("fork"),
+		shutdown: () => void this.shutdown(),
+		showStatus: (message) => this.showStatus(message),
+		requestRender: () => this.requestRender(),
+	});
 	/** Streaming message, pending tool rows and summary escape handlers (shared transcript controller). */
 	private readonly transcriptState = createTranscriptState();
 	/** Deferred bash output and the compaction queue (shared prompt input). */
@@ -301,8 +315,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	// Input and lifecycle state.
 	private isBashMode = false;
 	private isPlanMode = false;
-	private lastSigintTime = 0;
-	private lastEscapeTime = 0;
 	private readonly pendingUserInputs: string[] = [];
 	private onInputCallback: ((text: string) => void) | undefined;
 	private unsubscribe: (() => void) | undefined;
@@ -594,7 +606,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.renderWidgets();
 
 		// Accept text while startup completes, but only enable interrupt, exit, and submission feedback.
-		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
+		this.defaultEditor.onAction("app.clear", () => this.keys.clear());
 		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
 		this.defaultEditor.onSubmit = (text) => this.handleStartupSubmit(text);
 		this.focusEditorSlot();
@@ -945,15 +957,15 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private setupKeyHandlers(): void {
-		this.defaultEditor.onEscape = () => this.handleEscape();
-		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
+		this.defaultEditor.onEscape = () => this.keys.escape();
+		this.defaultEditor.onAction("app.clear", () => this.keys.clear());
 		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
 		this.defaultEditor.onAction("app.suspend", () => this.handleCtrlZ());
 		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
 		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
 		this.defaultEditor.onAction("app.editor.external", () => void this.handleOpenExternalEditor());
 		this.defaultEditor.onAction("app.message.followUp", () => void this.handleFollowUp());
-		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
+		this.defaultEditor.onAction("app.message.dequeue", () => this.keys.dequeue());
 		for (const action of builtinKeyActions()) {
 			if (action.id === "app.message.copy") {
 				this.defaultEditor.onAction(action.id, () => void this.handleCopyAction(action));
@@ -967,7 +979,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			if (wasBashMode !== this.isBashMode) this.updateEditorBorderColor();
 		};
 		this.defaultEditor.onPasteImage = () => {
-			void this.handleClipboardPaste();
+			void this.keys.pasteClipboard();
 		};
 	}
 
@@ -981,30 +993,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		await runKeyAction(this, action);
 	}
 
-	private handleEscape(): void {
-		if (this.escapeStack.dispatch()) return;
-		if (this.session.isStreaming) {
-			this.restoreQueuedMessagesToEditor({ abort: true });
-		} else if (this.session.isBashRunning) {
-			this.session.abortBash();
-		} else if (this.isBashMode) {
-			this.currentEditor.setText("");
-			this.isBashMode = false;
-			this.updateEditorBorderColor();
-		} else if (!this.currentEditor.getText().trim()) {
-			// Double escape with an empty editor opens /tree or /fork, per setting.
-			const action = this.settingsManager.getDoubleEscapeAction();
-			if (action === "none") return;
-			const now = Date.now();
-			if (now - this.lastEscapeTime < DOUBLE_PRESS_MS) {
-				void this.runBuiltinCommand(action === "tree" ? "tree" : "fork");
-				this.lastEscapeTime = 0;
-			} else {
-				this.lastEscapeTime = now;
-			}
-		}
-	}
-
 	private async runBuiltinCommand(name: string): Promise<void> {
 		const command = getBuiltinCommand(name);
 		if (!command) return;
@@ -1013,17 +1001,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		} catch (error) {
 			this.showError(`/${name} failed: ${errorText(error)}`);
 		}
-	}
-
-	private handleCtrlC(): void {
-		const now = Date.now();
-		if (now - this.lastSigintTime < DOUBLE_PRESS_MS) {
-			void this.shutdown();
-			return;
-		}
-		this.currentEditor.setText("");
-		this.requestRender();
-		this.lastSigintTime = now;
 	}
 
 	private handleCtrlD(): void {
@@ -1060,27 +1037,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 				this.tui.feedInput(`\x1b[200~${text}\x1b[201~`);
 			}
 			this.requestRender();
-		} catch {
-			// Clipboard errors (no permission, no tool) are ignored, like the interactive mode.
-		}
-	}
-
-	private async handleClipboardPaste(): Promise<void> {
-		try {
-			const image = await readClipboardImage();
-			if (image) {
-				const extension = extensionForImageMimeType(image.mimeType) ?? "png";
-				const filePath = path.join(os.tmpdir(), `pi-clipboard-${crypto.randomUUID()}.${extension}`);
-				fs.writeFileSync(filePath, Buffer.from(image.bytes));
-				this.currentEditor.insertTextAtCursor?.(filePath);
-				this.requestRender();
-				return;
-			}
-			const text = await readClipboardText();
-			if (text) {
-				this.currentEditor.insertTextAtCursor?.(text);
-				this.requestRender();
-			}
 		} catch {
 			// Clipboard errors (no permission, no tool) are ignored, like the interactive mode.
 		}
@@ -1175,12 +1131,6 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			showError: (message) => mode.showError(message),
 			requestRender: () => mode.requestRender(),
 		};
-	}
-
-	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor();
-		if (restored === 0) this.showStatus("No queued messages to restore");
-		else this.showStatus(`Restored ${restored} queued message${restored > 1 ? "s" : ""} to editor`);
 	}
 
 	private getUserInput(): Promise<string> {

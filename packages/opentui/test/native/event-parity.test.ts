@@ -7,6 +7,7 @@ import type { StatusIndicator } from "@earendil-works/pi-coding-agent/modes/inte
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import { StatusSlot, type StatusSlotHost } from "@earendil-works/pi-coding-agent/modes/interactive/status-slot";
 import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { EditorKeys, type EditorKeysHost } from "@earendil-works/pi-coding-agent/modes/shared/editor-keys";
 import { EscapeHandlerStack } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import type { Component } from "@earendil-works/pi-tui";
 import { OpenTuiMode } from "../../src/mode/opentui-mode.ts";
@@ -68,6 +69,8 @@ function adapter(prototype: object) {
 			showStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
 			setStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
 			restoreQueuedMessagesToEditor: () => trace.push(["escape", "main"]),
+			// Both frontends use the shared editor keys; built over this fake below.
+			keys: undefined as unknown as EditorKeys,
 			footer: { invalidate: () => {} },
 			settingsManager: {
 				getShowTerminalProgress: () => false,
@@ -126,6 +129,13 @@ function adapter(prototype: object) {
 		},
 		prototype,
 	);
+	mode.keys = new EditorKeys({
+		escapeStack: mode.escapeStack,
+		session: () => mode.session,
+		editor: () => ({ getText: () => "" }),
+		isBashMode: () => false,
+		restoreQueuedMessagesToEditor: (options?: { abort?: boolean }) => mode.restoreQueuedMessagesToEditor(options),
+	} as unknown as EditorKeysHost);
 	return { mode, trace };
 }
 
@@ -135,7 +145,7 @@ async function drive(events: Array<AgentSessionEvent | "escape">) {
 	for (const prototype of [InteractiveMode.prototype, OpenTuiMode.prototype]) {
 		const state = adapter(prototype);
 		for (const event of events) {
-			if (event === "escape") Reflect.get(prototype, "handleEscape").call(state.mode);
+			if (event === "escape") state.mode.keys.escape();
 			else await Reflect.get(prototype, "handleEvent").call(state.mode, structuredClone(event));
 		}
 		results.push(state);
