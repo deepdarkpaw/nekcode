@@ -45,22 +45,14 @@ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
-import { copyToClipboard, readClipboardText } from "../../utils/clipboard.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { createAutocompleteProvider, wrapAutocompleteProvider } from "../shared/autocomplete.ts";
 import { loginArgumentCompletions } from "../shared/commands/auth-commands.ts";
 import { showForkSelector } from "../shared/commands/branch-commands.ts";
 import type { CommandContext } from "../shared/commands/context.ts";
-import {
-	cycleModel,
-	cycleThinkingLevel,
-	modelArgumentCompletions,
-	showModelSelector,
-	thinkingArgumentCompletions,
-} from "../shared/commands/model-commands.ts";
-import { showSessionSelector, showTreeSelector } from "../shared/commands/navigation-commands.ts";
-import { debugCommand, newCommand } from "../shared/commands/session-commands.ts";
+import { modelArgumentCompletions, thinkingArgumentCompletions } from "../shared/commands/model-commands.ts";
+import { showTreeSelector } from "../shared/commands/navigation-commands.ts";
 import type { SettingsEffect } from "../shared/commands/settings-command.ts";
 import { EditorKeys } from "../shared/editor-keys.ts";
 import { EscapeHandlerStack } from "../shared/escape-stack.ts";
@@ -71,7 +63,6 @@ import {
 	createShortcutContext,
 } from "../shared/extension-shortcuts.ts";
 import { adoptExtensionEditor } from "../shared/extension-ui.ts";
-import { suspendToBackground } from "../shared/lifecycle.ts";
 import { renderLoadedResources } from "../shared/loaded-resources.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
 import { AnthropicSubscriptionNotice, ImplicitProjectTrust, projectTrustWarning } from "../shared/notices.ts";
@@ -113,7 +104,7 @@ import { BranchSummaryStatusIndicator } from "./components/status-indicator.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { InteractiveExtensionUI } from "./extension-ui-host.ts";
-import { editInExternalEditor } from "./external-editor.ts";
+import { bindInteractiveKeys, pasteOnRightClick } from "./key-handlers.ts";
 import * as PendingInput from "./pending-input.ts";
 import { showLoaderInEditorSlot } from "./session-share.ts";
 import { countAvailableProviders } from "./session-statistics.ts";
@@ -279,7 +270,7 @@ export class InteractiveMode {
 
 	private options: InteractiveModeOptions;
 	private readonly onRightClickPaste = (): void => {
-		void this.handleRightClickPaste();
+		void pasteOnRightClick({ renderer: this.renderer, ui: this.ui });
 	};
 	private readonly implicitTrust: ImplicitProjectTrust;
 	private themeController: InteractiveThemeController;
@@ -615,7 +606,7 @@ export class InteractiveMode {
 		]);
 		// Accept text while startup completes, but only enable interrupt, exit, and submission feedback.
 		this.defaultEditor.onAction("app.clear", () => this.keys.clear());
-		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
+		this.defaultEditor.onCtrlD = () => void this.lifecycle.shutdown();
 		this.defaultEditor.onSubmit = (text) => this.handleStartupSubmit(text);
 		this.ui.setFocus(this.editor);
 
@@ -978,66 +969,27 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private setupKeyHandlers(): void {
-		// Set up handlers on defaultEditor - they use this.editor for text access
-		// so they work correctly regardless of which editor is active
-		this.defaultEditor.onEscape = () => this.keys.escape();
-
-		// Register app action handlers
-		this.defaultEditor.onAction("app.clear", () => this.keys.clear());
-		this.defaultEditor.onCtrlD = () => this.handleCtrlD();
-		this.defaultEditor.onAction("app.suspend", () => this.handleCtrlZ());
-		this.defaultEditor.onAction("app.thinking.cycle", () => cycleThinkingLevel(this.createSharedCommandContext()));
-		this.defaultEditor.onAction("app.model.cycleForward", () =>
-			cycleModel(this.createSharedCommandContext(), "forward"),
-		);
-		this.defaultEditor.onAction("app.model.cycleBackward", () =>
-			cycleModel(this.createSharedCommandContext(), "backward"),
-		);
-
-		// Global debug handler on TUI (works regardless of focus)
-		this.ui.onDebug = () => this.handleDebugCommand();
-		this.defaultEditor.onAction("app.model.select", () => showModelSelector(this.createSharedCommandContext()));
-		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
-		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
-		this.defaultEditor.onAction("app.editor.external", () => void this.handleOpenExternalEditor());
-		this.defaultEditor.onAction(
-			"app.message.copy",
-			() => void this.handleCopyCommand({ flashConfirmation: true, preferSelection: true }),
-		);
-		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
-		this.defaultEditor.onAction("app.message.dequeue", () => this.keys.dequeue());
-		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
-		this.defaultEditor.onAction("app.session.tree", () => showTreeSelector(this.createSharedCommandContext()));
-		this.defaultEditor.onAction("app.session.fork", () => showForkSelector(this.createSharedCommandContext()));
-		this.defaultEditor.onAction("app.session.resume", () => showSessionSelector(this.createSharedCommandContext()));
-
-		this.defaultEditor.onChange = (text: string) => {
-			const wasBashMode = this.isBashMode;
-			this.isBashMode = text.trimStart().startsWith("!");
-			if (wasBashMode !== this.isBashMode) {
-				this.updateEditorBorderColor();
-			}
-		};
-
-		// Handle clipboard paste (triggered on Ctrl+V). Images are attached by path;
-		// otherwise, paste plain text from the system clipboard.
-		this.defaultEditor.onPasteImage = () => {
-			void this.keys.pasteClipboard();
-		};
-	}
-
-	private async handleRightClickPaste(): Promise<void> {
-		const target = this.renderer.getFocusedComponent();
-		const handleInput = target?.handleInput;
-		if (!target || !handleInput) return;
-		try {
-			const text = await readClipboardText();
-			if (!text || this.renderer.getFocusedComponent() !== target) return;
-			handleInput.call(target, `\x1b[200~${text}\x1b[201~`);
-			this.ui.requestRender();
-		} catch {
-			// Silently ignore clipboard errors (may not have permission, etc.)
-		}
+		bindInteractiveKeys({
+			ui: this.ui,
+			defaultEditor: this.defaultEditor,
+			keys: this.keys,
+			session: () => this.session,
+			settingsManager: () => this.settingsManager,
+			editor: () => this.editor,
+			commandContext: () => this.createSharedCommandContext(),
+			toolsExpanded: () => this.toolOutputExpanded,
+			setToolsExpanded: (expanded) => this.setToolsExpanded(expanded),
+			toggleThinkingBlocks: () => this.toggleThinkingBlockVisibility(),
+			followUp: () => submitFollowUp(InteractiveMode.promptInputHost(this)),
+			shutdown: () => void this.lifecycle.shutdown(),
+			onEditorTextChange: (text) => {
+				const wasBashMode = this.isBashMode;
+				this.isBashMode = text.trimStart().startsWith("!");
+				if (wasBashMode !== this.isBashMode) this.updateEditorBorderColor();
+			},
+			showStatus: (message) => this.showStatus(message),
+			showError: (message) => this.showError(message),
+		});
 	}
 
 	private handleStartupSubmit(text: string): void {
@@ -1306,27 +1258,6 @@ export class InteractiveMode {
 	// Key handlers
 	// =========================================================================
 
-	private handleCtrlD(): void {
-		// Only called when editor is empty (enforced by CustomEditor)
-		void this.lifecycle.shutdown();
-	}
-
-	private handleCtrlZ(): void {
-		suspendToBackground({
-			showStatus: (message) => this.showStatus(message),
-			suspend: () => this.ui.stop(),
-			resume: () => {
-				this.ui.start();
-				this.ui.requestRender(true);
-			},
-		});
-	}
-
-	/** The follow-up key (queue while streaming, else submit). */
-	private async handleFollowUp(): Promise<void> {
-		await submitFollowUp(InteractiveMode.promptInputHost(this));
-	}
-
 	/**
 	 * The shared prompt input's view of a mode. Static so it also works on the partial modes tests
 	 * build; every member reads the mode lazily.
@@ -1388,10 +1319,6 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private toggleToolOutputExpansion(): void {
-		this.setToolsExpanded(!this.toolOutputExpanded);
-	}
-
 	private setToolsExpanded(expanded: boolean): void {
 		if (expanded === this.toolOutputExpanded) return;
 
@@ -1425,24 +1352,6 @@ export class InteractiveMode {
 		this.settingsManager.setHideThinkingBlock(this.hideThinkingBlock);
 		this.updateThinkingBlockVisibility();
 		this.showStatus(`Thinking blocks: ${this.hideThinkingBlock ? "hidden" : "visible"}`);
-	}
-
-	private async handleOpenExternalEditor(): Promise<void> {
-		const editorCmd = this.settingsManager.getExternalEditorCommand();
-		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
-		this.ui.stop();
-		try {
-			const result = await editInExternalEditor({
-				command: editorCmd,
-				content,
-			});
-			if (result.status === "complete") {
-				this.editor.setText(result.content);
-			}
-		} finally {
-			this.ui.start();
-			this.ui.requestRender(true);
-		}
 	}
 
 	// =========================================================================
@@ -1698,51 +1607,11 @@ export class InteractiveMode {
 		});
 	}
 
-	private async handleCopyCommand(
-		options: { flashConfirmation?: boolean; preferSelection?: boolean } = {},
-	): Promise<void> {
-		if (
-			options.preferSelection &&
-			this.ui instanceof TuiAltScreen &&
-			!this.ui.getCopyOnSelect() &&
-			this.ui.hasActiveSelection()
-		) {
-			await this.ui.copyActiveSelectionToClipboard();
-			return;
-		}
-
-		const text = this.session.getLastAssistantText();
-		if (!text) {
-			this.showError("No agent messages to copy yet.");
-			return;
-		}
-
-		try {
-			await copyToClipboard(text);
-			if (options.flashConfirmation && this.ui instanceof TuiAltScreen) {
-				this.ui.flash("Copied!");
-			} else {
-				this.showStatus("Copied last agent message to clipboard");
-			}
-		} catch (error) {
-			this.showError(error instanceof Error ? error.message : String(error));
-		}
-	}
-
 	/**
 	 * Get capitalized display string for an app keybinding action.
 	 */
 	private getAppKeyDisplay(action: AppKeybinding): string {
 		return keyDisplayText(action);
-	}
-
-	/** The new-session key: like /new, without touching the editor text. */
-	private async handleClearCommand(): Promise<void> {
-		await newCommand.run(this.createSharedCommandContext(), { args: undefined, text: "/new" });
-	}
-
-	private handleDebugCommand(): void {
-		void debugCommand.run(this.createSharedCommandContext(), { args: undefined, text: "/debug" });
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {
