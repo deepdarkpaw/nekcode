@@ -37,7 +37,6 @@ import { KeybindingsManager } from "@earendil-works/pi-coding-agent/core/keybind
 import type { ResourceDiagnostic } from "@earendil-works/pi-coding-agent/core/resource-loader";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent/core/settings-manager";
-import type { SourceInfo } from "@earendil-works/pi-coding-agent/core/source-info";
 import {
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
@@ -70,10 +69,6 @@ import {
 	type InteractiveModeOptions,
 } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
 import type { InteractiveModeLike } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode-factory";
-import {
-	type MentionTarget,
-	withMentionCompletions,
-} from "@earendil-works/pi-coding-agent/modes/interactive/mention-autocomplete";
 import * as PendingInput from "@earendil-works/pi-coding-agent/modes/interactive/pending-input";
 import {
 	ANTHROPIC_SUBSCRIPTION_AUTH_WARNING,
@@ -92,6 +87,10 @@ import {
 	theme,
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
+import {
+	createAutocompleteProvider,
+	wrapAutocompleteProvider,
+} from "@earendil-works/pi-coding-agent/modes/shared/autocomplete";
 import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
 import {
 	type DebugSnapshot,
@@ -151,19 +150,16 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/shared/transcript-controller";
 import { copyToClipboard, readClipboardText } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import { extensionForImageMimeType, readClipboardImage } from "@earendil-works/pi-coding-agent/utils/clipboard-image";
-import { parseGitUrl } from "@earendil-works/pi-coding-agent/utils/git";
 import { loadAllHighlightLanguages } from "@earendil-works/pi-coding-agent/utils/syntax-highlight";
 import { ensureTool, type ToolStatus } from "@earendil-works/pi-coding-agent/utils/tools-manager";
 import {
 	type AutocompleteProvider,
-	CombinedAutocompleteProvider,
 	type Component,
 	Container,
 	type EditorComponent,
 	type MarkdownTheme,
 	type OverlayHandle,
 	type OverlayOptions,
-	type SlashCommand,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -953,73 +949,22 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 
 	// --- Autocomplete and shortcuts ----------------------------------------------------------------
 
-	private getAutocompleteSourceTag(sourceInfo?: SourceInfo): string | undefined {
-		if (!sourceInfo) return undefined;
-		const scopePrefix = sourceInfo.scope === "user" ? "u" : sourceInfo.scope === "project" ? "p" : "t";
-		const source = sourceInfo.source.trim();
-		if (source === "auto" || source === "local" || source === "cli") return scopePrefix;
-		if (source.startsWith("npm:")) return `${scopePrefix}:${source}`;
-		const gitSource = parseGitUrl(source);
-		if (gitSource) {
-			const ref = gitSource.ref ? `@${gitSource.ref}` : "";
-			return `${scopePrefix}:git:${gitSource.host}/${gitSource.path}${ref}`;
-		}
-		return scopePrefix;
-	}
-
-	private prefixAutocompleteDescription(description: string | undefined, sourceInfo?: SourceInfo): string | undefined {
-		const sourceTag = this.getAutocompleteSourceTag(sourceInfo);
-		if (!sourceTag) return description;
-		return description ? `[${sourceTag}] ${description}` : `[${sourceTag}]`;
-	}
-
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
-		const slashCommands = builtinSlashCommands(this);
-		const templateCommands: SlashCommand[] = this.session.promptTemplates.map((template) => ({
-			name: template.name,
-			description: this.prefixAutocompleteDescription(template.description, template.sourceInfo),
-			...(template.argumentHint && { argumentHint: template.argumentHint }),
-		}));
-		const builtinNames = builtinCommandNames();
-		const extensionCommands: SlashCommand[] = this.session.extensionRunner
-			.getRegisteredCommands()
-			.filter((command) => !builtinNames.has(command.name))
-			.map((command) => ({
-				name: command.invocationName,
-				description: this.prefixAutocompleteDescription(command.description, command.sourceInfo),
-				getArgumentCompletions: command.getArgumentCompletions,
-			}));
-		const skillCommands: SlashCommand[] = [];
-		if (this.settingsManager.getEnableSkillCommands()) {
-			for (const skill of this.session.resourceLoader.getSkills().skills) {
-				skillCommands.push({
-					name: `skill:${skill.name}`,
-					description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
-				});
-			}
-		}
-		// `@skill:name` mentions are offered whether or not skills are registered as commands.
-		const skillMentions: MentionTarget[] = this.session.resourceLoader.getSkills().skills.map((skill) => ({
-			kind: "skill",
-			name: skill.name,
-			description: this.prefixAutocompleteDescription(skill.description, skill.sourceInfo),
-		}));
-		const provider = new CombinedAutocompleteProvider(
-			[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommands],
-			this.sessionManager.getCwd(),
-			this.fdPath,
-		);
-		return withMentionCompletions(provider, () => skillMentions);
+		return createAutocompleteProvider({
+			session: this.session,
+			settingsManager: this.settingsManager,
+			builtins: builtinSlashCommands(this),
+			reservedNames: builtinCommandNames(),
+			cwd: this.sessionManager.getCwd(),
+			fdPath: this.fdPath,
+		});
 	}
 
 	private setupAutocompleteProvider(): void {
-		let provider = this.createBaseAutocompleteProvider();
-		const triggerCharacters: string[] = [];
-		for (const wrapProvider of this.autocompleteProviderWrappers) {
-			provider = wrapProvider(provider);
-			triggerCharacters.push(...(provider.triggerCharacters ?? []));
-		}
-		if (triggerCharacters.length > 0) provider.triggerCharacters = [...new Set(triggerCharacters)];
+		const provider = wrapAutocompleteProvider(
+			this.createBaseAutocompleteProvider(),
+			this.autocompleteProviderWrappers,
+		);
 		this.autocompleteProvider = provider;
 		this.defaultEditor.setAutocompleteProvider(provider);
 		if (this.currentEditor !== this.defaultEditor) this.currentEditor.setAutocompleteProvider?.(provider);
