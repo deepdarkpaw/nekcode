@@ -136,6 +136,7 @@ import {
 	theme,
 } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 import { InteractiveThemeController } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme-controller";
+import type { CommandContext } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
 import {
 	EscapeHandlerStack,
 	type ReleaseEscapeHandler,
@@ -2135,6 +2136,22 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		this.transcript.chat.addChild(new Spacer(1));
 		this.transcript.chat.addChild(new Text(theme.fg("error", `Error: ${message}`), this.outputPad, 0));
 		this.requestRender();
+	}
+
+	commandContext(): CommandContext {
+		return {
+			session: this.session,
+			settingsManager: this.settingsManager,
+			keybindings: this.keybindings,
+			chat: this.transcript.chat,
+			tui: this.tui as unknown as CommandContext["tui"],
+			requestRender: () => this.requestRender(),
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			clearStatusIndicator: () => this.clearStatusIndicator(),
+			shutdown: () => this.shutdown(),
+		};
 	}
 
 	flash(message: string): void {

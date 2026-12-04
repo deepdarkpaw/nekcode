@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { hotkeysMarkdown } from "../../src/commands/hotkeys.ts";
+import { hotkeysMarkdown } from "@earendil-works/pi-coding-agent/modes/shared/commands/info";
 import { createFixture, type ModeFixture, waitForFrame } from "./mode-fixture.ts";
 
 let fixture: ModeFixture | undefined;

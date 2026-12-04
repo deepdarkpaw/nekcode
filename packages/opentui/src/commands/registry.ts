@@ -15,30 +15,35 @@
 
 import type { AppKeybinding } from "@earendil-works/pi-coding-agent/core/keybindings";
 import { BUILTIN_SLASH_COMMANDS } from "@earendil-works/pi-coding-agent/core/slash-commands";
+import type { SharedCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
+import {
+	arminsayshiCommand,
+	changelogCommand,
+	dementedelvesCommand,
+	hotkeysCommand,
+	nameCommand,
+	sessionCommand,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/info";
+import {
+	compactCommand,
+	copyCommand,
+	quitCommand,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import type { AutocompleteItem, KeybindingsManager, SlashCommand } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
-import { arminsayshiCommand } from "./arminsayshi.ts";
-import { changelogCommand } from "./changelog.ts";
 import { cloneCommand } from "./clone.ts";
-import { compactCommand } from "./compact.ts";
-import { copyCommand } from "./copy.ts";
 import { debugCommand } from "./debug.ts";
-import { dementedelvesCommand } from "./dementedelves.ts";
 import { exportCommand } from "./export.ts";
 import { forkCommand } from "./fork.ts";
-import { hotkeysCommand } from "./hotkeys.ts";
 import { importCommand } from "./import.ts";
 import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
 import { modelCommand } from "./model.ts";
-import { nameCommand } from "./name.ts";
 import { newCommand } from "./new.ts";
-import { quitCommand } from "./quit.ts";
 import { reloadCommand } from "./reload.ts";
 import { resumeCommand } from "./resume.ts";
 import { scopedModelsCommand } from "./scoped-models.ts";
-import { sessionCommand } from "./session.ts";
 import { settingsCommand } from "./settings.ts";
 import { shareCommand } from "./share.ts";
 import { thinkingCommand } from "./thinking.ts";
@@ -76,6 +81,17 @@ export interface CommandDefinition {
 	run(ctx: ModeContext, invocation: CommandInvocation): void | Promise<void>;
 }
 
+/** A command implemented once for both frontends (modes/shared/commands). */
+function fromShared(command: SharedCommand): CommandDefinition {
+	return {
+		name: command.name,
+		acceptsArgs: command.acceptsArgs,
+		clearEditor: command.clearEditor,
+		...(command.hidden ? { hidden: true } : {}),
+		run: (ctx, invocation) => command.run(ctx.commandContext(), invocation),
+	};
+}
+
 /** All built-in commands, in autocomplete order. */
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	settingsCommand,
@@ -86,24 +102,24 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	exportCommand,
 	importCommand,
 	shareCommand,
-	copyCommand,
-	nameCommand,
-	sessionCommand,
-	changelogCommand,
-	hotkeysCommand,
+	fromShared(copyCommand),
+	fromShared(nameCommand),
+	fromShared(sessionCommand),
+	fromShared(changelogCommand),
+	fromShared(hotkeysCommand),
 	forkCommand,
 	cloneCommand,
 	trustCommand,
 	loginCommand,
 	logoutCommand,
 	newCommand,
-	compactCommand,
+	fromShared(compactCommand),
 	resumeCommand,
 	reloadCommand,
-	quitCommand,
+	fromShared(quitCommand),
 	debugCommand,
-	arminsayshiCommand,
-	dementedelvesCommand,
+	fromShared(arminsayshiCommand),
+	fromShared(dementedelvesCommand),
 ];
 
 const COMMANDS_BY_NAME: ReadonlyMap<string, CommandDefinition> = new Map(

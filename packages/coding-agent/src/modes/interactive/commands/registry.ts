@@ -8,9 +8,22 @@
  * step of the dual-frontend plan.
  */
 
+import type { CommandContext, SharedCommand } from "../../shared/commands/context.ts";
+import {
+	arminsayshiCommand,
+	changelogCommand,
+	dementedelvesCommand,
+	hotkeysCommand,
+	nameCommand,
+	sessionCommand,
+} from "../../shared/commands/info.ts";
+import { compactCommand, copyCommand, quitCommand } from "../../shared/commands/session-commands.ts";
+
 /** What the built-in commands call on the interactive mode. */
 export interface InteractiveCommandHost {
 	clearEditor(): void;
+	/** Context for the commands shared with OpenTUI. */
+	commandContext(): CommandContext;
 	showSettingsSelector(): void;
 	showModelsSelector(): void;
 	handleModelCommand(searchTerm: string | undefined): Promise<void>;
@@ -18,11 +31,6 @@ export interface InteractiveCommandHost {
 	handleExportCommand(text: string): Promise<void>;
 	handleImportCommand(text: string): Promise<void>;
 	handleShareCommand(): Promise<void>;
-	handleCopyCommand(): Promise<void>;
-	handleNameCommand(text: string): void;
-	handleSessionCommand(): void;
-	handleChangelogCommand(): void;
-	handleHotkeysCommand(): void;
 	showUserMessageSelector(): void;
 	handleCloneCommand(): Promise<void>;
 	showTreeSelector(): void;
@@ -30,13 +38,19 @@ export interface InteractiveCommandHost {
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
 	showLogoutSelector(): void;
 	handleClearCommand(): Promise<void>;
-	handleCompactCommand(customInstructions: string | undefined): Promise<void>;
 	handleReloadCommand(): Promise<void>;
 	handleDebugCommand(): void;
-	handleArminSaysHi(): void;
-	handleDementedDelves(): void;
 	showSessionSelector(): void;
-	shutdown(): Promise<void>;
+}
+
+/** Wraps a command shared with OpenTUI. */
+function fromShared(command: SharedCommand): InteractiveCommand {
+	return {
+		name: command.name,
+		acceptsArgs: command.acceptsArgs,
+		clearEditor: command.clearEditor,
+		run: (host, invocation) => command.run(host.commandContext(), invocation),
+	};
 }
 
 /** A parsed command line. */
@@ -71,11 +85,11 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	{ name: "export", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleExportCommand(text) },
 	{ name: "import", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleImportCommand(text) },
 	{ name: "share", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleShareCommand() },
-	{ name: "copy", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleCopyCommand() },
-	{ name: "name", acceptsArgs: true, clearEditor: "after", run: (host, { text }) => host.handleNameCommand(text) },
-	{ name: "session", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleSessionCommand() },
-	{ name: "changelog", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleChangelogCommand() },
-	{ name: "hotkeys", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleHotkeysCommand() },
+	fromShared(copyCommand),
+	fromShared(nameCommand),
+	fromShared(sessionCommand),
+	fromShared(changelogCommand),
+	fromShared(hotkeysCommand),
 	{ name: "fork", acceptsArgs: false, clearEditor: "after", run: (host) => host.showUserMessageSelector() },
 	{ name: "clone", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleCloneCommand() },
 	{ name: "tree", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTreeSelector() },
@@ -83,18 +97,13 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },
 	{ name: "logout", acceptsArgs: false, clearEditor: "after", run: (host) => host.showLogoutSelector() },
 	{ name: "new", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleClearCommand() },
-	{
-		name: "compact",
-		acceptsArgs: true,
-		clearEditor: "before",
-		run: (host, { args }) => host.handleCompactCommand(args),
-	},
+	fromShared(compactCommand),
 	{ name: "reload", acceptsArgs: false, clearEditor: "before", run: (host) => host.handleReloadCommand() },
 	{ name: "debug", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleDebugCommand() },
-	{ name: "arminsayshi", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleArminSaysHi() },
-	{ name: "dementedelves", acceptsArgs: false, clearEditor: "after", run: (host) => host.handleDementedDelves() },
+	fromShared(arminsayshiCommand),
+	fromShared(dementedelvesCommand),
 	{ name: "resume", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSessionSelector() },
-	{ name: "quit", acceptsArgs: false, clearEditor: "before", run: (host) => host.shutdown() },
+	fromShared(quitCommand),
 ];
 
 export interface InteractiveCommandMatch {

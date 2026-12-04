@@ -1,0 +1,57 @@
+/**
+ * What a shared built-in slash command needs from a frontend. The built-in TUI and OpenTUI both
+ * implement it, so a shared command appends the same pi-tui components to the same kind of chat
+ * container and reports through the same notices in both frontends.
+ */
+
+import type { Component, MarkdownTheme, TUI } from "@earendil-works/pi-tui";
+import type { AgentSession } from "../../../core/agent-session.ts";
+import type { KeybindingsManager } from "../../../core/keybindings.ts";
+import type { SettingsManager } from "../../../core/settings-manager.ts";
+import { getMarkdownTheme } from "../../interactive/theme/theme.ts";
+
+/** The chat part of the transcript (`chatContainer` in the built-in TUI, `ChatList` in OpenTUI). */
+export interface CommandChat {
+	addChild(component: Component): unknown;
+}
+
+export interface CommandContext {
+	/** The current session; re-read after session switches. */
+	readonly session: AgentSession;
+	readonly settingsManager: SettingsManager;
+	readonly keybindings: KeybindingsManager;
+	readonly chat: CommandChat;
+	/** TUI for components that animate or request renders themselves. */
+	readonly tui: TUI;
+	requestRender(): void;
+	/** Dim status line; consecutive status lines replace each other. */
+	showStatus(message: string): void;
+	showWarning(message: string): void;
+	showError(message: string): void;
+	clearStatusIndicator(): void;
+	shutdown(): Promise<void>;
+}
+
+/** A parsed command line. */
+export interface SharedCommandInvocation {
+	/** Trimmed text after `/name `, or undefined when there is none. */
+	readonly args: string | undefined;
+	/** The full trimmed submitted text. */
+	readonly text: string;
+}
+
+/** A built-in command implemented once for both frontends. */
+export interface SharedCommand {
+	readonly name: string;
+	readonly acceptsArgs: boolean;
+	/** Clear the editor before the handler runs, or after it finishes. */
+	readonly clearEditor: "before" | "after";
+	/** Not offered in autocomplete. */
+	readonly hidden?: boolean;
+	run(ctx: CommandContext, invocation: SharedCommandInvocation): void | Promise<void>;
+}
+
+/** Markdown theme with the configured code block indent. */
+export function commandMarkdownTheme(settingsManager: SettingsManager): MarkdownTheme {
+	return { ...getMarkdownTheme(), codeBlockIndent: settingsManager.getCodeBlockIndent() };
+}

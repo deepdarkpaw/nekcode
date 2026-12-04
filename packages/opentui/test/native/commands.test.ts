@@ -99,8 +99,10 @@ describe("built-in commands", () => {
 		await waitForFrame(f, (value) => value.includes("Session name set: my session"));
 		expect(f.runtime.session.sessionManager.getSessionName()).toBe("my session");
 		await command(f, "/session");
+		// Shared with the built-in TUI: the Cost section appears only once something was billed.
 		const text = await waitForFrame(f, (value) => value.includes("Cache Warming"));
-		expect(text).toContain("Cost");
+		expect(text).toContain("Session Info");
+		expect(text).toContain("Tokens");
 	});
 
 	test("/changelog renders the What's New block", async () => {
