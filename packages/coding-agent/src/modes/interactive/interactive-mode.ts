@@ -3,7 +3,6 @@
  * Handles TUI rendering and user interaction, delegating business logic to AgentSession.
  */
 
-import * as path from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai/compat";
 import type {
 	AutocompleteProvider,
@@ -25,7 +24,7 @@ import {
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
-import { APP_TITLE, getAgentDir, NEK_VERSION } from "../../config.ts";
+import { getAgentDir, NEK_VERSION } from "../../config.ts";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
@@ -37,9 +36,8 @@ import type {
 } from "../../core/extensions/index.ts";
 import { FooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher } from "../../core/http-dispatcher.ts";
-import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
+import { KeybindingsManager } from "../../core/keybindings.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
-import type { SessionEntry } from "../../core/session-manager.ts";
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
@@ -59,7 +57,7 @@ import {
 import { adoptExtensionEditor } from "../shared/extension-ui.ts";
 import { renderLoadedResources } from "../shared/loaded-resources.ts";
 import { startStartupModelCatalogRefresh } from "../shared/model-catalog-startup.ts";
-import { AnthropicSubscriptionNotice, ImplicitProjectTrust, projectTrustWarning } from "../shared/notices.ts";
+import { AnthropicSubscriptionNotice, ImplicitProjectTrust } from "../shared/notices.ts";
 import { ProcessLifecycle } from "../shared/process-lifecycle.ts";
 import {
 	createPromptInputState,
@@ -74,12 +72,13 @@ import {
 } from "../shared/prompt-input.ts";
 import { reloadSession } from "../shared/reload.ts";
 import { bindSessionExtensions } from "../shared/session-binding.ts";
-import { createStartupHeader } from "../shared/startup-header.ts";
+import { createStartupHeader, terminalTitle } from "../shared/startup-header.ts";
 import { changelogForDisplay, showStartupNotices, tmuxKeyboardWarning } from "../shared/startup-notices.ts";
 import {
 	containerSink,
 	createTranscriptState,
 	handleSessionEvent,
+	renderInitialTranscript,
 	renderSessionEntries,
 	resetTranscriptStreaming,
 	type TranscriptHost,
@@ -266,9 +265,6 @@ export class InteractiveMode {
 	// Convenience accessors
 	private get session(): AgentSession {
 		return this.runtimeHost.session;
-	}
-	private get agent() {
-		return this.session.agent;
 	}
 	private get sessionManager() {
 		return this.session.sessionManager;
@@ -616,17 +612,8 @@ export class InteractiveMode {
 		});
 	}
 
-	/**
-	 * Update terminal title with session name and cwd.
-	 */
 	private updateTerminalTitle(): void {
-		const cwdBasename = path.basename(this.sessionManager.getCwd());
-		const sessionName = this.sessionManager.getSessionName();
-		if (sessionName) {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${sessionName} - ${cwdBasename}`);
-		} else {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${cwdBasename}`);
-		}
+		this.ui.terminal.setTitle(terminalTitle(this.sessionManager));
 	}
 
 	/**
@@ -1108,36 +1095,8 @@ export class InteractiveMode {
 		this.statusLines.show(message);
 	}
 
-	/** Render compaction-aware session entries (initial load, rebuilds). */
-	private renderSessionEntries(
-		entries: SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
-	): void {
-		renderSessionEntries(InteractiveMode.transcriptHost(this), entries, options);
-	}
-
 	renderInitialMessages(): void {
-		const entries = this.sessionManager.buildContextEntries();
-		this.renderSessionEntries(entries, {
-			updateFooter: true,
-			populateHistory: true,
-		});
-		this.renderProjectTrustWarningIfNeeded();
-
-		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries();
-		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
-		if (compactionCount > 0) {
-			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;
-			this.showStatus(`Session compacted ${times}`);
-		}
-	}
-
-	private renderProjectTrustWarningIfNeeded(): void {
-		const warning = projectTrustWarning(this.settingsManager, this.sessionManager.getCwd());
-		if (!warning) return;
-		if (this.chatContainer.children.length > 0) this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new Text(warning, 1, 0));
+		renderInitialTranscript(InteractiveMode.transcriptHost(this));
 	}
 
 	async getUserInput(): Promise<string> {
@@ -1156,7 +1115,7 @@ export class InteractiveMode {
 
 	private rebuildChatFromMessages(): void {
 		this.chatContainer.clear();
-		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		renderSessionEntries(InteractiveMode.transcriptHost(this), this.sessionManager.buildContextEntries());
 	}
 
 	// =========================================================================
@@ -1199,7 +1158,7 @@ export class InteractiveMode {
 				else mode.pendingUserInputs.push(text);
 			},
 			updatePendingMessagesDisplay: () => mode.updatePendingMessagesDisplay(),
-			keyText: (action) => mode.getAppKeyDisplay(action),
+			keyText: (action) => keyDisplayText(action),
 			showStatus: (message) => mode.showStatus(message),
 			showWarning: (message) => mode.showWarning(message),
 			showError: (message) => mode.showError(message),
@@ -1510,13 +1469,6 @@ export class InteractiveMode {
 			showLoadedResources: () => this.showLoadedResources(),
 			saveImplicitProjectTrust: () => this.implicitTrust.saveAfterReload(),
 		});
-	}
-
-	/**
-	 * Get capitalized display string for an app keybinding action.
-	 */
-	private getAppKeyDisplay(action: AppKeybinding): string {
-		return keyDisplayText(action);
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {

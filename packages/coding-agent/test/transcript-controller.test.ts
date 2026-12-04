@@ -13,6 +13,7 @@ import {
 	appendMessage,
 	containerSink,
 	handleSessionEvent,
+	renderInitialTranscript,
 	type TranscriptHost,
 } from "../src/modes/shared/transcript-controller.ts";
 
@@ -121,5 +122,18 @@ describe("shared transcript controller", () => {
 		const { host, run } = fakeHost();
 		await run({ type: "agent_settled" } as AgentSessionEvent);
 		expect(host.checkShutdownRequested).toHaveBeenCalledOnce();
+	});
+});
+
+describe("renderInitialTranscript", () => {
+	it("renders the branch and reports how often the session was compacted; no warning for a trusted project", () => {
+		const { host, chat } = fakeHost();
+		const compaction = { type: "compaction", id: "c" } as unknown as SessionEntry;
+		Object.assign(host, { updateEditorBorderColor: vi.fn(), updateTerminalTitle: vi.fn() });
+		Object.assign(host.sessionManager, { buildContextEntries: () => [], getEntries: () => [compaction, compaction] });
+		Object.assign(host.settingsManager, { isProjectTrusted: () => true });
+		renderInitialTranscript(host as unknown as TranscriptHost);
+		expect(chat.children).toHaveLength(0);
+		expect(host.showStatus).toHaveBeenCalledWith("Session compacted 2 times");
 	});
 });

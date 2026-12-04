@@ -9,9 +9,8 @@
  * stays untouched); see `docs/opentui.md` for the differences.
  */
 
-import * as path from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { APP_TITLE, NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
+import { NEK_VERSION } from "@earendil-works/pi-coding-agent/config";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/agent-session";
 import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent/core/agent-session-runtime";
 import type {
@@ -110,7 +109,6 @@ import { renderLoadedResources } from "@earendil-works/pi-coding-agent/modes/sha
 import {
 	AnthropicSubscriptionNotice,
 	ImplicitProjectTrust,
-	projectTrustWarning,
 } from "@earendil-works/pi-coding-agent/modes/shared/notices";
 import { ProcessLifecycle } from "@earendil-works/pi-coding-agent/modes/shared/process-lifecycle";
 import {
@@ -126,10 +124,11 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/shared/prompt-input";
 import { reloadSession } from "@earendil-works/pi-coding-agent/modes/shared/reload";
 import { bindSessionExtensions } from "@earendil-works/pi-coding-agent/modes/shared/session-binding";
-import { createStartupHeader } from "@earendil-works/pi-coding-agent/modes/shared/startup-header";
+import { createStartupHeader, terminalTitle } from "@earendil-works/pi-coding-agent/modes/shared/startup-header";
 import {
 	createTranscriptState,
 	handleSessionEvent,
+	renderInitialTranscript,
 	renderSessionEntries,
 	resetTranscriptStreaming,
 	type TranscriptHost,
@@ -1275,25 +1274,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 		renderSessionEntries(OpenTuiMode.transcriptHost(this), entries, options);
 	}
 
-	/** Render the current session branch (`renderInitialMessages` in the interactive mode). */
 	private renderInitialMessages(): void {
-		this.renderSessionEntries(this.sessionManager.buildContextEntries(), {
-			updateFooter: true,
-			populateHistory: true,
-		});
-		this.renderProjectTrustWarningIfNeeded();
-		const compactionCount = this.sessionManager.getEntries().filter((entry) => entry.type === "compaction").length;
-		if (compactionCount > 0) {
-			this.showStatus(`Session compacted ${compactionCount === 1 ? "1 time" : `${compactionCount} times`}`);
-		}
-	}
-
-	private renderProjectTrustWarningIfNeeded(): void {
-		const warning = projectTrustWarning(this.settingsManager, this.sessionManager.getCwd());
-		if (!warning) return;
-		const chat = this.transcript.chat;
-		if (chat.length > 0) chat.addChild(new Spacer(1));
-		chat.addChild(new Text(warning, 1, 0));
+		renderInitialTranscript(OpenTuiMode.transcriptHost(this));
 	}
 
 	// --- ModeContext: transcript and notices -----------------------------------------------------
@@ -1732,11 +1714,7 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 	}
 
 	private updateTerminalTitle(): void {
-		const cwdBasename = path.basename(this.sessionManager.getCwd());
-		const sessionName = this.sessionManager.getSessionName();
-		this.ui?.renderer.setTerminalTitle(
-			sessionName ? `${APP_TITLE} - ${sessionName} - ${cwdBasename}` : `${APP_TITLE} - ${cwdBasename}`,
-		);
+		this.ui?.renderer.setTerminalTitle(terminalTitle(this.sessionManager));
 	}
 
 	private applyThemeChange(): void {
