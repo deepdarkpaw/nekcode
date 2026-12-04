@@ -451,10 +451,13 @@ describe("Mistral HTTP transport", () => {
 			messages: [{ role: "user", content: "hello", timestamp: 1 }],
 		});
 		const controller = new AbortController();
+		const waiting = Promise.withResolvers<void>();
 		const fetch: FetchFunction = async () =>
 			new Response(
 				new ReadableStream({
-					start() {},
+					pull() {
+						waiting.resolve();
+					},
 				}),
 				{ headers: { "content-type": "text/event-stream" } },
 			);
@@ -464,24 +467,22 @@ describe("Mistral HTTP transport", () => {
 			fetch,
 			signal: controller.signal,
 		}).result();
+		await waiting.promise;
 		controller.abort();
 		const message = await result;
 
 		expect(message.stopReason).toBe("aborted");
 	});
 
-	it("applies the request timeout while waiting for an SSE chunk", async () => {
+	it("applies the request timeout while waiting for response headers", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({
 			messages: [{ role: "user", content: "hello", timestamp: 1 }],
 		});
-		const fetch: FetchFunction = async () =>
-			new Response(
-				new ReadableStream({
-					start() {},
-				}),
-				{ headers: { "content-type": "text/event-stream" } },
-			);
+		const fetch: FetchFunction = (_url, init) =>
+			new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+			});
 
 		const message = await streamMistral(model, context, {
 			apiKey: "test",
@@ -490,8 +491,56 @@ describe("Mistral HTTP transport", () => {
 		}).result();
 
 		expect(message.stopReason).toBe("error");
-		expect(message.errorMessage).toMatch(/timeout/i);
+		expect(message.errorMessage).toBe("Mistral response headers timed out after 5ms");
 	});
+
+	// Regression test for #10609: an active stream must not be cut off after timeoutMs.
+	it.each([false, true])(
+		"does not abort an active stream past the header deadline (caller signal: %s)",
+		async (withSignal) => {
+			const model = getModel("mistral", "mistral-large-latest");
+			const context = normalizeContext({
+				messages: [{ role: "user", content: "hello", timestamp: 1 }],
+			});
+			const encoder = new TextEncoder();
+			const thinkingEvent = {
+				choices: [
+					{ index: 0, delta: { content: [{ type: "thinking", thinking: [{ type: "text", text: "x" }] }] } },
+				],
+			};
+			const fetch: FetchFunction = async (_url, init) =>
+				new Response(
+					new ReadableStream({
+						async start(controller) {
+							// As in fetch, aborting its request signal also errors the response body.
+							init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), {
+								once: true,
+							});
+							for (let i = 0; i < 5; i++) {
+								if (init?.signal?.aborted) return;
+								controller.enqueue(encoder.encode(`data: ${JSON.stringify(thinkingEvent)}\n\n`));
+								await new Promise((resolve) => setTimeout(resolve, 10));
+							}
+							controller.enqueue(
+								encoder.encode(`data: ${JSON.stringify(createTerminalEvent())}\n\ndata: [DONE]\n\n`),
+							);
+							controller.close();
+						},
+					}),
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+
+			const message = await streamMistral(model, context, {
+				apiKey: "test",
+				fetch,
+				timeoutMs: 20,
+				signal: withSignal ? new AbortController().signal : undefined,
+			}).result();
+
+			expect(message.stopReason).toBe("stop");
+			expect(message.content).toEqual([{ type: "thinking", thinking: "xxxxx" }]);
+		},
+	);
 
 	it("preserves HTTP status and response bodies in errors", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
