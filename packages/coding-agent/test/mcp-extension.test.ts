@@ -16,6 +16,7 @@ import {
 	getMcpToolExposure,
 	loadMcpConfig,
 	type McpServerEntry,
+	removeMcpServerConfig,
 	updateMcpServerConfig,
 } from "../src/extensions/mcp/config.ts";
 import { MAX_SERVERS_SECTION_CHARS, renderServersSection } from "../src/extensions/mcp/index.ts";
@@ -110,6 +111,30 @@ describe("MCP config", () => {
 		// Overrides keep `enabled: true`, since it replaces the global value.
 		updateMcpServerConfig(project, "tools", { enabled: true });
 		expect(JSON.parse(readFileSync(project, "utf8")).mcpServers.tools).toEqual({ enabled: true });
+	});
+
+	// #11191: each mutation starts from a BOM-prefixed file, not the output of an earlier edit.
+	it("loads, patches and removes servers from mcp.json files with a UTF-8 BOM", () => {
+		const paths = setup({}, {});
+		const global = join(paths.agentDir, "mcp.json");
+		const project = join(paths.cwd, ".nek", "mcp.json");
+		const config = (name: string) => ({ note: "keep", mcpServers: { [name]: { command: "echo" } } });
+		writeFileSync(global, `\uFEFF${JSON.stringify(config("demo"), null, "\t")}\n`);
+		writeFileSync(project, `\uFEFF${JSON.stringify(config("local"), null, "\t")}\n`);
+
+		const loaded = loadMcpConfig({ ...paths, projectTrusted: true });
+		expect(loaded.errors).toEqual([]);
+		expect(loaded.servers.map(({ name, scope }) => [name, scope])).toEqual([
+			["demo", "global"],
+			["local", "project"],
+		]);
+
+		updateMcpServerConfig(global, "demo", { enabled: false });
+		expect(readFileSync(global, "utf8")).toBe(
+			`${JSON.stringify({ note: "keep", mcpServers: { demo: { command: "echo", enabled: false } } }, null, "\t")}\n`,
+		);
+		expect(removeMcpServerConfig(project, "local")).toBe(true);
+		expect(readFileSync(project, "utf8")).toBe(`${JSON.stringify({ note: "keep", mcpServers: {} }, null, "\t")}\n`);
 	});
 
 	// Regression: #10239.
