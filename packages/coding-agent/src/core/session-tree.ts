@@ -245,10 +245,27 @@ export abstract class SessionTree {
 	}
 
 	protected _appendEntry(entry: SessionEntry): void {
+		const previousLeafId = this.leafId;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
-		this._persist(entry);
+		try {
+			this._persist(entry);
+		} catch (error) {
+			// Keep memory in line with the file: an entry that was not written must not become the
+			// parent of later entries, or the file would hold entries pointing to a missing parent.
+			if (!this._persistedDespite(error)) {
+				this.fileEntries.pop();
+				this.byId.delete(entry.id);
+				this.leafId = previousLeafId;
+			}
+			throw error;
+		}
+	}
+
+	/** Whether `_persist` failed only after the entry was committed, so the entry stays in memory. */
+	protected _persistedDespite(_error: unknown): boolean {
+		return false;
 	}
 
 	/** Append a message as child of current leaf, then advance leaf. Returns entry id.

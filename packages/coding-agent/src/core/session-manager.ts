@@ -9,7 +9,7 @@ import {
 	readSnapshotHeader,
 	SnapshotProjection,
 } from "./durable/session-snapshot.ts";
-import { DurableSessionStore } from "./durable/session-store.ts";
+import { CommittedWriteError, DurableSessionStore } from "./durable/session-store.ts";
 import { convertToLlm } from "./messages.ts";
 import {
 	assertValidSessionId,
@@ -276,11 +276,21 @@ export class SessionManager extends SessionTree {
 
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
-			this._writeAll();
+			try {
+				this._writeAll();
+			} catch (error) {
+				// The session was written even though finishing the write failed: never write it whole again.
+				if (error instanceof CommittedWriteError) this.flushed = true;
+				throw error;
+			}
 			this.flushed = true;
 		} else {
 			DurableSessionStore.forPath(this.sessionFile).write([this.#plan(entry)]);
 		}
+	}
+
+	protected override _persistedDespite(error: unknown): boolean {
+		return error instanceof CommittedWriteError;
 	}
 
 	protected _rewriteFile(): void {

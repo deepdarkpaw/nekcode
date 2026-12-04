@@ -81,6 +81,20 @@ function createSwitchableSettings(current: () => HarnessSettings): HarnessSettin
 	};
 }
 
+/**
+ * A synchronous write committed its entries, but releasing the session lock afterwards failed. The entries are
+ * stored, so callers keep them in memory and still surface the error.
+ */
+export class CommittedWriteError extends Error {
+	constructor(path: string, cause: unknown) {
+		super(
+			`Session ${path} was written, but its lock could not be released: ${cause instanceof Error ? cause.message : String(cause)}`,
+			{ cause },
+		);
+		this.name = "CommittedWriteError";
+	}
+}
+
 const stores = new Map<string, DurableSessionStore>();
 
 function storeKey(path: string): string {
@@ -219,16 +233,25 @@ export class DurableSessionStore {
 		}
 	}
 
+	/** Throws a plain error only when nothing was committed; a failure after the commit is a `CommittedWriteError`. */
 	#writeSync(path: string, plans: readonly EntryPlan[]): void {
 		const lock = this.#lock === undefined ? acquireSessionLock(sessionLockPath(path)) : undefined;
 		try {
 			if (!existsSync(path)) this.#create(path, plans);
 			else this.#append(path, plans);
-		} finally {
+		} catch (error) {
 			this.#projection = undefined;
 			lock?.release();
+			throw error;
 		}
-		this.#writeSidecar();
+		this.#projection = undefined;
+		try {
+			lock?.release();
+		} catch (error) {
+			throw new CommittedWriteError(path, error);
+		} finally {
+			this.#writeSidecar();
+		}
 	}
 
 	/** Write a new session to a temporary database and move it into place. */
