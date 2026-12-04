@@ -10,6 +10,7 @@ import { theme } from "../theme/theme.ts";
  */
 export class DynamicBorder implements Component {
 	private color: (str: string) => string;
+	private rendered: string[] | undefined;
 
 	constructor(color: (str: string) => string = (str) => theme.fg("border", str)) {
 		this.color = color;
@@ -20,6 +21,9 @@ export class DynamicBorder implements Component {
 	}
 
 	render(width: number): string[] {
-		return [this.color("─".repeat(Math.max(1, width)))];
+		const line = this.color("─".repeat(Math.max(1, width)));
+		// The same array while the line stays: parents can tell nothing changed.
+		if (this.rendered?.[0] !== line) this.rendered = [line];
+		return this.rendered;
 	}
 }

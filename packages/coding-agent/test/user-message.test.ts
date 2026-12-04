@@ -100,4 +100,14 @@ describe("UserMessageComponent", () => {
 
 		expect(stripAnsi(component.render(80).join("\n"))).toContain("Message after");
 	});
+
+	test("marks the prompt zone once and keeps the marked lines while nothing changed", () => {
+		initTheme("dark");
+		const component = new UserMessageComponent("hello");
+		const lines = component.render(40);
+		expect(component.render(40)).toBe(lines);
+		expect(lines.filter((line) => line.includes(OSC133_ZONE_START))).toHaveLength(1);
+		expect(lines[0]?.startsWith(OSC133_ZONE_START)).toBe(true);
+		expect(lines[0]?.startsWith(OSC133_ZONE_START + OSC133_ZONE_START)).toBe(false);
+	});
 });

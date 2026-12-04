@@ -186,25 +186,28 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.terminal.write("\r\n");
 	}
 
+	/** A new array: `lines` is kept as this frame's raw lines. */
 	protected override applyLineResets(lines: string[]): string[] {
-		const raw = lines.slice();
 		const previousRaw = this.previousRawLines;
 		const previousReset = this.previousResetLines;
+		const reset = new Array<string>(lines.length);
 		let hasImages = false;
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i]!;
 			if (line === previousRaw[i]) {
-				const reset = previousReset[i]!;
-				lines[i] = reset;
+				const cached = previousReset[i]!;
+				reset[i] = cached;
 				// Image lines are the only ones left as they are.
-				if (reset === line) hasImages = true;
-			} else if (isImageLine(line)) hasImages = true;
-			else lines[i] = this.resetLine(line);
+				if (cached === line) hasImages = true;
+			} else if (isImageLine(line)) {
+				reset[i] = line;
+				hasImages = true;
+			} else reset[i] = this.resetLine(line);
 		}
-		this.previousRawLines = raw;
-		this.previousResetLines = lines.slice();
+		this.previousRawLines = lines;
+		this.previousResetLines = reset;
 		this.frameHasImages = hasImages;
-		return lines;
+		return reset;
 	}
 
 	private collectKittyImageIds(lines: string[]): Set<number> {
@@ -332,7 +335,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			newLines = this.compositeOverlays(newLines, width, height);
 		}
 
-		// Extract cursor position before applying line resets (marker must be found first)
+		// Extract cursor position before applying line resets (marker must be found first). It strips the marker in
+		// place: work on a copy, since rendered arrays may be cached by their component.
+		newLines = newLines.slice();
 		const cursorPos = this.extractCursorPosition(newLines, height);
 
 		newLines = this.applyLineResets(newLines);

@@ -5,6 +5,7 @@ import type { Component } from "../tui.ts";
  */
 export class Spacer implements Component {
 	private lines: number;
+	private rendered: string[] = [];
 
 	constructor(lines: number = 1) {
 		this.lines = lines;
@@ -19,10 +20,8 @@ export class Spacer implements Component {
 	}
 
 	render(_width: number): string[] {
-		const result: string[] = [];
-		for (let i = 0; i < this.lines; i++) {
-			result.push("");
-		}
-		return result;
+		// The same array while the line count stays: parents can tell nothing changed.
+		if (this.rendered.length !== this.lines) this.rendered = Array.from({ length: this.lines }, () => "");
+		return this.rendered;
 	}
 }
