@@ -25,6 +25,12 @@ import {
 	sessionCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/info";
 import {
+	modelCommand,
+	scopedModelsCommand,
+	thinkingCommand,
+	trustCommand,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
+import {
 	compactCommand,
 	copyCommand,
 	debugCommand,
@@ -38,18 +44,14 @@ import {
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/transfer-commands";
 import type { AutocompleteItem, KeybindingsManager, SlashCommand } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
-import { existingPathCompletion, fromShared } from "./common.ts";
+import { existingPathCompletion, fromShared, modelArgumentCompletions, thinkingArgumentCompletions } from "./common.ts";
 import { BUILTIN_KEY_ACTIONS } from "./key-actions.ts";
 import { loginCommand } from "./login.ts";
 import { logoutCommand } from "./logout.ts";
-import { modelCommand } from "./model.ts";
 import { reloadCommand } from "./reload.ts";
 import { resumeCommand } from "./resume.ts";
-import { scopedModelsCommand } from "./scoped-models.ts";
 import { settingsCommand } from "./settings.ts";
-import { thinkingCommand } from "./thinking.ts";
 import { treeCommand } from "./tree.ts";
-import { trustCommand } from "./trust.ts";
 
 /** A parsed command line. */
 export interface CommandInvocation {
@@ -88,10 +90,10 @@ const forkCommand = createForkCommand("before");
 /** All built-in commands, in autocomplete order. */
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	settingsCommand,
-	modelCommand,
+	fromShared(modelCommand, { getArgumentCompletions: modelArgumentCompletions }),
 	treeCommand,
-	thinkingCommand,
-	scopedModelsCommand,
+	fromShared(thinkingCommand, { getArgumentCompletions: thinkingArgumentCompletions }),
+	fromShared(scopedModelsCommand),
 	fromShared(exportCommand, { getArgumentCompletions: (_ctx, prefix) => existingPathCompletion(prefix) }),
 	fromShared(importCommand),
 	fromShared(shareCommand),
@@ -102,7 +104,7 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	fromShared(hotkeysCommand),
 	fromShared(forkCommand),
 	fromShared(cloneCommand),
-	trustCommand,
+	fromShared(trustCommand),
 	loginCommand,
 	logoutCommand,
 	fromShared(newCommand),

@@ -1,14 +1,13 @@
 import type { Api, Model, ModelsRefreshResult } from "@earendil-works/pi-ai";
-import { setKeybindings, type TUI } from "@earendil-works/pi-tui";
+import { setKeybindings } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../../../src/core/keybindings.ts";
 import type { ScopedModelsSelectorComponent } from "../../../src/modes/interactive/components/scoped-models-selector.ts";
-import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
+import type { CommandContext } from "../../../src/modes/shared/commands/context.ts";
+import { showScopedModelsSelector } from "../../../src/modes/shared/commands/model-commands.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
 import { createHarness, type Harness } from "../harness.ts";
-
-const showModelsSelector = Reflect.get(InteractiveMode.prototype, "showModelsSelector") as (this: object) => void;
 
 function openSelector(harness: Harness, initialModels: readonly Model<Api>[]) {
 	let snapshot = initialModels;
@@ -42,11 +41,11 @@ function openSelector(harness: Harness, initialModels: readonly Model<Api>[]) {
 			selector = created.component;
 			dispose = created.dispose;
 		},
-		updateAvailableProviderCount: vi.fn(),
-		ui: { requestRender: vi.fn() } as unknown as TUI,
+		refreshChrome: vi.fn(),
+		requestRender: vi.fn(),
 	};
 
-	showModelsSelector.call(context);
+	showScopedModelsSelector(context as unknown as CommandContext);
 	if (!selector) throw new Error("Expected scoped-model selector to open");
 	return {
 		done,

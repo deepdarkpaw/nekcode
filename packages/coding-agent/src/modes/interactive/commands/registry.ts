@@ -19,6 +19,12 @@ import {
 	sessionCommand,
 } from "../../shared/commands/info.ts";
 import {
+	modelCommand,
+	scopedModelsCommand,
+	thinkingCommand,
+	trustCommand,
+} from "../../shared/commands/model-commands.ts";
+import {
 	compactCommand,
 	copyCommand,
 	debugCommand,
@@ -33,11 +39,7 @@ export interface InteractiveCommandHost {
 	/** Context for the commands shared with OpenTUI. */
 	commandContext(): CommandContext;
 	showSettingsSelector(): void;
-	showModelsSelector(): void;
-	handleModelCommand(searchTerm: string | undefined): Promise<void>;
-	handleThinkingCommand(searchTerm: string | undefined): void;
 	showTreeSelector(): void;
-	showTrustSelector(): void;
 	handleLoginCommand(providerRef: string | undefined): Promise<void>;
 	showLogoutSelector(): void;
 	handleReloadCommand(): Promise<void>;
@@ -75,14 +77,9 @@ export interface InteractiveCommand {
 /** Built-in commands in dispatch order. */
 export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	{ name: "settings", acceptsArgs: false, clearEditor: "after", run: (host) => host.showSettingsSelector() },
-	{ name: "scoped-models", acceptsArgs: false, clearEditor: "before", run: (host) => host.showModelsSelector() },
-	{ name: "model", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleModelCommand(args) },
-	{
-		name: "thinking",
-		acceptsArgs: true,
-		clearEditor: "before",
-		run: (host, { args }) => host.handleThinkingCommand(args),
-	},
+	fromShared(scopedModelsCommand),
+	fromShared(modelCommand),
+	fromShared(thinkingCommand),
 	fromShared(exportCommand),
 	fromShared(importCommand),
 	fromShared(shareCommand),
@@ -94,7 +91,7 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	fromShared(createForkCommand("after")),
 	fromShared(cloneCommand),
 	{ name: "tree", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTreeSelector() },
-	{ name: "trust", acceptsArgs: false, clearEditor: "after", run: (host) => host.showTrustSelector() },
+	fromShared(trustCommand),
 	{ name: "login", acceptsArgs: true, clearEditor: "before", run: (host, { args }) => host.handleLoginCommand(args) },
 	{ name: "logout", acceptsArgs: false, clearEditor: "after", run: (host) => host.showLogoutSelector() },
 	fromShared(newCommand),

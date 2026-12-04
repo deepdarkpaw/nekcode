@@ -1,12 +1,13 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import type { CommandContext } from "../../../src/modes/shared/commands/context.ts";
+import { findExactModelMatch as findSharedExactModelMatch } from "../../../src/modes/shared/commands/model-commands.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
-const findExactModelMatch = Reflect.get(InteractiveMode.prototype, "findExactModelMatch") as (
-	this: object,
-	searchTerm: string,
-) => Promise<Model<Api> | undefined>;
+const findExactModelMatch = {
+	call: (context: object, searchTerm: string): Promise<Model<Api> | undefined> =>
+		findSharedExactModelMatch(context as CommandContext, searchTerm),
+};
 
 describe("issue #7443 /model cached match", () => {
 	let harness: Harness | undefined;

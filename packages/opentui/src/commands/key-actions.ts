@@ -6,10 +6,10 @@
  */
 
 import { showForkSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
+import { showModelSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
 import { newCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/session-commands";
 import { copyToClipboard } from "@earendil-works/pi-coding-agent/utils/clipboard";
 import type { ModeContext } from "../mode/mode-context.ts";
-import { modelCommand } from "./model.ts";
 import type { CommandDefinition, CommandInvocation, KeyActionDefinition } from "./registry.ts";
 import { resumeCommand } from "./resume.ts";
 import { treeCommand } from "./tree.ts";
@@ -67,7 +67,7 @@ export const BUILTIN_KEY_ACTIONS: readonly KeyActionDefinition[] = [
 	},
 	{ id: "app.model.cycleForward", run: (ctx) => cycleModel(ctx, "forward") },
 	{ id: "app.model.cycleBackward", run: (ctx) => cycleModel(ctx, "backward") },
-	{ id: "app.model.select", run: runCommand(modelCommand) },
+	{ id: "app.model.select", run: (ctx) => showModelSelector(ctx.commandContext()) },
 	{ id: "app.message.copy", run: copyLastAssistantMessage },
 	{ id: "app.session.new", run: (ctx) => newCommand.run(ctx.commandContext(), { args: undefined, text: "/new" }) },
 	{ id: "app.session.tree", run: runCommand(treeCommand) },

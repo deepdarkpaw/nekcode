@@ -2161,6 +2161,8 @@ export class OpenTuiMode implements InteractiveModeLike, ModeContext {
 			showSelector: (create) => {
 				void openHosted<void>(this, (done) => create(() => done(undefined)));
 			},
+			refreshChrome: () => this.refreshChrome(),
+			maybeWarnAboutAnthropicSubscriptionAuth: (model) => this.maybeWarnAboutAnthropicSubscriptionAuth(model),
 		};
 	}
 

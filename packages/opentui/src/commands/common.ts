@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
+import { getModelSearchText } from "@earendil-works/pi-coding-agent/modes/interactive/model-search";
 import type { SharedCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
+import { type AutocompleteItem, fuzzyFilter } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
 import type { CommandDefinition } from "./registry.ts";
 
@@ -25,4 +27,26 @@ export function reportOperationError(ctx: ModeContext, prefix: string, error: un
 export function existingPathCompletion(prefix: string): { value: string; label: string }[] | null {
 	if (!prefix || !existsSync(prefix)) return null;
 	return [{ value: prefix, label: prefix }];
+}
+
+/** `/model` argument completions: scoped models, else every available model. */
+export function modelArgumentCompletions(ctx: ModeContext, prefix: string): AutocompleteItem[] | null {
+	const models =
+		ctx.session.scopedModels.length > 0
+			? ctx.session.scopedModels.map((entry) => entry.model)
+			: [...ctx.session.modelRuntime.getAvailableSnapshot()];
+	if (models.length === 0) return null;
+	return fuzzyFilter(models, prefix, (model) => getModelSearchText(model)).map((model) => ({
+		value: `${model.provider}/${model.id}`,
+		label: model.id,
+		description: model.provider,
+	}));
+}
+
+/** `/thinking` argument completions: the levels the current model supports. */
+export function thinkingArgumentCompletions(ctx: ModeContext, prefix: string): AutocompleteItem[] | null {
+	return fuzzyFilter(ctx.session.getAvailableThinkingLevels(), prefix, (level) => level).map((level) => ({
+		value: level,
+		label: level,
+	}));
 }

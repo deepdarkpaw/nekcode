@@ -4,6 +4,7 @@
  * container and reports through the same notices in both frontends.
  */
 
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Component, MarkdownTheme, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../../core/agent-session-runtime.ts";
@@ -47,6 +48,10 @@ export interface CommandContext {
 	setEditorText(text: string): void;
 	/** Show a selector component until it calls `done` (the editor slot, or a modal overlay). */
 	showSelector(create: (done: () => void) => SelectorHosting): void;
+	/** Update what shows session state: editor border (thinking level), footer, provider count. */
+	refreshChrome(): void;
+	/** Warn once per run when an Anthropic model uses subscription auth (unless disabled). */
+	maybeWarnAboutAnthropicSubscriptionAuth(model: Model<Api>): Promise<void>;
 }
 
 /** A selector component, the component that receives keys, and optional cleanup on close. */
