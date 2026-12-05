@@ -173,7 +173,7 @@ export class ToolExecutionComponent extends Container {
 						maxVisualLines: FALLBACK_PREVIEW_LINES,
 						keep: "start",
 						formatHint: (hidden) =>
-							`${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+							`${theme.fg("muted", `... (${hidden} more ${hidden === 1 ? "line" : "lines"},`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
 					}),
 		);
 		return container;

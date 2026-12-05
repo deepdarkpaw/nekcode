@@ -24,6 +24,7 @@ import { NEK_CONTROL_COMMANDS } from "./gui/protocol.ts";
 import { guiError } from "./gui/response.ts";
 import { createUiRequester } from "./gui/ui-requests.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
+import { createRpcRequestScheduler, RPC_REQUESTS_BUSY_MESSAGE } from "./request-scheduler.ts";
 import type { RpcExtensionUIResponse } from "./rpc-types.ts";
 
 /**
@@ -94,7 +95,10 @@ export async function runControlMode(): Promise<never> {
 		});
 	const guiDeps = createGuiDeps(guiContext, () => false);
 
-	const handleLine = async (line: string): Promise<void> => {
+	const requests = createRpcRequestScheduler();
+
+	/** Answer a dialog at once and start a command when a request slot frees. */
+	const handleLine = (line: string): void => {
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(line);
@@ -106,12 +110,10 @@ export async function runControlMode(): Promise<never> {
 					`Failed to parse command: ${error instanceof Error ? error.message : String(error)}`,
 				),
 			);
-			await waitForRawStdoutBackpressure();
 			return;
 		}
 		if (typeof parsed !== "object" || parsed === null || !("type" in parsed)) {
 			output(guiError(undefined, "parse", "Command must be a JSON object with a type"));
-			await waitForRawStdoutBackpressure();
 			return;
 		}
 		const record = parsed as { id?: string; type: string };
@@ -119,12 +121,15 @@ export async function runControlMode(): Promise<never> {
 			ui.respond(parsed as RpcExtensionUIResponse);
 			return;
 		}
-		output(await handleControlCommand(record, guiContext(), guiDeps));
-		await waitForRawStdoutBackpressure();
+		const run = async (): Promise<void> => {
+			output(await handleControlCommand(record, guiContext(), guiDeps));
+			await waitForRawStdoutBackpressure();
+		};
+		if (!requests.submit(run)) output(guiError(record.id, record.type, RPC_REQUESTS_BUSY_MESSAGE));
 	};
 
 	const detachJsonl = attachJsonlLineReader(process.stdin, (line) => {
-		void handleLine(line);
+		handleLine(line);
 	});
 
 	const detachInput = (): void => {

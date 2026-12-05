@@ -324,6 +324,31 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).not.toContain("[Showing lines 2001-4000 of 4000. Full output:");
 	});
 
+	test("collapsed bash output counts the output lines above its tail, whatever the width", () => {
+		const tool = createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false });
+		const component = new ToolExecutionComponent(
+			"bash",
+			"tool-bash-earlier",
+			{ command: "generate output" },
+			{},
+			tool,
+			createFakeTui(),
+			process.cwd(),
+		);
+		const output = Array.from({ length: 40 }, (_, index) => `${index + 1}:${"x".repeat(150)}`).join("\n");
+		component.updateResult({ content: [{ type: "text", text: output }], details: {}, isError: false }, false);
+
+		// 160 columns: one row per line, the last five shown.
+		const wide = stripAnsi(component.render(160).join("\n"));
+		expect(wide).toContain("... (35 earlier lines, ");
+		expect(wide).toContain("36:");
+		// 80 columns: two rows per line, so the last two lines and the end of the one before.
+		const narrow = stripAnsi(component.render(80).join("\n"));
+		expect(narrow).toContain("... (38 earlier lines, ");
+		expect(narrow).not.toContain("38:");
+		expect(narrow).toContain("39:");
+	});
+
 	// Issue #9628: keep short durations precise and make long shell durations readable.
 	test.each([
 		{ ms: 0, formatted: "0.0s" },
@@ -581,7 +606,8 @@ describe("ToolExecutionComponent parity", () => {
 		const collapsedLines = component.render(80);
 		// Header, spacer, 10 preview lines, hint, and the box padding.
 		expect(collapsedLines.length).toBeLessThan(20);
-		expect(stripAnsi(collapsedLines.join("\n"))).toMatch(/\d+ more lines/);
+		// The hint counts output lines, like other previews: the one line the preview cuts.
+		expect(stripAnsi(collapsedLines.join("\n"))).toContain("... (1 more line, ");
 
 		component.setExpanded(true);
 		expect(component.render(80).length).toBeGreaterThan(30);
