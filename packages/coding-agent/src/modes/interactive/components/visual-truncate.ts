@@ -62,19 +62,22 @@ export interface VisualLinePreviewResult {
 }
 
 /**
- * The first or last `maxVisualLines` visual lines of `text` at `width`, as `new Text(text, 0, 0)` renders them, but
- * wrapping only the output lines the preview keeps: a long output costs what its preview shows. Styles must not run
- * past a line break (each output line styled on its own), since the lines left out are not read.
+ * The first or last `maxVisualLines` visual lines of `text` at `width`, as `new Text(text, paddingX, 0)` renders them,
+ * but wrapping only the output lines the preview keeps: a long output costs what its preview shows. Styles must not
+ * run past a line break (each output line styled on its own), since the lines left out are not read.
  */
 export function previewVisualLines(
 	text: string,
 	maxVisualLines: number,
 	width: number,
 	keep: "start" | "end",
+	paddingX = 0,
 ): VisualLinePreviewResult {
 	if (!text || text.trim() === "") return { visualLines: [], hiddenLines: 0 };
 	const lines = text.split(/\r\n|\r|\n/);
-	const contentWidth = Math.max(1, width);
+	// Margins shrink on narrow widths so content and margins fit, as in `Text`.
+	const margin = " ".repeat(Math.min(paddingX, Math.max(0, Math.floor((width - 1) / 2))));
+	const contentWidth = Math.max(1, width - margin.length * 2);
 	const step = keep === "end" ? -1 : 1;
 	const kept: string[][] = [];
 	let rows = 0;
@@ -93,7 +96,10 @@ export function previewVisualLines(
 		kept[kept.length - 1] = keep === "end" ? last.slice(last.length - shown) : last.slice(0, shown);
 	}
 	if (keep === "end") kept.reverse();
-	const visualLines = kept.flat().map((line) => line + " ".repeat(Math.max(0, width - visibleWidth(line))));
+	const visualLines = kept.flat().map((line) => {
+		const withMargins = margin + line + margin;
+		return withMargins + " ".repeat(Math.max(0, width - visibleWidth(withMargins)));
+	});
 	return { visualLines, hiddenLines: left + (cut ? 1 : 0) };
 }
 
