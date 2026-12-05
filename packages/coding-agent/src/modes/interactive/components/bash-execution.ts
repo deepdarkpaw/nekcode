@@ -2,7 +2,7 @@
  * Component for displaying bash command execution with streaming output.
  */
 
-import { Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
+import { type Component, Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
@@ -13,7 +13,7 @@ import { stripAnsi } from "../../../utils/ansi.ts";
 import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
-import { truncateToVisualLines } from "./visual-truncate.ts";
+import { previewVisualLines, type VisualLinePreviewResult } from "./visual-truncate.ts";
 
 // Preview line limit when not expanded (matches tool execution behavior)
 const PREVIEW_LINES = 20;
@@ -127,9 +127,12 @@ export class BashExecutionComponent extends Container {
 		// Get the lines to potentially display (after context truncation)
 		const availableLines = contextTruncation.content ? contextTruncation.content.split("\n") : [];
 
-		// Apply preview truncation based on expanded state
+		// The collapsed preview shows the last PREVIEW_LINES rows, which all come from the last PREVIEW_LINES lines.
 		const previewLogicalLines = availableLines.slice(-PREVIEW_LINES);
-		const hiddenLineCount = availableLines.length - previewLogicalLines.length;
+		const linesAbove = availableLines.length - previewLogicalLines.length;
+		const preview = collapsedPreview(previewLogicalLines.map((line) => theme.fg("muted", line)).join("\n"));
+		/** Output lines the collapsed preview does not show in full at `width`, lines its wrapped rows cut included. */
+		const hiddenAt = (width: number) => linesAbove + preview(width).hiddenLines;
 
 		// Rebuild content container
 		this.contentContainer.clear();
@@ -145,25 +148,13 @@ export class BashExecutionComponent extends Container {
 				const displayText = availableLines.map((line) => theme.fg("muted", line)).join("\n");
 				this.contentContainer.addChild(new Text(`\n${displayText}`, 1, 0));
 			} else {
-				// Use shared visual truncation utility with width-aware caching
-				const styledOutput = previewLogicalLines.map((line) => theme.fg("muted", line)).join("\n");
-				const styledInput = `\n${styledOutput}`;
-				let cachedWidth: number | undefined;
-				let cachedLines: string[] | undefined;
-				this.contentContainer.addChild({
-					render: (width: number) => {
-						if (cachedLines === undefined || cachedWidth !== width) {
-							const result = truncateToVisualLines(styledInput, PREVIEW_LINES, width, 1);
-							cachedLines = result.visualLines;
-							cachedWidth = width;
-						}
-						return cachedLines ?? [];
-					},
-					invalidate: () => {
-						cachedWidth = undefined;
-						cachedLines = undefined;
-					},
-				});
+				this.contentContainer.addChild(
+					widthCached((width) => {
+						const rows = preview(width).visualLines;
+						// A blank row separates the output from the command while the preview has room for it.
+						return rows.length > 0 && rows.length < PREVIEW_LINES ? [" ".repeat(width), ...rows] : rows;
+					}),
+				);
 			}
 		}
 
@@ -172,19 +163,6 @@ export class BashExecutionComponent extends Container {
 			this.contentContainer.addChild(this.loader);
 		} else {
 			const statusParts: string[] = [];
-
-			// Show how many lines are hidden (collapsed preview)
-			if (hiddenLineCount > 0) {
-				if (this.expanded) {
-					statusParts.push(
-						`${theme.fg("muted", "(")}${keyHint("app.tools.expand", "to collapse")}${theme.fg("muted", ")")}`,
-					);
-				} else {
-					statusParts.push(
-						`${theme.fg("muted", `... ${hiddenLineCount} more lines (`)}${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
-					);
-				}
-			}
 
 			if (this.status === "cancelled") {
 				statusParts.push(theme.fg("warning", "(cancelled)"));
@@ -198,9 +176,15 @@ export class BashExecutionComponent extends Container {
 				statusParts.push(theme.fg("warning", `Output truncated. Full output: ${this.fullOutputPath}`));
 			}
 
-			if (statusParts.length > 0) {
-				this.contentContainer.addChild(new Text(`\n${statusParts.join("\n")}`, 1, 0));
-			}
+			// How many lines the collapsed preview hides depends on the width its rows wrap at.
+			const expanded = this.expanded;
+			this.contentContainer.addChild(
+				widthCached((width) => {
+					const hidden = hiddenAt(width);
+					const parts = hidden > 0 ? [hiddenHint(hidden, expanded), ...statusParts] : statusParts;
+					return parts.length > 0 ? new Text(`\n${parts.join("\n")}`, 1, 0).render(width) : [];
+				}),
+			);
 		}
 	}
 
@@ -217,4 +201,47 @@ export class BashExecutionComponent extends Container {
 	getCommand(): string {
 		return this.command;
 	}
+}
+
+/**
+ * The collapsed preview of styled output lines at a width, computed once per width for both the output rows and the
+ * hint below them.
+ */
+function collapsedPreview(text: string): (width: number) => VisualLinePreviewResult {
+	let cachedWidth: number | undefined;
+	let cached: VisualLinePreviewResult | undefined;
+	return (width) => {
+		if (cached === undefined || cachedWidth !== width) {
+			cached = previewVisualLines(text, PREVIEW_LINES, width, "end", 1);
+			cachedWidth = width;
+		}
+		return cached;
+	};
+}
+
+/** Lines computed from the render width, recomputed only when the width changes. */
+function widthCached(render: (width: number) => string[]): Component {
+	let cachedWidth: number | undefined;
+	let cachedLines: string[] | undefined;
+	return {
+		render: (width) => {
+			if (cachedLines === undefined || cachedWidth !== width) {
+				cachedLines = render(width);
+				cachedWidth = width;
+			}
+			return cachedLines;
+		},
+		invalidate: () => {
+			cachedWidth = undefined;
+			cachedLines = undefined;
+		},
+	};
+}
+
+/** The hint for output lines the collapsed preview does not show in full, or how to collapse the expanded output. */
+function hiddenHint(hidden: number, expanded: boolean): string {
+	if (expanded)
+		return `${theme.fg("muted", "(")}${keyHint("app.tools.expand", "to collapse")}${theme.fg("muted", ")")}`;
+	const count = `... ${hidden} more ${hidden === 1 ? "line" : "lines"} (`;
+	return `${theme.fg("muted", count)}${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 }

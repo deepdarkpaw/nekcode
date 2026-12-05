@@ -25,12 +25,16 @@ const samples: Record<string, string> = {
 describe("previewVisualLines", () => {
 	it("keeps the same visual lines as wrapping the whole text", () => {
 		for (const [name, text] of Object.entries(samples)) {
-			for (const width of [1, 7, 20, 80]) {
+			for (const width of [1, 2, 3, 7, 20, 80]) {
 				for (const max of [1, 3, 5, 10]) {
 					for (const keep of ["start", "end"] as const) {
-						const expected = truncateToVisualLines(text, max, width, 0, keep).visualLines;
-						const actual = previewVisualLines(text, max, width, keep).visualLines;
-						expect(actual, `${name} width ${width} max ${max} keep ${keep}`).toEqual(expected);
+						for (const padding of [0, 1]) {
+							const expected = truncateToVisualLines(text, max, width, padding, keep).visualLines;
+							const actual = previewVisualLines(text, max, width, keep, padding).visualLines;
+							expect(actual, `${name} width ${width} max ${max} keep ${keep} padding ${padding}`).toEqual(
+								expected,
+							);
+						}
 					}
 				}
 			}
