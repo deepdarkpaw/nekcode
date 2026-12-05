@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { suspendTui } from "../src/modes/interactive/key-handlers.ts";
 
 type FakeUi = {
 	start: () => void;
@@ -25,17 +25,11 @@ function withPlatform(platform: NodeJS.Platform, fn: () => void): void {
 
 type ProcessSignalHandler = () => void;
 
-type InteractiveModePrototypeWithHandleCtrlZ = {
-	handleCtrlZ(this: HandleCtrlZThis): void;
-};
-
 function callHandleCtrlZ(context: HandleCtrlZThis): void {
-	(interactiveModePrototype as InteractiveModePrototypeWithHandleCtrlZ).handleCtrlZ.call(context);
+	suspendTui(context);
 }
 
-const interactiveModePrototype = InteractiveMode.prototype as unknown;
-
-describe("InteractiveMode.handleCtrlZ", () => {
+describe("suspendTui (app.suspend)", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 	});

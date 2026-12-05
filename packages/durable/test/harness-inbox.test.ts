@@ -9,7 +9,6 @@ import {
 	fauxText,
 	fauxToolCall,
 	type ToolResultMessage,
-	Type,
 	type Usage,
 } from "@earendil-works/pi-ai";
 import {
@@ -30,6 +29,7 @@ import {
 	ToolTask,
 	UsageDoc,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { recordUsage } from "../src/harness/usage.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";

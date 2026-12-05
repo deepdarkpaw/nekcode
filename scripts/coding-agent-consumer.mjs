@@ -115,7 +115,8 @@ for (const subpath of ["/client", "/experimental/plugin"]) {
 		run(runtime, [entry], { cwd: directory, env, timeout: 30_000 });
 		for (const cli of new Set([manifest.bin.nek, "dist/cli.js"])) {
 			const output = run(runtime, [join(packageDir, cli), "--version"], { cwd: directory, env, timeout: 30_000 });
-			if (output.trim() !== manifest.version) throw new Error(`Unexpected version from ${cli}: ${output}`);
+			const expected = manifest.nekConfig ? `${manifest.nekConfig.name} ${manifest.nekConfig.version} (pi ${manifest.version})` : manifest.version;
+			if (output.trim() !== expected) throw new Error(`Unexpected version from ${cli}: ${output}`);
 		}
 	} finally {
 		rmSync(entry, { force: true });
@@ -128,7 +129,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	if (process.argv.length !== 2) throw new Error("Usage: node scripts/coding-agent-consumer.mjs");
 	const root = mkdtempSync(join(tmpdir(), "nek-package-consumer-"));
 	try {
-		const tarballs = packReleasePackages(getPublicWorkspacePackages(), join(root, "tarballs"));
+		const tarballs = packReleasePackages([
+			...getPublicWorkspacePackages(),
+			{ directory: "packages/mcp", name: "@earendil-works/pi-mcp" },
+			{ directory: "packages/schema", name: "@earendil-works/pi-schema" },
+		], join(root, "tarballs"));
 		const directory = join(root, "consumer");
 		installCodingAgentConsumer(directory, tarballs);
 		smokeTestCodingAgentConsumer(directory);

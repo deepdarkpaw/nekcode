@@ -1,4 +1,5 @@
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { arr, bool, opt, type Static, str } from "@earendil-works/pi-schema";
 import type { ToolDefinition } from "../../../core/extensions/types.ts";
 import { ASK_QUESTION } from "../prompts/tool-descriptions.ts";
 import { ASK_QUESTION_TOOL_NAME } from "../state/session-state.ts";
@@ -6,25 +7,23 @@ import type { AskQuestionData, QuestionAnswer } from "../types.ts";
 import { askQuestion } from "../ui/question-dialog.ts";
 import { askQuestionRenderers } from "../ui/renderers.ts";
 
-const askQuestionSchema = Type.Object({
-	questions: Type.Array(
-		Type.Object({
-			allow_multiple: Type.Optional(
-				Type.Boolean({ description: "If true, user can select multiple options. Defaults to false." }),
-			),
-			id: Type.String({ description: "Unique identifier for this question" }),
-			options: Type.Array(
-				Type.Object({
-					id: Type.String({ description: "Unique identifier for this option" }),
-					label: Type.String({ description: "Display text for this option" }),
+const askQuestionSchema = openObject({
+	questions: arr(
+		openObject({
+			allow_multiple: opt(bool({ description: "If true, user can select multiple options. Defaults to false." })),
+			id: str({ description: "Unique identifier for this question" }),
+			options: arr(
+				openObject({
+					id: str({ description: "Unique identifier for this option" }),
+					label: str({ description: "Display text for this option" }),
 				}),
 				{ description: "Array of answer options (minimum 2 required)", minItems: 2 },
 			),
-			prompt: Type.String({ description: "The question text to display to the user, without the options." }),
+			prompt: str({ description: "The question text to display to the user, without the options." }),
 		}),
 		{ description: "Array of questions to present to the user (minimum 1 required)", minItems: 1 },
 	),
-	title: Type.Optional(Type.String({ description: "Optional title for the questions form" })),
+	title: opt(str({ description: "Optional title for the questions form" })),
 });
 
 /** Validated ask_question arguments. */

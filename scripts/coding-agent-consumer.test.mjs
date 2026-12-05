@@ -11,7 +11,7 @@ const devPackages = ["pi-client", "pi-protocol", "pi-server"].map((name) => `@ea
 function createFixture(t, { importServer = false, declareServer = false } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "nek-consumer-test-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
-	const packages = [codingAgentName, "@earendil-works/chord", ...devPackages].map((name) => ({
+	const packages = [codingAgentName, "@earendil-works/chord", "@earendil-works/pi-schema", ...devPackages].map((name) => ({
 		name,
 		directory: join(root, "packages", name.split("/")[1]),
 	}));
@@ -30,6 +30,7 @@ function createFixture(t, { importServer = false, declareServer = false } = {}) 
 				bin: { nek: "dist/bundle/cli.js" },
 				dependencies: {
 					"@earendil-works/chord": "1.0.0",
+					"@earendil-works/pi-schema": "1.0.0",
 					...(declareServer ? { "@earendil-works/pi-server": "1.0.0" } : {}),
 				},
 				devDependencies: Object.fromEntries(devPackages.map((name) => [name, "1.0.0"])),
@@ -40,7 +41,8 @@ function createFixture(t, { importServer = false, declareServer = false } = {}) 
 			"dist/index.js": isAgent ? `
 ${importServer ? 'import "@earendil-works/pi-server";' : ""}
 import { marker } from "@earendil-works/chord";
-if (marker !== "local tarball") throw new Error("Wrong Chord artifact");
+import { marker as schemaMarker } from "@earendil-works/pi-schema";
+if (marker !== "local tarball" || schemaMarker !== "local tarball") throw new Error("Wrong workspace artifact");
 export function createAgentSession() {}
 export class SessionManager { static inMemory() {} }
 export class ModelRuntime { static create() {} }

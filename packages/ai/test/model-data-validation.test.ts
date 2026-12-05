@@ -9,8 +9,10 @@ import {
 	MODEL_DATA_SCHEMA_VERSION,
 	type ModelDataStructure,
 	readModelDataStructure,
+	validateGeneratedModelData,
 	validateModelDataDirectory,
 } from "../scripts/model-data.ts";
+import { writeModelIndexes } from "../scripts/model-index.ts";
 
 const GENERATED_AT = "2026-07-23T10:00:00.000Z";
 const temporaryRoots: string[] = [];
@@ -95,6 +97,24 @@ describe("generated model data validation", () => {
 		const { dataDir, packageRoot, structure } = createFixture();
 		expect(readModelDataStructure(packageRoot)).toEqual(structure);
 		expect(() => validateModelDataDirectory(structure, dataDir)).not.toThrow();
+	});
+
+	it("recreates missing or stale indexes from local JSON, without rewriting its manifest or payload", () => {
+		const { packageRoot, dataDir } = createFixture();
+		const index = join(dataDir, "test-provider.index.cjs");
+		const before = readFileSync(join(dataDir, "test-provider.json"), "utf8");
+		const manifest = readFileSync(join(dataDir, MODEL_DATA_MANIFEST_FILE), "utf8");
+		const generate = () => writeModelIndexes(join(packageRoot, "src/providers"), ["test-provider"]);
+		expect(() => validateGeneratedModelData(packageRoot)).toThrow("Missing or stale catalog index");
+		generate();
+		const fresh = readFileSync(index, "utf8");
+		expect(() => validateGeneratedModelData(packageRoot)).not.toThrow();
+		writeFileSync(index, "stale");
+		expect(() => validateGeneratedModelData(packageRoot)).toThrow("Missing or stale catalog index");
+		generate();
+		expect(readFileSync(index, "utf8")).toBe(fresh);
+		expect(readFileSync(join(dataDir, "test-provider.json"), "utf8")).toBe(before);
+		expect(readFileSync(join(dataDir, MODEL_DATA_MANIFEST_FILE), "utf8")).toBe(manifest);
 	});
 
 	it("rejects a missing model data directory", () => {

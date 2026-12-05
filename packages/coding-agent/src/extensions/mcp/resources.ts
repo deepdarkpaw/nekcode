@@ -22,6 +22,7 @@ import type {
 } from "@earendil-works/pi-mcp";
 import type { TSchema } from "typebox";
 import type { ToolAnnotations, ToolDefinition } from "../../core/extensions/types.ts";
+import { errorMessage } from "../../utils/errors.ts";
 import type { McpExposure } from "./config.ts";
 import {
 	limitMcpContent,
@@ -172,10 +173,6 @@ function stringArgument(params: unknown, key: string): string | undefined {
 	if (value === undefined || value === null) return undefined;
 	if (typeof value !== "string") throw new Error(`${key} must be a string`);
 	return value.trim() || undefined;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 async function jsonResult(

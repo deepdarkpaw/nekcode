@@ -6,7 +6,11 @@
  */
 
 import { showForkSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/branch-commands";
-import { showModelSelector } from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
+import {
+	cycleModel,
+	cycleThinkingLevel,
+	showModelSelector,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
 import {
 	showSessionSelector,
 	showTreeSelector,
@@ -31,34 +35,8 @@ async function copyLastAssistantMessage(ctx: ModeContext): Promise<void> {
 	}
 }
 
-async function cycleModel(
-	ctx: Parameters<KeyActionDefinition["run"]>[0],
-	direction: "forward" | "backward",
-): Promise<void> {
-	const result = await ctx.session.cycleModel(direction);
-	if (!result) {
-		ctx.showStatus(ctx.session.scopedModels.length > 0 ? "Only one model in scope" : "Only one model available");
-		return;
-	}
-	ctx.refreshChrome();
-	const thinking =
-		result.model.reasoning && result.thinkingLevel !== "off" ? ` (thinking: ${result.thinkingLevel})` : "";
-	ctx.showStatus(`Switched to ${result.model.name || result.model.id}${thinking}`);
-	void ctx.maybeWarnAboutAnthropicSubscriptionAuth(result.model);
-}
-
 export const BUILTIN_KEY_ACTIONS: readonly KeyActionDefinition[] = [
-	{
-		id: "app.thinking.cycle",
-		run: (ctx) => {
-			const level = ctx.session.cycleThinkingLevel();
-			if (level === undefined) ctx.showStatus("Current model does not support thinking");
-			else {
-				ctx.refreshChrome();
-				ctx.showStatus(`Thinking level: ${level}`);
-			}
-		},
-	},
+	{ id: "app.thinking.cycle", run: (ctx) => cycleThinkingLevel(ctx) },
 	{ id: "app.model.cycleForward", run: (ctx) => cycleModel(ctx, "forward") },
 	{ id: "app.model.cycleBackward", run: (ctx) => cycleModel(ctx, "backward") },
 	{ id: "app.model.select", run: (ctx) => showModelSelector(ctx.commandContext()) },

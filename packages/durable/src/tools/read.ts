@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { num, opt, type Static, str } from "@earendil-works/pi-schema";
 import {
 	type BinaryReader,
 	type FileInfo,
@@ -23,10 +24,10 @@ import { requireEnv } from "./env.ts";
 import { detectSupportedImageMimeTypeOf } from "./image.ts";
 import { resolveReadToolPath } from "./path-utils.ts";
 
-const readSchema = Type.Object({
-	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
-	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
-	limit: Type.Optional(Type.Number({ description: "Maximum number of lines to read" })),
+const readSchema = openObject({
+	path: str({ description: "Path to the file to read (relative or absolute)" }),
+	offset: opt(num({ description: "Line number to start reading from (1-indexed)" })),
+	limit: opt(num({ description: "Maximum number of lines to read" })),
 });
 
 export type ReadToolInput = Static<typeof readSchema>;

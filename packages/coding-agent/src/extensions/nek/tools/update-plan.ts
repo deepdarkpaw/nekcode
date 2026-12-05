@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { relative } from "node:path";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { opt, type Static, str } from "@earendil-works/pi-schema";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { generateDiffString } from "../../../core/tools/edit-diff.ts";
 import { parseFrontmatter } from "../../../utils/frontmatter.ts";
@@ -9,13 +10,9 @@ import { findPlanById, isPlanTodo, UPDATE_PLAN_TOOL_NAME } from "../state/sessio
 import type { Mode, PlanData, PlanRecord } from "../types.ts";
 import { formatPlanDocument, updatePlanRenderers } from "../ui/renderers.ts";
 
-const updatePlanSchema = Type.Object({
-	plan_id: Type.Optional(
-		Type.String({ description: "Stable id of the plan to update. Omit this field to update the active plan." }),
-	),
-	explanation: Type.Optional(
-		Type.String({ description: "One sentence explaining what changed in this plan revision" }),
-	),
+const updatePlanSchema = openObject({
+	plan_id: opt(str({ description: "Stable id of the plan to update. Omit this field to update the active plan." })),
+	explanation: opt(str({ description: "One sentence explaining what changed in this plan revision" })),
 });
 
 /** Validated update_plan arguments. */

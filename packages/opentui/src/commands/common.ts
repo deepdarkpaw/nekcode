@@ -1,7 +1,10 @@
 import { existsSync } from "node:fs";
-import { getModelSearchText } from "@earendil-works/pi-coding-agent/modes/interactive/model-search";
 import type { SharedCommand } from "@earendil-works/pi-coding-agent/modes/shared/commands/context";
-import { type AutocompleteItem, fuzzyFilter } from "@earendil-works/pi-tui";
+import {
+	modelArgumentCompletions as sharedModelArgumentCompletions,
+	thinkingArgumentCompletions as sharedThinkingArgumentCompletions,
+} from "@earendil-works/pi-coding-agent/modes/shared/commands/model-commands";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { ModeContext } from "../mode/mode-context.ts";
 import type { CommandDefinition } from "./registry.ts";
 
@@ -29,24 +32,12 @@ export function existingPathCompletion(prefix: string): { value: string; label: 
 	return [{ value: prefix, label: prefix }];
 }
 
-/** `/model` argument completions: scoped models, else every available model. */
+/** `/model` argument completions (shared with the built-in TUI). */
 export function modelArgumentCompletions(ctx: ModeContext, prefix: string): AutocompleteItem[] | null {
-	const models =
-		ctx.session.scopedModels.length > 0
-			? ctx.session.scopedModels.map((entry) => entry.model)
-			: [...ctx.session.modelRuntime.getAvailableSnapshot()];
-	if (models.length === 0) return null;
-	return fuzzyFilter(models, prefix, (model) => getModelSearchText(model)).map((model) => ({
-		value: `${model.provider}/${model.id}`,
-		label: model.id,
-		description: model.provider,
-	}));
+	return sharedModelArgumentCompletions(ctx, prefix);
 }
 
-/** `/thinking` argument completions: the levels the current model supports. */
+/** `/thinking` argument completions (shared with the built-in TUI). */
 export function thinkingArgumentCompletions(ctx: ModeContext, prefix: string): AutocompleteItem[] | null {
-	return fuzzyFilter(ctx.session.getAvailableThinkingLevels(), prefix, (level) => level).map((level) => ({
-		value: level,
-		label: level,
-	}));
+	return sharedThinkingArgumentCompletions(ctx, prefix);
 }

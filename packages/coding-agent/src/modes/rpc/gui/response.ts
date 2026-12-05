@@ -6,7 +6,10 @@
  * failure inside their data instead.
  */
 
+import { errorMessage } from "../../../utils/errors.ts";
 import type { RpcGuiResponseData } from "./protocol.ts";
+
+export { errorMessage };
 
 export interface GuiSuccessResponse<K extends keyof RpcGuiResponseData> {
 	id: string | undefined;
@@ -34,9 +37,4 @@ export interface GuiErrorResponse {
 
 export function guiError(id: string | undefined, command: string, error: unknown): GuiErrorResponse {
 	return { id, type: "response", command, success: false, error: errorMessage(error) };
-}
-
-/** Human-readable message of a thrown value. */
-export function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }

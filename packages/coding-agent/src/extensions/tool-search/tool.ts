@@ -1,7 +1,8 @@
 /** BM25-based discovery over registered deferred tools. */
 
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { num, opt, type Static, str } from "@earendil-works/pi-schema";
 import { Text } from "@earendil-works/pi-tui";
-import { type Static, Type } from "typebox";
 import type {
 	ExtensionAPI,
 	ToolDefinition,
@@ -207,11 +208,9 @@ export class Bm25Ranker implements ToolRanker {
 	}
 }
 
-export const toolSearchSchema = Type.Object({
-	query: Type.String({ description: "Search query for deferred tools." }),
-	limit: Type.Optional(
-		Type.Number({ description: `Maximum number of tools to return. Defaults to ${DEFAULT_TOOL_SEARCH_LIMIT}.` }),
-	),
+export const toolSearchSchema = openObject({
+	query: str({ description: "Search query for deferred tools." }),
+	limit: opt(num({ description: `Maximum number of tools to return. Defaults to ${DEFAULT_TOOL_SEARCH_LIMIT}.` })),
 });
 
 export type ToolSearchInput = Static<typeof toolSearchSchema>;

@@ -3,16 +3,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
 import { defaultModelPerProvider } from "../../../src/core/model-resolver.ts";
 import { ModelRuntime } from "../../../src/core/model-runtime.ts";
-import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { completeProviderAuthentication } from "../../../src/modes/shared/commands/auth-commands.ts";
+import type { CommandContext } from "../../../src/modes/shared/commands/context.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
-const complete = Reflect.get(InteractiveMode.prototype, "completeProviderAuthentication") as (
-	this: object,
-	providerId: string,
-	providerName: string,
-	authType: "oauth" | "api_key",
-	previousModel: Model<Api>,
-) => Promise<void>;
+/** The shared post-login step (both frontends), on a context with the parts it uses. */
+const complete = {
+	call: (
+		context: object,
+		providerId: string,
+		providerName: string,
+		authType: "oauth" | "api_key",
+		previousModel: Model<Api>,
+	) => completeProviderAuthentication(context as CommandContext, providerId, providerName, authType, previousModel),
+};
 
 const dynamicModel: Model<"openai-completions"> = {
 	id: "dynamic",
@@ -108,7 +112,8 @@ describe("issues #7027 and #7113 credential refresh hang", () => {
 			showError: vi.fn(),
 			showWarning,
 			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
-			ui: { requestRender: vi.fn() },
+			refreshChrome: vi.fn(),
+			requestRender: vi.fn(),
 		};
 		await complete.call(context, dynamicModel.provider, "Stalled Login", "api_key", harness.getModel());
 		expect(runtime.refresh).toHaveBeenCalledWith({
@@ -160,7 +165,8 @@ describe("post-login model discovery", () => {
 			showError: vi.fn(),
 			showWarning: vi.fn(),
 			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
-			ui: { requestRender: vi.fn() },
+			refreshChrome: vi.fn(),
+			requestRender: vi.fn(),
 		};
 		await complete.call(context, "radius", "Radius", "oauth", unknownModel);
 		expect(context.showStatus).toHaveBeenCalledWith(expect.stringContaining("Credentials saved"));

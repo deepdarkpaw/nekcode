@@ -1,5 +1,6 @@
-import { StringEnum } from "@earendil-works/pi-ai";
-import { type Static, Type } from "typebox";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { StringEnum } from "@earendil-works/pi-ai/utils/string-enum";
+import { opt, type Static, str } from "@earendil-works/pi-schema";
 import type { ExtensionContext, ToolDefinition } from "../../../core/extensions/types.ts";
 import { modeLabel, switchModeResult } from "../prompts/plan-mode.ts";
 import { SWITCH_MODE } from "../prompts/tool-descriptions.ts";
@@ -7,9 +8,9 @@ import { MODES, SWITCH_MODE_TOOL_NAME } from "../state/session-state.ts";
 import type { Mode } from "../types.ts";
 import { switchModeRenderers } from "../ui/renderers.ts";
 
-const switchModeSchema = Type.Object({
-	explanation: Type.Optional(
-		Type.String({
+const switchModeSchema = openObject({
+	explanation: opt(
+		str({
 			description:
 				"Optional explanation for why the mode switch is requested. This helps the user understand why you're switching modes.",
 		}),

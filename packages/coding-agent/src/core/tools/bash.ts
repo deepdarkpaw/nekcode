@@ -2,8 +2,9 @@ import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { num, opt, type Static, str } from "@earendil-works/pi-schema";
 import { spawn } from "child_process";
-import { type Static, Type } from "typebox";
 import { waitForChildProcess } from "../../utils/child-process.ts";
 import {
 	getShellConfig,
@@ -38,9 +39,9 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 	return timeoutMs;
 }
 
-const bashSchema = Type.Object({
-	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+const bashSchema = openObject({
+	command: str({ description: "Shell command to execute" }),
+	timeout: opt(num({ description: "Timeout in seconds (optional, no default timeout)" })),
 });
 
 export const bashToolSystemPromptContribution = {

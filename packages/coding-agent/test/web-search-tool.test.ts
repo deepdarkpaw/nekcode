@@ -136,7 +136,9 @@ describe("web_search Tavily", () => {
 		const tool = tavilyTool({ fetch });
 		expect(tool.exposure).toBe("direct");
 		expect(fetch).not.toHaveBeenCalled();
-		expect(tool.parameters.properties.num_results).toMatchObject({ type: "integer", minimum: 1, maximum: 20 });
+		expect(tool.parameters).toMatchObject({
+			properties: { num_results: { type: "integer", minimum: 1, maximum: 20 } },
+		});
 		const result = await execute(tool);
 		expect(result.details).toEqual({
 			query: "docs",

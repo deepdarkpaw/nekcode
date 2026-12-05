@@ -9,6 +9,7 @@ import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import type { CommandContext } from "../src/modes/shared/commands/context.ts";
 import { showTreeSelector } from "../src/modes/shared/commands/navigation-commands.ts";
+import { EditorKeys, type EditorKeysHost } from "../src/modes/shared/editor-keys.ts";
 import { EscapeHandlerStack } from "../src/modes/shared/escape-stack.ts";
 import { createTranscriptState } from "../src/modes/shared/transcript-controller.ts";
 import { assistantMsg, userMsg } from "./utilities.ts";
@@ -18,14 +19,29 @@ type Step = AgentSessionEvent | "escape";
 const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
 	event: AgentSessionEvent,
 ) => Promise<void>;
-const handleEscape = Reflect.get(InteractiveMode.prototype, "handleEscape") as () => void;
+/** The shared Escape key over a fake mode: its escape stack, session and queue restore. */
+function pressEscape(mode: {
+	escapeStack: EscapeHandlerStack;
+	session: unknown;
+	editor?: { getText(): string };
+	restoreQueuedMessagesToEditor?: (options?: { abort?: boolean }) => unknown;
+}): void {
+	new EditorKeys({
+		escapeStack: mode.escapeStack,
+		session: () => mode.session,
+		editor: () => mode.editor ?? { getText: () => "" },
+		isBashMode: () => false,
+		restoreQueuedMessagesToEditor: (options?: { abort?: boolean }) =>
+			mode.restoreQueuedMessagesToEditor?.(options) ?? 0,
+	} as unknown as EditorKeysHost).escape();
+}
 
 function retryStart(attempt: number): AgentSessionEvent {
 	return { type: "auto_retry_start", attempt, maxAttempts: 3, delayMs: 1000, errorMessage: "overloaded" };
 }
 const retryEnd: AgentSessionEvent = { type: "auto_retry_end", success: true, attempt: 2 };
 
-/** Drives the real handleEvent/handleEscape on a minimal fake `this` and records Escape outcomes. */
+/** Drives the real handleEvent and the shared Escape key on a minimal fake `this` and records Escape outcomes. */
 async function drive(steps: Step[]): Promise<string[]> {
 	const calls: string[] = [];
 	const fake = {
@@ -43,16 +59,20 @@ async function drive(steps: Step[]): Promise<string[]> {
 		},
 		restoreQueuedMessagesToEditor: () => calls.push("main"),
 		// Dispose indicators immediately so countdown timers never leak.
-		showStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
-		clearStatusIndicator() {},
+		status: {
+			show: (indicator: StatusIndicator) => indicator.dispose(),
+			clear() {},
+			showWorking() {},
+			activeKind: undefined,
+			workingVisible: false,
+		},
 		showError() {},
 		showStatus() {},
 		flushCompactionQueue: async () => {},
 		checkShutdownRequested: async () => {},
-		workingVisible: false,
 	};
 	for (const step of steps) {
-		if (step === "escape") handleEscape.call(fake);
+		if (step === "escape") pressEscape(fake);
 		else await handleEvent.call(fake, step);
 	}
 	return calls;
@@ -138,11 +158,11 @@ describe("InteractiveMode Escape stack", () => {
 			isBashRunning: false,
 			abortBranchSummary: () => calls.push("abortBranchSummary"),
 			navigateTree: vi.fn(async () => {
-				Reflect.apply(handleEscape, mode, []);
+				pressEscape(mode);
 				return { aborted: true };
 			}),
 		};
-		// The real handleEscape on a minimal fake InteractiveMode; /tree is the shared command.
+		// The shared Escape key on a minimal fake mode; /tree is the shared command.
 		const mode = { escapeStack: new EscapeHandlerStack(), session, editor: { getText: () => "text" } };
 		const ctx = {
 			session,

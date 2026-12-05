@@ -19,6 +19,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Workspace package name -> its source root, so cross-package imports are followed. */
 const WORKSPACE = {
+	"@earendil-works/pi-schema": "packages/schema/src",
 	"@earendil-works/chord": "packages/chord/src",
 	"@earendil-works/pi-ai": "packages/ai/src",
 	"@earendil-works/pi-durable": "packages/durable/src",
@@ -32,8 +33,12 @@ const WORKSPACE = {
  * narrow entry states the graph it is allowed to reach.
  */
 const BUDGETS = {
+	"packages/schema": { ".": { maxFiles: 10, forbid: ["schema/src/formats/"] } },
 	"packages/ai": {
-		"./utils/*": { maxFiles: 3, forbid: ["providers/", "api/", "index.ts"] },
+		"./utils/*": { maxFiles: 3, forbid: ["providers/", "api/", "index.ts"], overrides: {
+			"./utils/schema-builders": { maxFiles: 11, forbid: ["providers/", "api/", "packages/ai/src/index.ts", "schema/src/formats/"] },
+			"./utils/validation": { maxFiles: 42, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
+		} },
 	},
 };
 
@@ -94,7 +99,7 @@ function expand(pkgDir, entry, target) {
 let failures = 0;
 for (const [pkgDir, budgets] of Object.entries(BUDGETS)) {
 	const manifest = JSON.parse(readFileSync(resolve(ROOT, pkgDir, "package.json"), "utf8"));
-	for (const [entry, budget] of Object.entries(budgets)) {
+	for (const [entry, entryBudget] of Object.entries(budgets)) {
 		const declared = manifest.exports?.[entry];
 		if (!declared) {
 			console.error(`${pkgDir} declares no export "${entry}" but a budget exists for it`);
@@ -103,13 +108,14 @@ for (const [pkgDir, budgets] of Object.entries(BUDGETS)) {
 		}
 		const target = typeof declared === "string" ? declared : declared.import;
 		for (const [name, distPath] of expand(pkgDir, entry, target)) {
+			const budget = entryBudget.overrides?.[name] ?? entryBudget;
 			const source = sourceFor(pkgDir, distPath);
 			if (!source) {
 				console.error(`${pkgDir} export "${name}" points at ${distPath}, which has no source file`);
 				failures += 1;
 				continue;
 			}
-			const graph = [...walk(source)].map((file) => relative(ROOT, file));
+			const graph = [...walk(source)].map((file) => relative(ROOT, file).replaceAll("\\", "/"));
 			if (graph.length > budget.maxFiles) {
 				console.error(
 					`${pkgDir} export "${name}" reaches ${graph.length} files, budget ${budget.maxFiles}\n` +

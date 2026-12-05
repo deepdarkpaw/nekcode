@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 
+- `@earendil-works/pi-ai` no longer re-exports TypeBox's `Type`, `Static`, or `TSchema`. Tool parameters accept any JSON Schema object; tool-call validation uses `@earendil-works/pi-schema`, without dynamic code generation. Import the builders and `Static` from pi-schema, or import TypeBox directly. Coding-agent extensions still receive their TypeBox-compatible pi-ai view.
 - Removed `AssistantMessageFrame`, `AssistantMessageFrameEncoder`, and `reduceAssistantMessageFrames()`. They were only used by the removed experimental agent harness.
 - Removed the built-in `opencode` and `opencode-go` provider factories, model catalogs, automatic API-key discovery and routing headers. Custom providers continue to use the standard protocol adapters.
 - Unified image models into the regular `Provider`/`Models` surface. The separate `ImagesModels` collection is removed: `createImagesModels()`, `createImagesProvider()`, `ImagesProvider`, `openrouterImagesProvider()`, `builtinImagesProviders()`, and `builtinImagesModels()` are gone. Use `builtinModels()`, `models.getModelOfType("image", ...)`, `models.generateImages()`, and `createProvider({ models, images })` instead. Existing unqualified reads remain chat-only.

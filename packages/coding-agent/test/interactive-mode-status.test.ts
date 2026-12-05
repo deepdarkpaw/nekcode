@@ -7,8 +7,9 @@ import { TuiMainScreen } from "../../tui/src/tui-main-screen.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AutocompleteProviderFactory } from "../src/core/extensions/types.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
-import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
+import { type ExtensionUIHost, InteractiveExtensionUI } from "../src/modes/interactive/extension-ui-host.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import { TranscriptStatusLines } from "../src/modes/interactive/status-lines.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 function renderLastLine(container: Container, width = 120): string {
@@ -71,25 +72,26 @@ type ExtensionFixture = {
 	sourceInfo?: SourceInfo;
 };
 
-describe("InteractiveMode.showStatus", () => {
+/** Status lines over a fresh chat container. */
+function statusLines() {
+	const chatContainer = new Container();
+	return { chatContainer, lines: new TranscriptStatusLines(chatContainer, { requestRender: vi.fn() }) };
+}
+
+describe("TranscriptStatusLines.show", () => {
 	beforeAll(() => {
 		// showStatus uses the global theme instance
 		initTheme("dark");
 	});
 
 	test("coalesces immediately-sequential status messages", () => {
-		const fakeThis: any = {
-			chatContainer: new Container(),
-			ui: { requestRender: vi.fn() },
-			lastStatusSpacer: undefined,
-			lastStatusText: undefined,
-		};
+		const fakeThis = statusLines();
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_ONE");
+		fakeThis.lines.show("STATUS_ONE");
 		expect(fakeThis.chatContainer.children).toHaveLength(2);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_ONE");
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_TWO");
+		fakeThis.lines.show("STATUS_TWO");
 		// second status updates the previous line instead of appending
 		expect(fakeThis.chatContainer.children).toHaveLength(2);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_TWO");
@@ -97,43 +99,31 @@ describe("InteractiveMode.showStatus", () => {
 	});
 
 	test("appends a new status line if something else was added in between", () => {
-		const fakeThis: any = {
-			chatContainer: new Container(),
-			ui: { requestRender: vi.fn() },
-			lastStatusSpacer: undefined,
-			lastStatusText: undefined,
-		};
+		const fakeThis = statusLines();
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_ONE");
+		fakeThis.lines.show("STATUS_ONE");
 		expect(fakeThis.chatContainer.children).toHaveLength(2);
 
 		// Something else gets added to the chat in between status updates
 		fakeThis.chatContainer.addChild({ render: () => ["OTHER"], invalidate: () => {} });
 		expect(fakeThis.chatContainer.children).toHaveLength(3);
 
-		(InteractiveMode as any).prototype.showStatus.call(fakeThis, "STATUS_TWO");
+		fakeThis.lines.show("STATUS_TWO");
 		// adds spacer + text
 		expect(fakeThis.chatContainer.children).toHaveLength(5);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_TWO");
 	});
 });
 
-describe("InteractiveMode.showManagedToolStatus", () => {
+describe("TranscriptStatusLines.showManagedTool", () => {
 	beforeAll(() => initTheme("dark"));
 
 	test("renders tool updates as one contiguous group", () => {
-		const fakeThis: any = {
-			chatContainer: new Container(),
-			ui: { requestRender: vi.fn() },
-			managedToolStatusStarted: false,
-			lastStatusSpacer: undefined,
-			lastStatusText: undefined,
-		};
-		const showManagedToolStatus = (InteractiveMode as any).prototype.showManagedToolStatus;
+		const fakeThis = statusLines();
 
-		showManagedToolStatus.call(fakeThis, { type: "info", message: "fd downloading" });
-		showManagedToolStatus.call(fakeThis, { type: "info", message: "rg downloading" });
-		showManagedToolStatus.call(fakeThis, { type: "warning", message: "rg failed" });
+		fakeThis.lines.showManagedTool({ type: "info", message: "fd downloading" });
+		fakeThis.lines.showManagedTool({ type: "info", message: "rg downloading" });
+		fakeThis.lines.showManagedTool({ type: "warning", message: "rg failed" });
 
 		expect(fakeThis.chatContainer.children).toHaveLength(4);
 		expect(normalizeRenderedOutput(fakeThis.chatContainer)).toBe(
@@ -149,8 +139,7 @@ describe("InteractiveMode.setToolsExpanded", () => {
 		const chatChild = { setExpanded: vi.fn() };
 		const fakeThis: any = {
 			toolOutputExpanded: false,
-			customHeader: undefined,
-			builtInHeader: header,
+			extensionUI: { activeHeader: () => header },
 			loadedResourcesContainer: { children: [loadedResourcesChild] },
 			chatContainer: { children: [chatChild] },
 			ui: { requestRender: vi.fn() },
@@ -167,7 +156,7 @@ describe("InteractiveMode.setToolsExpanded", () => {
 	});
 });
 
-describe("InteractiveMode.createExtensionUIContext setTheme", () => {
+describe("InteractiveExtensionUI.createContext setTheme", () => {
 	test("persists theme changes to settings manager", () => {
 		initTheme("dark");
 
@@ -179,8 +168,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			}),
 		};
 		const fakeThis: any = {
-			session: { settingsManager },
-			settingsManager,
+			settingsManager: () => settingsManager,
 			themeController: {
 				setThemeInstance: vi.fn(() => ({ success: true })),
 				setThemeName: vi.fn(() => {
@@ -191,7 +179,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			ui: { requestRender: vi.fn() },
 		};
 
-		const uiContext = (InteractiveMode as any).prototype.createExtensionUIContext.call(fakeThis);
+		const uiContext = new InteractiveExtensionUI(fakeThis as ExtensionUIHost).createContext();
 		const result = uiContext.setTheme("light");
 
 		expect(result.success).toBe(true);
@@ -209,8 +197,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			setTheme: vi.fn(),
 		};
 		const fakeThis: any = {
-			session: { settingsManager },
-			settingsManager,
+			settingsManager: () => settingsManager,
 			themeController: {
 				setThemeInstance: vi.fn(() => ({ success: true })),
 				setThemeName: vi.fn(() => ({ success: false, error: "Theme not found" })),
@@ -218,7 +205,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 			ui: { requestRender: vi.fn() },
 		};
 
-		const uiContext = (InteractiveMode as any).prototype.createExtensionUIContext.call(fakeThis);
+		const uiContext = new InteractiveExtensionUI(fakeThis as ExtensionUIHost).createContext();
 		const result = uiContext.setTheme("__missing_theme__");
 
 		expect(result.success).toBe(false);
@@ -228,7 +215,7 @@ describe("InteractiveMode.createExtensionUIContext setTheme", () => {
 	});
 });
 
-describe("InteractiveMode.showExtensionCustom", () => {
+describe("InteractiveExtensionUI.custom", () => {
 	beforeAll(() => {
 		initTheme("dark");
 	});
@@ -247,19 +234,17 @@ describe("InteractiveMode.showExtensionCustom", () => {
 		let closeReplacement: (value: string) => void = () => {
 			throw new Error("closeReplacement was not initialized");
 		};
-		const fakeThis = Object.assign(Object.create(InteractiveMode.prototype), {
-			editor,
+		const extensionUI = new InteractiveExtensionUI({
+			editor: () => editor,
 			editorContainer,
 			keybindings: {},
 			ui,
-			extensionDialogs: [],
 			disposeActiveSelector: vi.fn(),
-		});
+		} as unknown as ExtensionUIHost);
 		const showExtensionCustom = <T>(
 			factory: (tui: TUI, theme: unknown, keybindings: unknown, done: (result: T) => void) => Component,
 			options?: { overlay?: boolean },
-		): Promise<T> =>
-			(InteractiveMode as any).prototype.showExtensionCustom.call(fakeThis, factory, options) as Promise<T>;
+		): Promise<T> => extensionUI.custom(factory, options);
 
 		editorContainer.addChild(editor);
 		ui.addChild(editorContainer);
@@ -302,19 +287,15 @@ describe("InteractiveMode.showExtensionCustom", () => {
 	});
 });
 
-describe("InteractiveMode.createExtensionUIContext addAutocompleteProvider", () => {
-	test("stores wrapper factories and rebuilds autocomplete immediately", () => {
+describe("InteractiveExtensionUI.createContext addAutocompleteProvider", () => {
+	test("hands wrapper factories to the mode, which stacks them and rebuilds autocomplete", () => {
 		const wrapper: AutocompleteProviderFactory = (current) => current;
-		const fakeThis = {
-			autocompleteProviderWrappers: [] as AutocompleteProviderFactory[],
-			setupAutocompleteProvider: vi.fn(),
-		};
+		const addAutocompleteProvider = vi.fn();
+		const host = { settingsManager: () => ({}), addAutocompleteProvider } as unknown as ExtensionUIHost;
 
-		const uiContext = (InteractiveMode as any).prototype.createExtensionUIContext.call(fakeThis);
-		uiContext.addAutocompleteProvider(wrapper);
+		new InteractiveExtensionUI(host).createContext().addAutocompleteProvider(wrapper);
 
-		expect(fakeThis.autocompleteProviderWrappers).toEqual([wrapper]);
-		expect(fakeThis.setupAutocompleteProvider).toHaveBeenCalledTimes(1);
+		expect(addAutocompleteProvider).toHaveBeenCalledWith(wrapper);
 	});
 });
 
@@ -457,7 +438,12 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 		type FakeInteractiveMode = {
 			session: {
 				scopedModels: [];
-				modelRuntime: { getAvailableSnapshot: () => [] };
+				modelRuntime: {
+					getAvailableSnapshot: () => [];
+					getProviders: () => Array<{ id: string; name: string; auth: { oauth?: object; apiKey?: object } }>;
+					getProviderAuthStatus: () => { configured: boolean };
+					isUsingOAuth: () => boolean;
+				};
 				promptTemplates: [];
 				extensionRunner: { getRegisteredCommands: () => [] };
 				resourceLoader: { getSkills: () => { skills: [] } };
@@ -466,7 +452,6 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			skillCommands: Map<string, string>;
 			sessionManager: { getCwd: () => string };
 			fdPath: null;
-			getLoginProviderOptions: () => AuthSelectorProvider[];
 		};
 
 		const createBaseAutocompleteProvider = (
@@ -477,7 +462,15 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 		const fakeThis: FakeInteractiveMode = {
 			session: {
 				scopedModels: [],
-				modelRuntime: { getAvailableSnapshot: () => [] },
+				modelRuntime: {
+					getAvailableSnapshot: () => [],
+					getProviders: () => [
+						{ id: "anthropic", name: "Anthropic", auth: { oauth: {}, apiKey: {} } },
+						{ id: "openai", name: "OpenAI", auth: { apiKey: {} } },
+					],
+					getProviderAuthStatus: () => ({ configured: false }),
+					isUsingOAuth: () => false,
+				},
 				promptTemplates: [],
 				extensionRunner: { getRegisteredCommands: () => [] },
 				resourceLoader: { getSkills: () => ({ skills: [] }) },
@@ -486,11 +479,6 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			skillCommands: new Map(),
 			sessionManager: { getCwd: () => "/tmp" },
 			fdPath: null,
-			getLoginProviderOptions: () => [
-				{ id: "anthropic", name: "Anthropic", authType: "oauth" },
-				{ id: "anthropic", name: "Anthropic", authType: "api_key" },
-				{ id: "openai", name: "OpenAI", authType: "api_key" },
-			],
 		};
 
 		const provider = createBaseAutocompleteProvider.call(fakeThis);

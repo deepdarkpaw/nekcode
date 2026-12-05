@@ -97,7 +97,8 @@ export class LoginDialogComponent extends Container implements Focusable {
 		);
 	}
 
-	private cancel(): void {
+	/** Cancel the login: abort its signal and reject a pending input. */
+	cancel(): void {
 		this.abortController.abort();
 		if (this.inputRejecter) {
 			this.inputRejecter(new Error("Login cancelled"));

@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import { modelIndexSource, modelShardSource } from "./model-index.ts";
 import { getEffortThinkingLevelMap, type ModelsDevReasoningOption } from "./models-dev-reasoning-options.ts";
 import { buildOpenRouterCatalog, type OpenRouterCatalog, type OpenRouterModelListItem } from "./openrouter-catalog.ts";
 import {
@@ -3286,6 +3287,7 @@ async function generateModels() {
 				const content = serializeJson(generatedDataProviders[providerId]);
 				fileContents[filename] = content;
 				writeFileSync(join(stagedDataDir, filename), content);
+				writeFileSync(join(stagedDataDir, `${providerId}.index.cjs`), modelIndexSource(providerId, generatedDataProviders[providerId]));
 			}
 			writeJson(
 				join(stagedDataDir, MODEL_DATA_MANIFEST_FILE),
@@ -3323,15 +3325,7 @@ async function generateModels() {
 					`${providerId.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_CLASSIFIER_MODELS`;
 				const generatedShardFiles = new Set<string>();
 				for (const providerId of sortedProviderIds) {
-					let output = generatedHeader;
-					output += `import values from "./data/${providerId}.json" with { type: "json" };\n`;
-					output += `import { flattenChatModelCatalog, flattenClassifierModelCatalog, flattenImageModelCatalog, type ChatModelCatalog, type ClassifierModelCatalog, type ImageModelCatalog } from "../model-catalog.ts";\n\n`;
-					output += `export const ${catalogConstName(providerId)}: ChatModelCatalog<typeof values, ${JSON.stringify(providerId)}> =\n`;
-					output += `\tflattenChatModelCatalog(${JSON.stringify(providerId)}, values);\n\n`;
-					output += `export const ${imageCatalogConstName(providerId)}: ImageModelCatalog<typeof values, ${JSON.stringify(providerId)}> =\n`;
-					output += `\tflattenImageModelCatalog(${JSON.stringify(providerId)}, values);\n\n`;
-					output += `export const ${classifierCatalogConstName(providerId)}: ClassifierModelCatalog<typeof values, ${JSON.stringify(providerId)}> =\n`;
-					output += `\tflattenClassifierModelCatalog(${JSON.stringify(providerId)}, values);\n`;
+					const output = modelShardSource(providerId);
 					const filename = `${providerId}.models.ts`;
 					generatedShardFiles.add(filename);
 					writeFileSync(join(providersDir, filename), output);

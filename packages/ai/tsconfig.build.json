@@ -6,6 +6,7 @@
 		"module": "NodeNext",
 		"moduleResolution": "NodeNext"
 	},
+	"files": ["src/catalog-index.d.ts"],
 	"include": ["src/**/*.ts"],
 	"exclude": ["node_modules", "dist", "**/*.d.ts", "src/**/*.d.ts"]
 }

@@ -1,5 +1,5 @@
-import { parse } from "yaml";
 import { stripBom } from "./text.ts";
+import { getYaml } from "./yaml.lazy.ts";
 
 type ParsedFrontmatter<T extends Record<string, unknown>> = {
 	frontmatter: T;
@@ -33,7 +33,7 @@ export const parseFrontmatter = <T extends Record<string, unknown> = Record<stri
 	if (!yamlString) {
 		return { frontmatter: {} as T, body };
 	}
-	const parsed = parse(yamlString);
+	const parsed = getYaml().parse(yamlString);
 	return { frontmatter: (parsed ?? {}) as T, body };
 };
 

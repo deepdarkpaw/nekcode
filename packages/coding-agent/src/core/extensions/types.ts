@@ -40,6 +40,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "@earendil-works/pi-ai";
+import type { Static as SchemaStatic } from "@earendil-works/pi-schema";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -51,7 +52,7 @@ import type {
 	OverlayOptions,
 	TUI,
 } from "@earendil-works/pi-tui";
-import type { Static, TSchema } from "typebox";
+import type { TSchema, Static as TypeBoxStatic } from "typebox";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { BashResult } from "../bash-executor.ts";
 import type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../cache-warmer.ts";
@@ -95,6 +96,13 @@ import type {
 	ReadToolInput,
 	WriteToolInput,
 } from "../tools/index.ts";
+
+/** External TypeBox tools retain TypeBox's full inference; host-built schemas carry pi-schema's static brand. */
+type Static<S extends TSchema> = boolean extends (S extends never ? true : false)
+	? any
+	: S extends { readonly "~kind": unknown } | { readonly "~unsafe": unknown }
+		? TypeBoxStatic<S>
+		: SchemaStatic<S>;
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
 export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";

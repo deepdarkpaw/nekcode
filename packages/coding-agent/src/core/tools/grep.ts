@@ -1,9 +1,10 @@
 import { stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
+import { bool, num, opt, type Static, str } from "@earendil-works/pi-schema";
 import { spawn } from "child_process";
 import path from "path";
-import { type Static, Type } from "typebox";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { resolveToCwd } from "./path-utils.ts";
@@ -18,23 +19,19 @@ import {
 	truncateLine,
 } from "./truncate.ts";
 
-const grepSchema = Type.Object({
-	pattern: Type.String({ description: "ripgrep regex, or exact text when literal is true" }),
-	path: Type.Optional(Type.String({ description: "Directory or file to search (default: current directory)" })),
-	glob: Type.Optional(
-		Type.String({
+const grepSchema = openObject({
+	pattern: str({ description: "ripgrep regex, or exact text when literal is true" }),
+	path: opt(str({ description: "Directory or file to search (default: current directory)" })),
+	glob: opt(
+		str({
 			description:
 				"Filter files by glob relative to path, e.g. '*.ts', 'src/**/*.ts', or '!**/*.test.ts' to exclude. A pattern without '/' matches file names at any depth; a leading './' is ignored",
 		}),
 	),
-	ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search (default: false)" })),
-	literal: Type.Optional(
-		Type.Boolean({ description: "Treat pattern as literal string instead of regex (default: false)" }),
-	),
-	context: Type.Optional(
-		Type.Number({ description: "Number of lines to show before and after each match (default: 0)" }),
-	),
-	limit: Type.Optional(Type.Number({ description: "Maximum number of matches to return (default: 100)" })),
+	ignoreCase: opt(bool({ description: "Case-insensitive search (default: false)" })),
+	literal: opt(bool({ description: "Treat pattern as literal string instead of regex (default: false)" })),
+	context: opt(num({ description: "Number of lines to show before and after each match (default: 0)" })),
+	limit: opt(num({ description: "Maximum number of matches to return (default: 100)" })),
 });
 
 export const grepToolSystemPromptContribution = {

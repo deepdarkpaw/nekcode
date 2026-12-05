@@ -6,7 +6,6 @@ import {
 	fauxText,
 	fauxThinking,
 	fauxToolCall,
-	Type,
 } from "@earendil-works/pi-ai";
 import {
 	AgentDoc,
@@ -23,6 +22,7 @@ import {
 	UsageDoc,
 	watchEvents,
 } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { type ChatSetup, chatSetup, openChat, textOf, waitFor } from "./chat-support.ts";
 import { addTool } from "./harness-support.ts";

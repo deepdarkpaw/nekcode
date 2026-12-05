@@ -14,8 +14,8 @@ import {
 	fauxText,
 	fauxToolCall,
 	type Message,
-	Type,
 } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import {
 	createRegistry,
 	defineExtension,

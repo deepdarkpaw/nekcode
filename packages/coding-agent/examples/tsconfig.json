@@ -1,0 +1,24 @@
+{
+	"extends": "../../../tsconfig.json",
+	"compilerOptions": {
+		"paths": {
+			"@earendil-works/pi-ai": ["../src/core/extensions/pi-ai-extension-view.ts"],
+			"@mariozechner/pi-ai": ["../src/core/extensions/pi-ai-extension-view.ts"],
+			"@earendil-works/pi-ai/*": ["../../ai/src/*.ts", "../../ai/src/providers/*.ts"],
+			"@earendil-works/pi-agent-core": ["../../agent/src/index.ts"],
+			"@earendil-works/pi-coding-agent": ["../src/index.ts"],
+			"@earendil-works/pi-coding-agent/*": ["../src/*.ts", "../src/*/index.ts"],
+			"@earendil-works/pi-tui": ["../../tui/src/index.ts"],
+			"@earendil-works/pi-durable": ["../../durable/src/index.ts"],
+			"@earendil-works/pi-durable/*": ["../../durable/src/*.ts", "../../durable/src/*/index.ts"],
+			"@earendil-works/chord": ["../../chord/src/index.ts"],
+			"@earendil-works/chord/*": ["../../chord/src/*.ts", "../../chord/src/*/index.ts"],
+			"@earendil-works/pi-mcp": ["../../mcp/src/index.ts"],
+			"@earendil-works/pi-mcp/*": ["../../mcp/src/*/index.ts"],
+			"@earendil-works/pi-schema": ["../../schema/src/index.ts"],
+			"@earendil-works/pi-schema/formats": ["../../schema/src/formats/index.ts"]
+		}
+	},
+	"include": ["extensions/**/*", "../../*/src/**/*.d.ts", "../test/suite/regressions/8261-subagent-project-trust.test.ts"],
+	"exclude": ["**/node_modules/**", "extensions/gondolin/**"]
+}

@@ -86,7 +86,7 @@ if [[ ! -f "${model_data_dir}/.manifest.json" ]]; then
 fi
 
 shopt -s nullglob
-model_data_files=("${model_data_dir}/.manifest.json" "${model_data_dir}"/*.json)
+model_data_files=("${model_data_dir}/.manifest.json" "${model_data_dir}"/*.json "${model_data_dir}"/*.index.cjs)
 shopt -u nullglob
 if [[ ${#model_data_files[@]} -eq 1 ]]; then
     echo "Generated model data is missing from ${model_data_dir}" >&2

@@ -193,10 +193,7 @@ describe("InteractiveMode compaction events", () => {
 		const fakeThis = {
 			isInitialized: true,
 			footer: { invalidate: vi.fn() },
-			activeStatusIndicator: undefined,
-			workingVisible: true,
-			showWorkingStatusIndicator: vi.fn(),
-			clearStatusIndicator: vi.fn(),
+			status: { activeKind: undefined, workingVisible: true, showWorking: vi.fn(), clear: vi.fn() },
 			settingsManager: { getShowTerminalProgress: () => true },
 			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
 		};
@@ -208,15 +205,15 @@ describe("InteractiveMode compaction events", () => {
 		await handleEvent.call(fakeThis, { type: "turn_start" });
 
 		expect(fakeThis.ui.terminal.setProgress).toHaveBeenCalledWith(true);
-		expect(fakeThis.showWorkingStatusIndicator).toHaveBeenCalledTimes(1);
-		expect(fakeThis.clearStatusIndicator).not.toHaveBeenCalled();
+		expect(fakeThis.status.showWorking).toHaveBeenCalledTimes(1);
+		expect(fakeThis.status.clear).not.toHaveBeenCalled();
 		expect(fakeThis.ui.requestRender).toHaveBeenCalledTimes(1);
 
-		fakeThis.workingVisible = false;
+		fakeThis.status.workingVisible = false;
 		await handleEvent.call(fakeThis, { type: "turn_start" });
 
-		expect(fakeThis.showWorkingStatusIndicator).toHaveBeenCalledTimes(1);
-		expect(fakeThis.clearStatusIndicator).toHaveBeenCalledTimes(1);
+		expect(fakeThis.status.showWorking).toHaveBeenCalledTimes(1);
+		expect(fakeThis.status.clear).toHaveBeenCalledTimes(1);
 		expect(fakeThis.ui.requestRender).toHaveBeenCalledTimes(2);
 	});
 

@@ -11,6 +11,38 @@ import type {
 
 export type ModelGroups = Record<string, Record<string, object>>;
 
+export interface ProviderCatalogIndex {
+	readonly groups: readonly (readonly [string, readonly string[]])[];
+	readonly read: () => ModelGroups;
+}
+
+/** Enumerating ids never reads a payload. Reading an entry returns the actual shared JSON object, not a proxy. */
+export function indexedCatalogs(index: ProviderCatalogIndex): Record<ModelType, Record<string, object>> {
+	const tables: Record<ModelType, Record<string, object>> = { chat: {}, image: {}, classifier: {} };
+	let data: ModelGroups | undefined;
+	for (const [api, keys] of index.groups) {
+		for (const key of keys) {
+			const separator = key.indexOf(":");
+			const table = tables[key.slice(0, separator) as ModelType];
+			const id = key.slice(separator + 1);
+			const set = (value: object) =>
+				Object.defineProperty(table, id, { configurable: true, enumerable: true, writable: true, value });
+			Object.defineProperty(table, id, {
+				configurable: true,
+				enumerable: true,
+				set,
+				get() {
+					data ??= index.read();
+					const model = data[api][key];
+					set(model);
+					return model;
+				},
+			});
+		}
+	}
+	return tables;
+}
+
 type ModelKey<TGroups extends ModelGroups> = {
 	[TApi in keyof TGroups]: keyof TGroups[TApi];
 }[keyof TGroups] &

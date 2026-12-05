@@ -29,6 +29,7 @@ import {
 import { McpOAuthAuthorizationRequiredError, type OAuthChallenge } from "@earendil-works/pi-mcp/oauth";
 import { APP_NAME, VERSION } from "../../config.ts";
 import { resolveConfigValueOrThrow } from "../../core/resolve-config-value.ts";
+import { errorMessage } from "../../utils/errors.ts";
 import type { McpServerEntry } from "./config.ts";
 import type { McpServerLog } from "./log.ts";
 import {
@@ -60,10 +61,6 @@ export type McpTransportFactory = (
 	cwd: string,
 	authProvider: AuthProvider | undefined,
 ) => McpTransport;
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 /** Network failures and overloaded or restarting servers, which are worth another attempt. */
 function isTransientError(error: unknown): boolean {

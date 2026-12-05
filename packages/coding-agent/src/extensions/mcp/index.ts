@@ -1,8 +1,9 @@
 /** Built-in MCP integration: deferred discovery, direct tools, resources, OAuth and /mcp. */
 
 import { join, resolve } from "node:path";
+import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
 import type { SelectItem } from "@earendil-works/pi-tui";
-import { type TSchema, Type } from "typebox";
+import type { TSchema } from "typebox";
 import { CONFIG_DIR_NAME, getAgentDir } from "../../config.ts";
 import { batchToolRegistrations } from "../../core/extensions/loader.ts";
 import type {
@@ -13,6 +14,7 @@ import type {
 	ToolDefinition,
 } from "../../core/extensions/types.ts";
 import { mcpNamespace } from "../../core/mcp-servers.ts";
+import { errorMessage } from "../../utils/errors.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { registerPendingDeferredSource } from "../tool-search/pending.ts";
 import {
@@ -89,10 +91,6 @@ const EXPOSURE_DESCRIPTIONS: Record<Exclude<McpExposure, "hidden">, string> = {
 	deferred: "not declared until tool_search loads them, then called directly; discoverable on demand",
 	direct: "declared to the model like built-in tools",
 };
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 function firstLine(text: string): string {
 	return text.split("\n", 1)[0] ?? "";
@@ -372,7 +370,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const tombstone: ToolDefinition<TSchema, McpToolDetails> = {
 				...definition,
 				exposure: "hidden",
-				parameters: Type.Object({}),
+				parameters: openObject({}),
 				outputSchema: undefined,
 				async execute() {
 					throw new Error(`MCP tool ${definition.label} is not offered by its server now`);

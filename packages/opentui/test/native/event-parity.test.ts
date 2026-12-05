@@ -5,7 +5,9 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent/core/age
 import type { SessionEntry } from "@earendil-works/pi-coding-agent/core/session-manager";
 import type { StatusIndicator } from "@earendil-works/pi-coding-agent/modes/interactive/components/status-indicator";
 import { InteractiveMode } from "@earendil-works/pi-coding-agent/modes/interactive/interactive-mode";
+import { StatusSlot, type StatusSlotHost } from "@earendil-works/pi-coding-agent/modes/interactive/status-slot";
 import { getMarkdownTheme, initTheme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
+import { EditorKeys, type EditorKeysHost } from "@earendil-works/pi-coding-agent/modes/shared/editor-keys";
 import { EscapeHandlerStack } from "@earendil-works/pi-coding-agent/modes/shared/escape-stack";
 import type { Component } from "@earendil-works/pi-tui";
 import { OpenTuiMode } from "../../src/mode/opentui-mode.ts";
@@ -67,6 +69,8 @@ function adapter(prototype: object) {
 			showStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
 			setStatusIndicator: (indicator: StatusIndicator) => indicator.dispose(),
 			restoreQueuedMessagesToEditor: () => trace.push(["escape", "main"]),
+			// Both frontends use the shared editor keys; built over this fake below.
+			keys: undefined as unknown as EditorKeys,
 			footer: { invalidate: () => {} },
 			settingsManager: {
 				getShowTerminalProgress: () => false,
@@ -108,6 +112,15 @@ function adapter(prototype: object) {
 				getCwd: () => process.cwd(),
 			},
 			clearStatusIndicator: (kind: string) => trace.push(["status-clear", kind]),
+			// The built-in TUI keeps its indicator in a status slot.
+			status: {
+				show: (indicator: StatusIndicator) => indicator.dispose(),
+				clear: (kind: string) => trace.push(["status-clear", kind]),
+				showWorking: () => {},
+				activeKind: undefined,
+				workingVisible: undefined,
+				hiddenThinkingLabel: "Thinking...",
+			},
 			showError: (text: string) => trace.push(["error", text]),
 			showStatus: (text: string) => trace.push(["status", text]),
 			flushCompactionQueue: async (options: unknown) => {
@@ -116,6 +129,13 @@ function adapter(prototype: object) {
 		},
 		prototype,
 	);
+	mode.keys = new EditorKeys({
+		escapeStack: mode.escapeStack,
+		session: () => mode.session,
+		editor: () => ({ getText: () => "" }),
+		isBashMode: () => false,
+		restoreQueuedMessagesToEditor: (options?: { abort?: boolean }) => mode.restoreQueuedMessagesToEditor(options),
+	} as unknown as EditorKeysHost);
 	return { mode, trace };
 }
 
@@ -125,7 +145,7 @@ async function drive(events: Array<AgentSessionEvent | "escape">) {
 	for (const prototype of [InteractiveMode.prototype, OpenTuiMode.prototype]) {
 		const state = adapter(prototype);
 		for (const event of events) {
-			if (event === "escape") Reflect.get(prototype, "handleEscape").call(state.mode);
+			if (event === "escape") state.mode.keys.escape();
 			else await Reflect.get(prototype, "handleEvent").call(state.mode, structuredClone(event));
 		}
 		results.push(state);
@@ -212,17 +232,26 @@ describe("native business-event adapter parity", () => {
 				delete mode.showStatusIndicator;
 				delete mode.setStatusIndicator;
 				let shown: Component | undefined;
-				Object.assign(mode, {
-					statusContainer: {
-						clear: () => {
-							shown = undefined;
-						},
-						addChild: (child: Component) => {
-							shown = child;
-						},
+				const statusContainer = {
+					clear: () => {
+						shown = undefined;
 					},
-					setEditorWorkingStatusIndicator: () => false,
-				});
+					addChild: (child: Component) => {
+						shown = child;
+					},
+				};
+				Object.assign(mode, { statusContainer, setEditorWorkingStatusIndicator: () => false });
+				mode.status = new StatusSlot({
+					ui: mode.ui,
+					statusContainer,
+					chat: mode.chatContainer,
+					defaultEditor: { setWorkingStatusIndicator: () => {} },
+					transcriptState: mode.transcriptState,
+					editor: () => ({}),
+					session: () => mode.session,
+					isRegularMode: () => false,
+					showTerminalProgress: () => false,
+				} as unknown as StatusSlotHost);
 				const handle = (event: AgentSessionEvent) => Reflect.get(prototype, "handleEvent").call(mode, event);
 				const text = () =>
 					stripVTControlCharacters((shown?.render(120) ?? []).join("\n")).match(

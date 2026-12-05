@@ -58,6 +58,7 @@ import {
 	thinkingDropNotice,
 } from "../interactive/session-notices.ts";
 import { theme } from "../interactive/theme/theme.ts";
+import { projectTrustWarning } from "./notices.ts";
 
 /** The chat part of the transcript (`chatContainer` in the built-in TUI, `ChatList` in OpenTUI). */
 export interface TranscriptSink {
@@ -666,4 +667,19 @@ export function maybeShowCacheMissNotice(host: TranscriptHost, message: Assistan
 export function addCacheMissNotice(host: TranscriptHost, miss: CacheMiss): void {
 	const notice = cacheMissNotice(miss);
 	if (notice) addNotice(host, "warning", notice);
+}
+
+/**
+ * Render the current session branch (startup, session switch, tree navigation), then the
+ * untrusted-project warning and how often the session was compacted.
+ */
+export function renderInitialTranscript(host: TranscriptHost): void {
+	renderSessionEntries(host, host.sessionManager.buildContextEntries(), { updateFooter: true, populateHistory: true });
+	const warning = projectTrustWarning(host.settingsManager, host.sessionManager.getCwd());
+	if (warning) {
+		if (host.chat.children.length > 0) host.chat.addChild(new Spacer(1));
+		host.chat.addChild(new Text(warning, 1, 0));
+	}
+	const compactions = host.sessionManager.getEntries().filter((entry) => entry.type === "compaction").length;
+	if (compactions > 0) host.showStatus(`Session compacted ${compactions === 1 ? "1 time" : `${compactions} times`}`);
 }
