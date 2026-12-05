@@ -1011,7 +1011,7 @@ List sessions, newest first.
 {"type": "list_sessions", "cwd": "/home/user/project", "all": true, "limit": 100}
 ```
 
-`cwd` selects the project directory (default: the process working directory). `all: true` lists every project under the session root. `limit` defaults to 500.
+`cwd` selects the project directory (default: the process working directory). `all: true` lists every project under the session root. `limit` defaults to 500. To open a known task, pass `sessionId` to look up that exact ID within the selected scope before limiting the results.
 
 Response data: `sessions`, each with `path`, `id`, `cwd`, `name?`, `parentSessionPath?`, `createdAt`, `modifiedAt`, `messageCount`, `firstMessage` (truncated to 200 characters), and `locked` (a live process holds the session lock).
 

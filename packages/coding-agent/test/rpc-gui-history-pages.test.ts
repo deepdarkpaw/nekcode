@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGuiInfo } from "../src/cli/gui-info.ts";
 import * as historyStorage from "../src/core/durable/history-storage.ts";
 import { openHistoryStorage } from "../src/core/durable/history-storage.ts";
+import { SnapshotReader } from "../src/core/durable/session-snapshot.ts";
 import { setSqliteDriver } from "../src/core/durable/sqlite.ts";
 import type { SessionEntry, SessionHeader } from "../src/core/session-entries.ts";
 import type { GuiContext } from "../src/modes/rpc/gui/context.ts";
@@ -207,6 +208,40 @@ beforeEach(() => {
 afterEach(() => {
 	setSqliteDriver({ open: (path, options) => new DatabaseSync(path, { readOnly: options.readOnly }) });
 	rmSync(root, { recursive: true, force: true });
+});
+
+it("reuses SQLite metadata only across unchanged snapshots on the same live witness", () => {
+	const path = sqlite("witness", rounds(40));
+	const witness = new SnapshotReader(path, true);
+	const scan = () => {
+		sql.length = 0;
+		const storage = openHistoryStorage(path, witness);
+		try {
+			return {
+				count: storage.entries.length,
+				scans: sql.filter((q) => q.text.includes("AS meta FROM entries")).length,
+			};
+		} finally {
+			storage.close();
+		}
+	};
+	try {
+		expect(scan().scans).toBeGreaterThan(0);
+		expect(scan()).toEqual({ count: 80, scans: 0 });
+		const writer = new DatabaseSync(path);
+		try {
+			writer.exec("DELETE FROM entries WHERE id=(SELECT max(id) FROM entries)");
+		} finally {
+			writer.close();
+		}
+		// A raw edit does not advance durable_metadata.next_seq. A watermark-only cache is incorrect.
+		const after = scan();
+		expect(after.count).toBe(79);
+		expect(after.scans).toBeGreaterThan(0);
+		expect(scan()).toEqual({ count: 79, scans: 0 });
+	} finally {
+		witness.close();
+	}
 });
 
 describe.each(["sqlite", "jsonl"] as const)("bounded GUI history %s", (format) => {

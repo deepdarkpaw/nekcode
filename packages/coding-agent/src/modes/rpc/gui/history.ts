@@ -131,74 +131,87 @@ function openView(ctx: GuiContext, command: RpcHistoryCommand, depth = 0): View 
 				parent.storage.close();
 			}
 		}
-		const byId = new Map<string, HistoryStoredEntry>();
-		for (const row of storage.entries) {
-			if (byId.has(row.entry.id)) fail("INVALID_STORAGE", "Duplicate history entry identity");
-			byId.set(row.entry.id, row);
-		}
 		const current = ctx.session?.sessionFile;
 		const same =
 			current !== undefined &&
 			existsSync(resolvePath(current)) &&
 			realpathSync(resolvePath(current)) === storage.path;
-		let leaf = same ? ctx.session!.sessionManager.getLeafId() : (storage.entries.at(-1)?.entry.id ?? null);
-		const branch: HistoryStoredEntry[] = [];
-		const seen = new Set<string>();
-		while (leaf !== null) {
-			if (seen.has(leaf)) fail("INVALID_STORAGE", "Cyclic history branch");
-			seen.add(leaf);
-			const row = byId.get(leaf);
-			if (!row) fail("INVALID_STORAGE", "Selected branch is not persisted; retry after commit");
-			branch.push(row);
-			leaf = row.entry.parentId;
-		}
-		branch.reverse();
-		const sessionKey = createHash("sha256")
-			.update(JSON.stringify([storage.path, storage.header]))
-			.digest("hex");
-		const prefixes: string[] = [];
-		let hash = sessionKey;
-		for (const row of branch) {
-			hash = createHash("sha256").update(hash).update(row.fingerprint).digest("hex");
-			prefixes.push(hash);
-		}
-		const authority: CursorAuthority = { branch, prefixes, sessionKey };
-		if (command.observationCursor !== undefined) untoken(authority, command.observationCursor, "observation");
-		const identity: RpcHistoryIdentity = {
-			sessionPath: storage.path,
-			sessionId: storage.header.id,
-			branchRevision: hash,
-			observationCursor: token(authority, { kind: "observation", position: 0 }),
-			leafId: branch.at(-1)?.entry.id ?? null,
-			watermark: storage.watermark,
-		};
-		if (command.branchRevision !== undefined && command.branchRevision !== hash)
+		const leafId = same ? ctx.session!.sessionManager.getLeafId() : (storage.entries.at(-1)?.entry.id ?? null);
+		const index = branchIndex(storage, leafId);
+		if (command.observationCursor !== undefined) untoken(index, command.observationCursor, "observation");
+		if (command.branchRevision !== undefined && command.branchRevision !== index.identity.branchRevision)
 			fail("STALE_CURSOR", "Persisted branch revision changed");
-		const turns: Turn[] = [];
-		const turnAt: number[] = [];
-		for (let position = 0; position < branch.length; position++) {
-			const entry = branch[position].entry;
-			const user = entry.type === "message" && entry.message.role === "user";
-			if (user && turns.length === 1 && turns[0].userEntryId === null) {
-				// Leading configuration belongs to the first user round, never an extra pagination round.
-				Object.assign(turns[0], { id: `turn:${entry.id}`, header: position, userEntryId: entry.id });
-			} else if (user || !turns.length) {
-				if (turns.length) turns[turns.length - 1].end = position;
-				turns.push({
-					id: user ? `turn:${entry.id}` : "preamble",
-					start: position,
-					header: position,
-					end: branch.length,
-					userEntryId: user ? entry.id : null,
-				});
-			}
-			turnAt.push(turns.length - 1);
-		}
-		return { storage, branch, prefixes, sessionKey, identity, turns, turnAt };
+		return { storage, ...index };
 	} catch (error) {
 		storage.close();
 		throw error;
 	}
+}
+
+type BranchIndex = Omit<View, "storage" | "callOwners" | "childRecords">;
+// At most one effective leaf per immutable metadata array. No file handle or decoded body retained.
+const branchIndexes = new WeakMap<HistoryStoredEntry[], BranchIndex>();
+function branchIndex(storage: HistoryStorage, selectedLeaf: string | null): BranchIndex {
+	const cached = branchIndexes.get(storage.entries);
+	if (cached && cached.identity.leafId === selectedLeaf) return cached;
+	const byId = new Map<string, HistoryStoredEntry>();
+	for (const row of storage.entries) {
+		if (byId.has(row.entry.id)) fail("INVALID_STORAGE", "Duplicate history entry identity");
+		byId.set(row.entry.id, row);
+	}
+	let leaf = selectedLeaf;
+	const branch: HistoryStoredEntry[] = [];
+	const seen = new Set<string>();
+	while (leaf !== null) {
+		if (seen.has(leaf)) fail("INVALID_STORAGE", "Cyclic history branch");
+		seen.add(leaf);
+		const row = byId.get(leaf);
+		if (!row) fail("INVALID_STORAGE", "Selected branch is not persisted; retry after commit");
+		branch.push(row);
+		leaf = row.entry.parentId;
+	}
+	branch.reverse();
+	const sessionKey = createHash("sha256")
+		.update(JSON.stringify([storage.path, storage.header]))
+		.digest("hex");
+	const prefixes: string[] = [];
+	let hash = sessionKey;
+	for (const row of branch) {
+		hash = createHash("sha256").update(hash).update(row.fingerprint).digest("hex");
+		prefixes.push(hash);
+	}
+	const authority: CursorAuthority = { branch, prefixes, sessionKey };
+	const identity: RpcHistoryIdentity = {
+		sessionPath: storage.path,
+		sessionId: storage.header.id,
+		branchRevision: hash,
+		observationCursor: token(authority, { kind: "observation", position: 0 }),
+		leafId: branch.at(-1)?.entry.id ?? null,
+		watermark: storage.watermark,
+	};
+	const turns: Turn[] = [];
+	const turnAt: number[] = [];
+	for (let position = 0; position < branch.length; position++) {
+		const entry = branch[position].entry;
+		const user = entry.type === "message" && entry.message.role === "user";
+		if (user && turns.length === 1 && turns[0].userEntryId === null) {
+			// Leading configuration belongs to the first user round, never an extra pagination round.
+			Object.assign(turns[0], { id: `turn:${entry.id}`, header: position, userEntryId: entry.id });
+		} else if (user || !turns.length) {
+			if (turns.length) turns[turns.length - 1].end = position;
+			turns.push({
+				id: user ? `turn:${entry.id}` : "preamble",
+				start: position,
+				header: position,
+				end: branch.length,
+				userEntryId: user ? entry.id : null,
+			});
+		}
+		turnAt.push(turns.length - 1);
+	}
+	const index = { branch, prefixes, sessionKey, identity, turns, turnAt };
+	branchIndexes.set(storage.entries, index);
+	return index;
 }
 function token(view: CursorAuthority, fields: Omit<Token, "session" | "count" | "prefix">): string {
 	const data: Token = {

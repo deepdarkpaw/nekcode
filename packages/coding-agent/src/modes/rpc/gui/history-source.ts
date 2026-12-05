@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type HistoryStorage, openHistoryStorage } from "../../../core/durable/history-storage.ts";
+import { DurableSessionStore } from "../../../core/durable/session-store.ts";
 import { resolvePath } from "../../../utils/paths.ts";
 import type { GuiContext } from "./context.ts";
 import type { RpcHistoryCommand } from "./history-protocol.ts";
@@ -8,7 +9,8 @@ import type { RpcHistoryCommand } from "./history-protocol.ts";
 /** A new session deliberately has no file until its first user message; this is not missing persisted history. */
 export function openHistorySource(ctx: GuiContext, command: RpcHistoryCommand, requested: string): HistoryStorage {
 	const path = resolvePath(requested);
-	if (existsSync(path)) return openHistoryStorage(path);
+	if (existsSync(path))
+		return openHistoryStorage(path, path.endsWith(".sqlite") ? DurableSessionStore.historyWitness(path) : undefined);
 	const manager = ctx.session?.sessionManager;
 	if (
 		command.sessionPath !== undefined ||

@@ -107,7 +107,7 @@ export type RpcGuiCommand =
 			enabled: boolean;
 	  }
 	// ---- session catalog [session + control] ----
-	| { id?: string; type: "list_sessions"; cwd?: string; all?: boolean; limit?: number }
+	| { id?: string; type: "list_sessions"; cwd?: string; all?: boolean; limit?: number; sessionId?: string }
 	| { id?: string; type: "delete_session"; sessionPath: string }
 	| { id?: string; type: "rename_session"; sessionPath: string; name: string }
 	| { id?: string; type: "read_session_snapshot"; sessionPath: string }

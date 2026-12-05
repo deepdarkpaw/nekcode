@@ -173,6 +173,14 @@ export class DurableSessionStore {
 		return store !== undefined && store.#pins > 0;
 	}
 
+	/** Borrow the pinned owner's independent reader. Never pin a file just to serve a GUI query. */
+	static historyWitness(path: string): SnapshotReader | undefined {
+		const store = stores.get(storeKey(path))?.deref();
+		if (!store || store.#pins === 0) return undefined;
+		store.#reader ??= new SnapshotReader(path, true);
+		return store.#reader;
+	}
+
 	/** Whether the store of `path` is pinned, opening, or writing through a Harness, and so held by the process. */
 	static isActive(path: string): boolean {
 		const store = stores.get(storeKey(path))?.deref();
@@ -395,7 +403,7 @@ export class DurableSessionStore {
 	readDelta(water: SnapshotWater): SessionSnapshot | undefined {
 		if (this.path === undefined) return this.#memory?.readCommittedRecordsSince(water);
 		if (this.#pins === 0) return readSnapshotDelta(this.path, water);
-		this.#reader ??= new SnapshotReader(this.path);
+		this.#reader ??= new SnapshotReader(this.path, true);
 		try {
 			return this.#reader.readDelta(water);
 		} catch (error) {

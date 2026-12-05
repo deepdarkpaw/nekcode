@@ -57,7 +57,7 @@ export function toSessionSummary(info: SessionInfo): RpcSessionSummary {
 /** Sessions for one cwd, or all sessions of the storage root, newest first and capped. */
 export async function listSessions(
 	ctx: GuiContext,
-	command: { cwd?: string; all?: boolean; limit?: number },
+	command: { cwd?: string; all?: boolean; limit?: number; sessionId?: string },
 ): Promise<RpcSessionSummary[]> {
 	const cwd = command.cwd === undefined ? ctx.cwd : resolvePath(command.cwd);
 	// The GUI shows sessions but does not search their text: list without it. The list comes newest first.
@@ -65,7 +65,10 @@ export async function listSessions(
 		? await SessionManager.listAllMetadata(ctx.configuredSessionDir)
 		: await SessionManager.listMetadata(cwd, ctx.configuredSessionDir);
 	const limit = command.limit === undefined ? DEFAULT_SESSION_LIMIT : Math.max(1, Math.floor(command.limit));
-	const listed = infos.slice(0, limit);
+	const listed =
+		command.sessionId === undefined
+			? infos.slice(0, limit)
+			: infos.filter((info) => info.id === command.sessionId).slice(0, 1);
 	// One probe for every holder, instead of one blocking probe per holder while summarizing.
 	await primeSessionLocks(listed.map((info) => resolvePath(info.path)));
 	return listed.map(toSessionSummary);

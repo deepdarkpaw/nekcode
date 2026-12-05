@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import {
 	type ConversationId,
 	type ConversationRecord,
@@ -69,9 +70,12 @@ export class SnapshotReader {
 	readonly #conversations: SyncSqliteStatement;
 	readonly #entries: SyncSqliteStatement;
 	readonly #nextSeq: SyncSqliteStatement;
+	readonly #fileId: string | undefined;
 
-	constructor(path: string) {
+	constructor(path: string, trackIdentity = false) {
+		const id = trackIdentity ? databaseFileId(path) : undefined;
 		this.#db = openDatabase(path);
+		this.#fileId = id;
 		try {
 			this.#conversations = this.#db.prepare("SELECT record FROM conversations WHERE id > ? ORDER BY id");
 			this.#entries = this.#db.prepare("SELECT record FROM entries WHERE id > ? ORDER BY id");
@@ -80,6 +84,12 @@ export class SnapshotReader {
 			this.#db.close();
 			throw error;
 		}
+	}
+
+	/** data_version is comparable only on THIS open connection, and only for the same physical file. */
+	historyVersion(path: string): number | undefined {
+		if (!this.#fileId || this.#fileId !== databaseFileId(path)) return undefined;
+		return (this.#db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
 	}
 
 	/** One snapshot read. A failed read may leave its transaction open: close the reader then, never reuse it. */
@@ -99,6 +109,11 @@ export class SnapshotReader {
 	close(): void {
 		this.#db.close();
 	}
+}
+
+function databaseFileId(path: string): string | undefined {
+	const st = statSync(path, { bigint: true });
+	return st.ino === 0n ? undefined : `${st.dev}:${st.ino}`;
 }
 
 /** The session header of a database, read without loading its entries. */

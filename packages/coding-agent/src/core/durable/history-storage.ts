@@ -4,7 +4,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import type { SyncSqliteConnection } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { SessionEntry, SessionHeader } from "../session-entries.ts";
 import { type HistoryBytes, HistoryJson, historyFileBytes, type JsonSpan, setHistoryPath } from "./history-json.ts";
-import { SnapshotProjection } from "./session-snapshot.ts";
+import { SnapshotProjection, type SnapshotReader } from "./session-snapshot.ts";
 import { openSqlite } from "./sqlite.ts";
 
 const MAX_RECORDS = 100000;
@@ -155,17 +155,43 @@ function indexBudget(entries: HistoryStoredEntry[], bytes: number): void {
 		throw new Error("INDEX_LIMIT: History metadata index exceeds 100000 records or 64MiB");
 }
 
-/** Read-only request-local index: no migration, repair, model context, lock or durable Session instance. */
-export function openHistoryStorage(input: string): HistoryStorage {
+type SqliteIndex = Pick<HistoryStorage, "header" | "entries" | "watermark">;
+// Borrow a pinned writer's existing read connection as the change witness. No retained DB handles,
+// body cache, new locks, or assumptions about append-only SQL from external writers.
+const indexes = new Map<string, { witness: WeakRef<SnapshotReader>; version: number; index: SqliteIndex }>();
+
+/** Each read opens a fresh read transaction; only an unchanged, witnessed metadata index is reusable. */
+export function openHistoryStorage(input: string, witness?: SnapshotReader): HistoryStorage {
 	const path = realpathSync(input);
-	return path.endsWith(".sqlite") ? sqliteHistory(path) : jsonlHistory(path);
+	return path.endsWith(".sqlite") ? sqliteHistory(path, witness) : jsonlHistory(path);
 }
-function sqliteHistory(path: string): HistoryStorage {
+function sqliteHistory(path: string, witness?: SnapshotReader): HistoryStorage {
+	const before = witness?.historyVersion(path);
 	const db = openSqlite(path, { readOnly: true });
+	const source = (index: SqliteIndex): HistoryStorage => ({
+		path,
+		...index,
+		format: "sqlite",
+		bytes: (entry) => sqliteBytes(db, entry),
+		verify() {},
+		close() {
+			try {
+				db.exec("ROLLBACK");
+			} finally {
+				db.close();
+			}
+		},
+	});
 	try {
 		db.exec("BEGIN");
 		const schema = db.prepare("SELECT version FROM durable_schema WHERE singleton=1").get() as { version: number };
 		if (schema?.version !== 1) throw new Error("Unsupported history database schema");
+		// The schema SELECT pinned this transaction's snapshot between the two witness reads.
+		const version = before !== undefined && witness?.historyVersion(path) === before ? before : undefined;
+		const cached = indexes.get(path);
+		if (version !== undefined && cached?.version === version && cached.witness.deref() === witness)
+			return source(cached.index);
+		indexes.delete(path);
 		const projection = new SnapshotProjection();
 		let conversationId = 0;
 		let conversationCount = 0;
@@ -222,19 +248,16 @@ function sqliteHistory(path: string): HistoryStorage {
 		const header = projection.header;
 		if (!header) throw new Error("Missing session header");
 		const meta = db.prepare("SELECT next_seq FROM durable_metadata WHERE singleton=1").get() as { next_seq: number };
-		return {
-			path,
+		const index = {
 			header,
 			entries,
-			format: "sqlite",
 			watermark: { entryId: high, conversationId: projection.water.conversationId, nextSeq: meta.next_seq },
-			bytes: (entry) => sqliteBytes(db, entry),
-			verify() {},
-			close: () => {
-				db.exec("ROLLBACK");
-				db.close();
-			},
 		};
+		if (witness && version !== undefined && indexBytes <= 8 * 1024 * 1024) {
+			if (indexes.size >= 2) indexes.delete(indexes.keys().next().value!);
+			indexes.set(path, { witness: new WeakRef(witness), version, index });
+		}
+		return source(index);
 	} catch (error) {
 		db.close();
 		throw error;

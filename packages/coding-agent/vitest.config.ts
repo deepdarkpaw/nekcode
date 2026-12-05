@@ -6,6 +6,8 @@ export default mergeConfig(
 	defineConfig({
 		test: {
 			globals: true,
+			// Local test runs often share the workstation with an active GUI/agent session.
+			...(process.env.CI ? {} : { maxWorkers: 4 }),
 			environment: "node",
 			testTimeout: 30000,
 			// Tests run offline by default; opt in with allowNetwork() from test/test-network-env.ts.

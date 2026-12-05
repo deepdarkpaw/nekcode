@@ -95,6 +95,8 @@ describe("GUI session catalog", () => {
 		const sessions = await listSessions(ctx, { limit: 2 });
 
 		expect(sessions).toHaveLength(2);
+		const oldest = (await listSessions(ctx, {})).at(-1)!;
+		expect(await listSessions(ctx, { limit: 1, sessionId: oldest.id })).toEqual([oldest]);
 	});
 
 	it("reads a snapshot without opening the session", async () => {
