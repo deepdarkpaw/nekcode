@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import type { EntryPlan } from "../src/core/durable/session-format.ts";
+import { derivedEntryId } from "../src/core/durable/session-format.ts";
 import { DurableSessionStore } from "../src/core/durable/session-store.ts";
 import type { SessionEntry } from "../src/core/session-entries.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -79,6 +81,19 @@ function collect(owner = source()) {
 	return { owner, frames, stream };
 }
 
+function collectManager(manager: SessionManager) {
+	return collect({
+		entries: [],
+		sessionPath: manager.getSessionFile(),
+		sessionId: manager.getSessionId(),
+		leafId: () => manager.getLeafId(),
+		waitForWrites: () => manager.waitForWrites(),
+		committedPosition: () => manager.getCommittedEntryCount(),
+		hasCommittedEntry: (entryId) => manager.hasCommittedEntry(entryId),
+		committedSince: (position) => manager.getCommittedEntriesSince(position),
+	});
+}
+
 describe("opt-in bounded live history", () => {
 	it("HP12 default remains disabled and legacy toJsonEvent keeps its original full final message", async () => {
 		const { owner, frames, stream } = collect();
@@ -141,6 +156,75 @@ describe("opt-in bounded live history", () => {
 			"engine-commit",
 			"host-append",
 		]);
+	});
+	it("HP11 a subagent spawn racing a sibling tool result keeps every live target on the effective branch", async () => {
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		manager.appendMessage({ role: "user", content: "two tools", timestamp: 1 });
+		const parent = manager.appendMessage(assistant("starting tools"));
+		const store = manager.durableStore();
+		const harness = await store.pin();
+		const { stream, frames } = collectManager(manager);
+		try {
+			await manager.refresh();
+			await stream.configure(1);
+			const conversation = await harness.root(BACKGROUND_CONTEXT);
+			const result = async (toolName: string) => {
+				const record = await conversation.commit(
+					(tx) =>
+						tx.appendEntry(conversation.id, {
+							kind: "pi.tool-result",
+							model: [
+								{
+									role: "toolResult",
+									toolCallId: toolName,
+									toolName,
+									content: [],
+									isError: false,
+									timestamp: 2,
+								},
+							],
+						}),
+					BACKGROUND_CONTEXT,
+				);
+				return derivedEntryId(record.id);
+			};
+			// The first result is durable, but its event hasn't reached the host's tree yet.
+			const todo = await result("todo_write");
+			expect(manager.getLeafId()).toBe(parent);
+			const spawn = manager.appendCustomEntry("nek.subagent_spawn", { subagentSessionId: "child" });
+			stream.publish({ type: "entry_appended", entry: manager.getEntry(spawn)! });
+			await stream.drain();
+			const child = await result("subagent");
+			await manager.refresh();
+			stream.publish({ type: "agent_settled", outcome: "completed" });
+			await stream.drain();
+
+			const ctx = {
+				mode: "session",
+				session: { sessionFile: manager.getSessionFile(), sessionManager: manager },
+			} as GuiContext;
+			const refs = frames.filter((frame) => frame.type === "history_entry_appended");
+			for (const frame of refs) {
+				const page = readHistoryCommand(ctx, {
+					type: "read_history_page",
+					view: "target",
+					aroundEntryId: frame.entryId,
+				});
+				if (!page.ok) throw new Error(page.error.message);
+				expect(page.entries.at(-1)?.id).toBe(frame.entryId);
+			}
+			expect(refs.map((frame) => frame.entryId)).toEqual([todo, spawn, child]);
+			expect(
+				manager
+					.getBranch()
+					.slice(-3)
+					.map((entry) => entry.id),
+			).toEqual([todo, spawn, child]);
+			expect(SessionManager.open(manager.getSessionFile()!).getBranch()).toEqual(manager.getBranch());
+		} finally {
+			stream.stop();
+			await store.unpin();
+		}
 	});
 	it("HP3/HP4 full final message/tool/turn/agent copies >64MiB become explicit history omissions", async () => {
 		const { frames, stream } = collect();
@@ -416,16 +500,7 @@ describe("opt-in bounded live history", () => {
 		const manager = SessionManager.create(root, join(root, "sessions"));
 		manager.appendMessage({ role: "user", content: "question", timestamp: 1 });
 		await manager.flush();
-		const owner: HistoryStreamSource = {
-			sessionPath: manager.getSessionFile(),
-			sessionId: manager.getSessionId(),
-			leafId: () => manager.getLeafId(),
-			waitForWrites: () => manager.waitForWrites(),
-			committedPosition: () => manager.getCommittedEntryCount(),
-			hasCommittedEntry: (entryId) => manager.hasCommittedEntry(entryId),
-			committedSince: (position) => manager.getCommittedEntriesSince(position),
-		};
-		const { stream, frames } = collect({ ...owner, entries: [] });
+		const { stream, frames } = collectManager(manager);
 		await stream.configure(1);
 		const id = manager.appendCustomEntry("large", { text: "x".repeat(1024 * 1024) });
 		stream.publish({ type: "entry_appended", entry: manager.getEntry(id)! });
@@ -478,16 +553,7 @@ describe("opt-in bounded live history", () => {
 			sessionManager: manager,
 			responses: [fauxAssistantMessage("offline answer")],
 		});
-		const owner: HistoryStreamSource = {
-			sessionPath: manager.getSessionFile(),
-			sessionId: manager.getSessionId(),
-			leafId: () => manager.getLeafId(),
-			waitForWrites: () => manager.waitForWrites(),
-			committedPosition: () => manager.getCommittedEntryCount(),
-			hasCommittedEntry: (entryId) => manager.hasCommittedEntry(entryId),
-			committedSince: (position) => manager.getCommittedEntriesSince(position),
-		};
-		const { stream, frames } = collect({ ...owner, entries: [] });
+		const { stream, frames } = collectManager(manager);
 		await stream.configure(1);
 		const unsub = harness.session.subscribe((event) => stream.publish(event));
 		const unpressure = harness.session.agent.subscribe(async () => {

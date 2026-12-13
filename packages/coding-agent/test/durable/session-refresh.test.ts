@@ -100,6 +100,28 @@ describe.each([false, true])("incremental refresh (persist=%s)", (persist) => {
 		}
 		expect(sm.getLabel(first)).toBe("label");
 	});
+	it("keeps an explicit fork separate from pending host appends and later engine results", async () => {
+		const { sm, store, root } = await setup(persist, 2);
+		const original = sm.getLeafId()!;
+		const first = sm.appendCustomEntry("first");
+		const pending = sm.appendCustomEntry("pending");
+		sm.branch(first);
+		const sibling = sm.appendCustomEntry("sibling");
+		await sm.refresh();
+		expect(sm.getEntry(sibling)?.parentId).toBe(first);
+		expect(sm.getEntry(pending)?.parentId).toBe(first);
+		sm.branch(original);
+		await root.commit(
+			(tx) =>
+				tx.appendEntry(root.id, { kind: "pi.user", model: [{ role: "user", content: "later", timestamp: 5 }] }),
+			BACKGROUND_CONTEXT,
+		);
+		const fork = sm.appendCustomEntry("fork");
+		await sm.refresh();
+		expect(sm.getEntry(fork)?.parentId).toBe(original);
+		expect(sm.getBranch().map((entry) => entry.id)).not.toContain(first);
+		sameSelectedProjection(sm, store.readDelta(EMPTY_SNAPSHOT_WATER)!);
+	});
 	it("corrects an already held host parent when the engine committed ahead of it", async () => {
 		const { sm, store, harness, root } = await setup(persist);
 		let release!: () => void;

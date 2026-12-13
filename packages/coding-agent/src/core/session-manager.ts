@@ -325,12 +325,21 @@ export class SessionManager extends SessionTree {
 		const plans: EntryPlan[] = [];
 		const header = this.getHeader();
 		if (header) plans.push(planHeader(header));
-		for (const entry of this.getEntries()) plans.push(this.#plan(entry));
+		for (const entry of this.getEntries()) plans.push(planEntry(entry, this, convertToLlm));
 		return plans;
 	}
 
+	/** Capture append vs. fork before the writer sees commits the manager hasn't folded yet. */
 	#plan(entry: SessionEntry): EntryPlan {
-		return planEntry(entry, this, convertToLlm);
+		const plan = planEntry(entry, this, convertToLlm);
+		if (!this.#projection || entry.parentId === null) return plan;
+		// _appendEntry already pushed this entry. With pending writes, only the previous
+		// append is the live tip; navigating back into the pending suffix must still fork.
+		const continueAtTip =
+			this.projectionPosition === this.fileEntries.length - 1
+				? this.durablePositionOf(entry.parentId)?.atTip
+				: this.fileEntries.at(-2)?.id === entry.parentId;
+		return { ...plan, continueAtTip };
 	}
 
 	/** Preserve the public refresh facade while incrementally synchronizing committed records. */
@@ -342,6 +351,11 @@ export class SessionManager extends SessionTree {
 	async refreshChanges(): Promise<SessionSyncChanges> {
 		if (this.#projectionError !== undefined) throw this.#projectionError;
 		await this.flush();
+		return this.#syncCommitted();
+	}
+
+	#syncCommitted(): SessionSyncChanges {
+		if (this.#projectionError !== undefined) throw this.#projectionError;
 		let changes: SessionSyncChanges = { entries: [], added: [], replaced: [], contextChanged: false };
 		const store = this.persist
 			? this.sessionFile && existsSync(this.sessionFile)
@@ -406,7 +420,13 @@ export class SessionManager extends SessionTree {
 			await this.#memoryStore?.waitForWrites();
 			return;
 		}
-		if (this.sessionFile && this.flushed) await this.#storeOf(this.sessionFile).waitForWrites();
+		if (!this.sessionFile || !this.flushed) return;
+		const projection = this.#projection;
+		await this.#storeOf(this.sessionFile).waitForWrites();
+		// A host notification carries its tentative parent. Fold the committed suffix first
+		// so the stream announces any intervening tool results before the host entry.
+		if (projection && projection === this.#projection && this.projectionPosition < this.fileEntries.length)
+			this.#syncCommitted();
 	}
 
 	/** Resolve once every entry appended so far is durably written; appends are synchronous unless an engine runs. */

@@ -53,6 +53,8 @@ const MESSAGE_KINDS: Readonly<Record<string, string>> = {
 export type EntryPlan = {
 	/** The pi entry or header this plan writes; the store's summary reads it. */
 	readonly source: FileEntry;
+	/** A live append at the manager's observed tip follows that conversation through intervening engine commits. */
+	readonly continueAtTip?: boolean;
 	readonly kind: string;
 	readonly data: JsonObject;
 	readonly model?: readonly Message[];

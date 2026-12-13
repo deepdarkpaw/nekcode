@@ -516,7 +516,7 @@ async function commitPlans(
 				}
 				const entry = plan.source as SessionEntry;
 				if (index > next && forksAtStaged(placement, entry, staged)) break;
-				const conversationId = await conversationFor(tx, placement, entry);
+				const conversationId = await conversationFor(tx, placement, entry, plan.continueAtTip);
 				const record = await tx.appendEntry(conversationId, toDraft(plan, placement));
 				placement.record(entry.id, record.id, conversationId);
 				staged.add(entry.id);
@@ -535,11 +535,16 @@ function forksAtStaged(placement: Placement, entry: SessionEntry, staged: Readon
 	return parentId !== null && staged.has(parentId) && placement.conversationEndingAt(parentId) === undefined;
 }
 
-/** Same placement rule as `session-db.ts`, through a transaction. */
-async function conversationFor(tx: Tx, placement: Placement, entry: SessionEntry): Promise<ConversationId> {
+/** Only an observed tip can advance under a queued append. Historical selections fork at the exact entry. */
+async function conversationFor(
+	tx: Tx,
+	placement: Placement,
+	entry: SessionEntry,
+	continueAtTip = false,
+): Promise<ConversationId> {
 	const parentId = parentOf(entry);
 	if (parentId !== null) {
-		const continued = placement.conversationEndingAt(parentId);
+		const continued = continueAtTip ? placement.home.get(parentId) : placement.conversationEndingAt(parentId);
 		if (continued !== undefined) return continued;
 		const at = placement.durableIds.get(parentId);
 		const home = placement.home.get(parentId);
