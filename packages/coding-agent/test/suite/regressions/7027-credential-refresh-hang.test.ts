@@ -186,10 +186,10 @@ describe("post-login model discovery", () => {
 	}
 
 	it.each([
-		{ models: ["fast", "balanced"], selected: "balanced" },
+		{ models: ["fast", "gemini-4-neon"], selected: "gemini-4-neon" },
 		{ models: ["fast", "powerful"], selected: "fast" },
 	])("selects $selected from the refreshed catalog $models", async ({ models, selected }) => {
-		expect(defaultModelPerProvider.radius).toBe("balanced");
+		expect(defaultModelPerProvider.radius).toBe("gemini-4-neon");
 		const login = await startLogin();
 		await login.discover(models);
 		expect(login.setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "radius", id: selected }), {
@@ -208,7 +208,7 @@ describe("post-login model discovery", () => {
 	it("preserves a model selected during refresh", async () => {
 		const login = await startLogin();
 		login.currentModel.mockReturnValue(harness!.getModel());
-		await login.discover(["fast", "balanced"]);
+		await login.discover(["fast", "gemini-4-neon"]);
 		expect(login.setModel).not.toHaveBeenCalled();
 		expect(login.showError).not.toHaveBeenCalled();
 	});
