@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
 import { getBuiltinModel } from "../src/providers/all.ts";
+import { historicalZaiModels } from "./catalog-fixture.ts";
+
+const historical = historicalZaiModels();
 
 it("exposes the vision-capable GLM Flash on the China Coding Plan catalog", () => {
 	const model = getBuiltinModel("zai-coding-cn", "glm-5.3-flash");
@@ -23,7 +26,7 @@ it("exposes the vision-capable GLM Flash on the China Coding Plan catalog", () =
 });
 
 it("uses API-equivalent reference costs for Coding Plan models", () => {
-	expect(getBuiltinModel("zai", "glm-5.2").cost).toEqual({
+	expect(historical["glm-5.2"].cost).toEqual({
 		input: 1.4,
 		output: 4.4,
 		cacheRead: 0.26,
@@ -43,6 +46,6 @@ it("keeps zero costs for Coding Plan models without a matching API price", () =>
 	const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 	for (const id of ["glm-5.2-highspeed", "glm-5.3-highspeed"] as const) {
-		expect(getBuiltinModel("zai", id).cost).toEqual(zeroCost);
+		expect(historical[id].cost).toEqual(zeroCost);
 	}
 });

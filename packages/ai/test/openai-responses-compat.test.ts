@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Model } from "../src/types.ts";
+import { generateCatalogFixture } from "./catalog-fixture.ts";
 
 type CapturedHeaders = Headers | string[][] | Record<string, string | readonly string[]> | undefined;
 
@@ -297,42 +298,60 @@ describe("openai-responses provider defaults", () => {
 		});
 	});
 
-	it.each(["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"] as const)(
-		"omits reasoning effort for OpenAI %s when off is unsupported",
-		async (modelId) => {
-			const model = getModel("openai", modelId);
-			let capturedPayload: unknown;
+	const legacy = (values: string[]) => ({
+		tool_call: true,
+		reasoning: true,
+		reasoning_options: [{ type: "effort", values }],
+	});
+	const gpt5 = legacy(["minimal", "low", "medium", "high"]);
+	const historical = generateCatalogFixture("openai", {
+		"gpt-5": gpt5,
+		"gpt-5-mini": gpt5,
+		"gpt-5-nano": gpt5,
+		"gpt-5-pro": legacy(["high"]),
+	});
+	it.each([
+		historical["gpt-5"],
+		historical["gpt-5-mini"],
+		historical["gpt-5-nano"],
+		historical["gpt-5-pro"],
+		getModel("openai", "gpt-5.2-pro"),
+		getModel("openai", "gpt-5.4-pro"),
+		getModel("openai", "gpt-5.5-pro"),
+	])("omits reasoning effort for OpenAI $id when off is unsupported", async (candidate) => {
+		expect(candidate.api).toBe("openai-responses");
+		const model = candidate as Model<"openai-responses">;
+		let capturedPayload: unknown;
 
-			vi.spyOn(globalThis, "fetch").mockResolvedValue(
-				new Response("data: [DONE]\n\n", {
-					status: 200,
-					headers: { "content-type": "text/event-stream" },
-				}),
-			);
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response("data: [DONE]\n\n", {
+				status: 200,
+				headers: { "content-type": "text/event-stream" },
+			}),
+		);
 
-			const stream = streamOpenAIResponses(
-				model,
-				normalizeContext({
-					systemPrompt: "sys",
-					messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
-				}),
-				{
-					apiKey: "test-key",
-					onPayload: (payload) => {
-						capturedPayload = payload;
-					},
+		const stream = streamOpenAIResponses(
+			model,
+			normalizeContext({
+				systemPrompt: "sys",
+				messages: [{ role: "user", content: "hi", timestamp: Date.now() }],
+			}),
+			{
+				apiKey: "test-key",
+				onPayload: (payload) => {
+					capturedPayload = payload;
 				},
-			);
+			},
+		);
 
-			for await (const event of stream) {
-				if (event.type === "done" || event.type === "error") break;
-			}
+		for await (const event of stream) {
+			if (event.type === "done" || event.type === "error") break;
+		}
 
-			expect(capturedPayload).not.toMatchObject({
-				reasoning: expect.anything(),
-			});
-		},
-	);
+		expect(capturedPayload).not.toMatchObject({
+			reasoning: expect.anything(),
+		});
+	});
 
 	it("sets cache-affinity headers for official OpenAI Responses requests with a sessionId", async () => {
 		const captured = await captureOpenAIResponseHeaders({ sessionId: "session-123" });

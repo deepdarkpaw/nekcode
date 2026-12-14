@@ -34,6 +34,7 @@ import type {
 } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { generateCatalogFixture } from "./catalog-fixture.ts";
 
 function fakeAuthContext(env: Record<string, string>, files: string[] = []): AuthContext {
 	return {
@@ -79,7 +80,7 @@ describe("builtin providers", () => {
 			expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
+		expect(getBuiltinModel("radius", "claude-haiku-4-5")).toMatchObject({
 			api: "pi-messages",
 			provider: "radius",
 		});
@@ -184,7 +185,6 @@ describe("builtin providers", () => {
 			["github-copilot", "gpt-5.6-sol"],
 			["github-copilot", "claude-opus-5.5"],
 			["github-copilot", "claude-opus-4.8"],
-			["github-copilot", "kimi-k3"],
 			["deepseek", "deepseek-v4-pro"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const;
@@ -238,7 +238,9 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
+		const copilotKimi = generateCatalogFixture("github-copilot", { "kimi-k3": { tool_call: true } })["kimi-k3"];
+		expect(copilotKimi.compat).toHaveProperty("supportsMidConvoSystemMessages", true);
+		expect(copilotKimi.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);

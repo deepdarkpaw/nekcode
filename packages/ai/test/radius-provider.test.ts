@@ -10,8 +10,8 @@ function radiusConfig(): RadiusGatewayConfig {
 		baseUrl: "https://radius.example/v1",
 		models: [
 			{
-				id: "balanced",
-				name: "Fresh Balanced",
+				id: "claude-haiku-4-5",
+				name: "Fresh Haiku",
 				reasoning: true,
 				input: ["text"],
 				cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
@@ -40,7 +40,7 @@ describe("Radius provider catalogs", () => {
 		const provider = radiusProvider();
 		expect(provider.getModels().length).toBeGreaterThan(0);
 		expect(provider.getModels()).toContainEqual(
-			expect.objectContaining({ id: "balanced", provider: "radius", api: "pi-messages" }),
+			expect.objectContaining({ id: "claude-haiku-4-5", provider: "radius", api: "pi-messages" }),
 		);
 	});
 
@@ -64,8 +64,8 @@ describe("Radius provider catalogs", () => {
 		const result = await models.refresh({ providers: ["radius"] });
 
 		expect(result.errors).toEqual(new Map());
-		expect(models.getModel("radius", "balanced")).toMatchObject({
-			name: "Fresh Balanced",
+		expect(models.getModel("radius", "claude-haiku-4-5")).toMatchObject({
+			name: "Fresh Haiku",
 			baseUrl: "https://radius.example/v1",
 			contextWindow: 424242,
 		});
@@ -84,7 +84,7 @@ describe("Radius provider catalogs", () => {
 
 		await models.refresh({ providers: ["radius"], allowNetwork: false });
 
-		expect(models.getModel("radius", "balanced")?.name).toBe("Fresh Balanced");
+		expect(models.getModel("radius", "claude-haiku-4-5")?.name).toBe("Fresh Haiku");
 		expect(models.getModel("radius", "organization-only")).toBeDefined();
 	});
 });
