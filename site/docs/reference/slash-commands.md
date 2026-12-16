@@ -9,6 +9,7 @@
 | `/settings` | 打开设置 |
 | `/model [服务商/模型]` | 选择模型；带参数时直接切换 |
 | `/thinking [等级]` | 设置思考等级 |
+| `/fast [on\|off\|status]` | 切换当前模型的[付费加速](/guide/models#fast)，或查看上次请求和服务端回报 |
 | `/scoped-models` | 设置 `Ctrl+P` 循环使用的模型 |
 | `/login [服务商]` | 添加服务商认证 |
 | `/logout` | 删除服务商认证 |

@@ -51,6 +51,7 @@ export function buildBaseOptions(
 	const samplingParams = resolveSamplingParams(model, options?.reasoning ?? "off", options?.samplingParams);
 	return {
 		temperature: options?.temperature,
+		fastMode: options?.fastMode,
 		samplingParams,
 		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
 		signal: options?.signal,

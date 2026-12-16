@@ -10,6 +10,7 @@ import type {
 	BetaRawMessageStreamEvent as RawMessageStreamEvent,
 	BetaRefusalStopDetails as RefusalStopDetails,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
+import { needsFastModeBeta, supportsFastMode } from "../fast-mode.ts";
 import { calculateCost } from "../models.ts";
 import type {
 	Api,
@@ -188,6 +189,7 @@ export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
+const FAST_MODE_BETA = "fast-mode-2026-02-01";
 const FINE_GRAINED_TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14";
 const INTERLEAVED_THINKING_BETA = "interleaved-thinking-2025-05-14";
 const SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
@@ -230,6 +232,8 @@ function getAnthropicCompat(model: Model<"anthropic-messages">) {
 }
 
 export interface AnthropicOptions extends StreamOptions {
+	/** Explicit Messages API speed. Takes precedence over the portable Fast switch. */
+	speed?: "standard" | "fast";
 	/**
 	 * Enable extended thinking.
 	 * For adaptive thinking models: the model decides when/how much to think.
@@ -492,6 +496,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 							signal: options?.signal,
 						},
 					);
+					if (params.speed === "fast") output.usage.requestedSpeed = "fast";
 					break;
 				} catch (error) {
 					if (
@@ -539,6 +544,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
 					// Capture initial token usage from message_start event
 					// This ensures we have input token counts even if the stream is aborted early
+					const speed = event.message.usage.speed;
+					if (speed === "fast" || speed === "standard") output.usage.speed = speed;
 					output.usage.input = event.message.usage.input_tokens || 0;
 					output.usage.output = event.message.usage.output_tokens || 0;
 					output.usage.cacheRead = event.message.usage.cache_read_input_tokens || 0;
@@ -696,6 +703,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					// Only update usage fields if present (not null).
 					// Preserves input_tokens from message_start when proxies omit it in message_delta.
 					if (event.usage) {
+						if ("speed" in event.usage && (event.usage.speed === "fast" || event.usage.speed === "standard")) {
+							output.usage.speed = event.usage.speed;
+						}
 						if (event.usage.input_tokens != null) {
 							output.usage.input = event.usage.input_tokens;
 						}
@@ -943,14 +953,14 @@ function getBetaFeatures(
 	isOAuthToken: boolean,
 	nativeToolChanges: boolean,
 	options?: AnthropicOptions,
-): NonNullable<MessageCreateParamsStreaming["betas"]> {
+): NonNullable<MessageCreateParamsStreaming["betas"]> | null {
 	let configuredFeatures: string | null | undefined;
 	for (const headers of [model.headers, options?.headers]) {
 		for (const [name, value] of Object.entries(headers ?? {})) {
 			if (name.toLowerCase() === "anthropic-beta") configuredFeatures = value;
 		}
 	}
-	if (configuredFeatures === null) return [];
+	if (configuredFeatures === null) return null;
 	if (configuredFeatures !== undefined) {
 		return [
 			...new Set(
@@ -1028,7 +1038,16 @@ function buildParams(
 	);
 	const activeEffort = options?.effort ?? "high";
 	const betaFeatures = getBetaFeatures(model, context, isOAuthToken, nativeToolChanges, options);
+	const speed = options?.speed ?? (options?.fastMode ? "fast" : undefined);
+	if (speed === "fast") {
+		if (!supportsFastMode(model)) throw new Error(`Fast mode is not supported by ${model.id}`);
+		if (needsFastModeBeta(model.id)) {
+			if (!betaFeatures) throw new Error(`Fast mode for ${model.id} requires anthropic-beta: ${FAST_MODE_BETA}`);
+			if (!betaFeatures.includes(FAST_MODE_BETA)) betaFeatures.push(FAST_MODE_BETA);
+		}
+	}
 	const params: MessageCreateParamsStreaming = {
+		...(speed && { speed }),
 		model: model.id,
 		messages:
 			model.compat?.supportsMidConvoEffort === true
@@ -1036,7 +1055,7 @@ function buildParams(
 				: converted.messages,
 		max_tokens: options?.maxTokens ?? model.maxTokens,
 		stream: true,
-		...(betaFeatures.length > 0 ? { betas: betaFeatures } : {}),
+		...(betaFeatures?.length ? { betas: betaFeatures } : {}),
 	};
 
 	// For OAuth tokens, we MUST include Claude Code identity

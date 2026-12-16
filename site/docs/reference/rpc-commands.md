@@ -17,6 +17,7 @@
 | [`set_model`](#set-model) | 切换模型 |
 | [`cycle_model`](#cycle-model) | 切换到下一个模型 |
 | [`get_available_models`](#get-available-models) | 列出可用模型 |
+| [`set_fast_mode`](#set-fast-mode) | 设置当前模型的 Fast 加速 |
 | [`set_thinking_level`](#set-thinking-level) | 设置思考等级 |
 | [`cycle_thinking_level`](#cycle-thinking-level) | 循环切换思考等级 |
 | [`get_available_thinking_levels`](#get-available-thinking-levels) | 列出当前模型支持的思考等级 |
@@ -150,6 +151,7 @@
   "data": {
     "model": {},
     "thinkingLevel": "medium",
+    "fastMode": false,
     "isStreaming": false,
     "isCompacting": false,
     "steeringMode": "all",
@@ -195,6 +197,14 @@
 ### get_available_models {#get-available-models}
 
 返回 `data.models`，是完整模型对象的数组。
+
+### set_fast_mode {#set-fast-mode}
+
+```json
+{"type": "set_fast_mode", "enabled": true}
+```
+
+为当前模型持久化[付费加速](/guide/models#fast)设置，`enabled` 必须是布尔值。`get_state` 的 `fastMode` 表示开关；助手消息的 `usage.requestedSpeed` 表示非标准请求档位，`usage.speed` 表示服务端确认的档位，未确认时省略。
 
 ## 思考等级
 

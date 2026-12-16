@@ -9,8 +9,12 @@ import type { SettingsManager } from "../settings-manager.ts";
  * Each entry point keeps its own defaults and override order; these only map settings and extension events.
  */
 
-/** Provider timeouts and retries from settings; an HTTP idle timeout of 0 means none. */
-export function providerRequestSettings(settings: SettingsManager): {
+/** Model preferences, timeouts and retries. Read at dispatch so model switches need no state synchronization. */
+export function providerRequestSettings(
+	settings: SettingsManager,
+	model: Model<Api>,
+): {
+	fastMode: boolean;
 	timeoutMs: number;
 	websocketConnectTimeoutMs: number | undefined;
 	maxRetries: number | undefined;
@@ -19,6 +23,7 @@ export function providerRequestSettings(settings: SettingsManager): {
 	const retry = settings.getProviderRetrySettings();
 	const idleTimeoutMs = settings.getHttpIdleTimeoutMs();
 	return {
+		fastMode: settings.getModelFastMode(model),
 		timeoutMs: retry.timeoutMs ?? (idleTimeoutMs === 0 ? 2147483647 : idleTimeoutMs),
 		websocketConnectTimeoutMs: settings.getWebSocketConnectTimeoutMs(),
 		maxRetries: retry.maxRetries,

@@ -18,6 +18,7 @@ import type {
 	CredentialStore,
 	ProviderAuth,
 } from "./auth/types.ts";
+import { speedCostMultiplier } from "./fast-mode.ts";
 import { InMemoryModelsStore, type ModelsStore, type ModelsStoreEntry } from "./models-store.ts";
 import type {
 	AnyModel,
@@ -1227,10 +1228,11 @@ export function calculateCost(model: AnyModel, usage: Usage): Usage["cost"] {
 	// Anthropic charges 2x base input for 1h cache writes.
 	const longWrite = usage.cacheWrite1h ?? 0;
 	const shortWrite = usage.cacheWrite - longWrite;
-	usage.cost.input = (rates.input / 1000000) * usage.input;
-	usage.cost.output = (rates.output / 1000000) * usage.output;
-	usage.cost.cacheRead = (rates.cacheRead / 1000000) * usage.cacheRead;
-	usage.cost.cacheWrite = (rates.cacheWrite * shortWrite + rates.input * 2 * longWrite) / 1000000;
+	const multiplier = speedCostMultiplier(model.id, usage);
+	usage.cost.input = (rates.input / 1000000) * usage.input * multiplier;
+	usage.cost.output = (rates.output / 1000000) * usage.output * multiplier;
+	usage.cost.cacheRead = (rates.cacheRead / 1000000) * usage.cacheRead * multiplier;
+	usage.cost.cacheWrite = ((rates.cacheWrite * shortWrite + rates.input * 2 * longWrite) / 1000000) * multiplier;
 	usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 	return usage.cost;
 }

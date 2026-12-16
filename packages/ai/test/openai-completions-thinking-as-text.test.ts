@@ -23,6 +23,7 @@ const emptyUsage: Usage = {
 };
 
 const compat = {
+	supportsFastMode: false,
 	supportsStore: true,
 	supportsDeveloperRole: true,
 	supportsReasoningEffort: true,

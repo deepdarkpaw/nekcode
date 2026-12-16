@@ -150,12 +150,15 @@ describe("cache warming", () => {
 		const signal = new AbortController().signal;
 		const transformHeaders = async () => ({});
 
-		warmer.start(request(adaptiveModel, { reasoning: "high", signal, sessionId: "s", transformHeaders }), current);
+		warmer.start(
+			request(adaptiveModel, { reasoning: "high", fastMode: true, signal, sessionId: "s", transformHeaders }),
+			current,
+		);
 		await vi.advanceTimersByTimeAsync(270_000);
 
 		expect(calls[0]).toMatchObject({
 			model: adaptiveModel,
-			options: { reasoning: "high", sessionId: "s", transformHeaders, maxTokens: 1, maxRetries: 0 },
+			options: { reasoning: "high", fastMode: false, sessionId: "s", transformHeaders, maxTokens: 1, maxRetries: 0 },
 		});
 		expect(calls[0].options?.signal).not.toBe(signal);
 		expect(events[0]).toMatchObject({

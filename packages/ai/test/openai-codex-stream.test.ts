@@ -2,7 +2,6 @@ import { mkdtempSync } from "node:fs";
 import { arch, platform, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1175,10 +1174,12 @@ describe("openai-codex streaming", () => {
 
 			const result = await streamOpenAICodexResponses(model, context, {
 				apiKey: token,
-				serviceTier: serviceTier as unknown as ResponseCreateParamsStreaming["service_tier"],
+				serviceTier,
 				transport: "sse",
 			}).result();
 
+			expect(result.usage.requestedSpeed).toBe(serviceTier === "flex" ? "flex" : "fast");
+			expect(result.usage.speed).toBeUndefined();
 			expect(result.usage.cost.input).toBe(1 * multiplier);
 			expect(result.usage.cost.output).toBe(2 * multiplier);
 			expect(result.usage.cost.total).toBe(3 * multiplier);
@@ -1369,14 +1370,14 @@ describe("openai-codex streaming", () => {
 		vi.stubGlobal("WebSocket", MockWebSocket);
 
 		const model: Model<"openai-codex-responses"> = {
-			id: "gpt-5.1-codex",
-			name: "GPT-5.1 Codex",
+			id: "gpt-5.5",
+			name: "GPT-5.5",
 			api: "openai-codex-responses",
 			provider: "openai-codex",
 			baseUrl: "https://chatgpt.com/backend-api",
 			reasoning: true,
 			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			cost: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 400000,
 			maxTokens: 128000,
 		};
@@ -1387,6 +1388,7 @@ describe("openai-codex streaming", () => {
 
 		const result = await streamSimpleOpenAICodexResponses(model, context, {
 			apiKey: token,
+			fastMode: true,
 			sessionId: "session-auto",
 			transport: "auto",
 			onProviderStreamEvent: (event, eventModel) => {
@@ -1397,6 +1399,9 @@ describe("openai-codex streaming", () => {
 
 		expect(result.endTurn).toBe(false);
 		expect(sentBodies).toHaveLength(1);
+		expect(sentBodies[0]).toMatchObject({ service_tier: "priority" });
+		expect(result.usage.requestedSpeed).toBe("fast");
+		expect(result.usage.cost.input).toBeCloseTo(0.0000125, 10);
 		expect(providerEvents.map((event) => (event as { type?: string }).type)).toEqual([
 			"response.output_item.added",
 			"response.content_part.added",

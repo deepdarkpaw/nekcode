@@ -27,6 +27,7 @@ function createSession(options: {
 	provider?: string;
 	reasoning?: boolean;
 	thinkingLevel?: string;
+	fastMode?: boolean;
 	usage?: AssistantUsage;
 	branchUsage?: AssistantUsage;
 	compactionUsage?: AssistantUsage;
@@ -71,6 +72,7 @@ function createSession(options: {
 	}
 
 	const session = {
+		fastMode: options.fastMode,
 		state: {
 			model: {
 				id: options.modelId ?? "test-model",
@@ -128,6 +130,22 @@ describe("formatCwdForFooter", () => {
 describe("FooterComponent width handling", () => {
 	beforeAll(() => {
 		initTheme(undefined, false);
+	});
+
+	it("shows the Fast preference alongside thinking without overflowing narrow terminals", () => {
+		const session = createSession({
+			sessionName: "",
+			modelId: "gpt-5.5",
+			reasoning: true,
+			thinkingLevel: "high",
+			fastMode: true,
+		});
+		const footer = new FooterComponent(session, createFooterData(2));
+		expect(stripAnsi(footer.render(120)[1])).toContain("⚡ Fast • gpt-5.5 • high");
+		for (const width of [18, 25, 32, 40, 80])
+			expect(visibleWidth(footer.render(width)[1])).toBeLessThanOrEqual(width);
+		footer.setSession(createSession({ sessionName: "" }));
+		expect(stripAnsi(footer.render(120)[1])).not.toContain("Fast");
 	});
 
 	it("keeps all lines within width for wide session names", () => {

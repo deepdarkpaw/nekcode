@@ -11,6 +11,7 @@ import type {
 	ChatCompletionSystemMessageParam,
 	ChatCompletionToolMessageParam,
 } from "openai/resources/chat/completions.js";
+import { supportsFastMode } from "../fast-mode.ts";
 import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	AssistantMessage,
@@ -63,6 +64,7 @@ import {
 } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
+import { type OpenAIServiceTier, openAIServiceTier, recordOpenAISpeed } from "./openai-service-tier.ts";
 import {
 	buildBaseOptions,
 	clampThinkingBudgetToAnswerRoom,
@@ -153,6 +155,7 @@ function isOpenAIReasoningDetail(detail: unknown): detail is OpenAIReasoningDeta
 }
 
 export interface OpenAICompletionsOptions extends StreamOptions {
+	serviceTier?: OpenAIServiceTier;
 	toolChoice?: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Token budgets per thinking level. Used when `compat.thinkingTokenBudgetField` or `compat.supportsThinkingTokenBudget` is set, or by `{ "$var": "thinking.budget" }`. */
@@ -575,6 +578,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				return block;
 			};
 
+			// Some compatible servers omit usage entirely or send it separately from the tier.
+			recordOpenAISpeed(output.usage, model.api, params.service_tier);
+			let reportedTier: string | undefined;
 			for await (const chunk of openaiStream) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				if (!chunk || typeof chunk !== "object") continue;
@@ -585,18 +591,16 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
 					output.responseModel ||= chunk.model;
 				}
-				if (chunk.usage) {
-					output.usage = parseChunkUsage(chunk.usage, model);
-				}
-
 				const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-				if (!choice) continue;
-
-				// Fallback: some providers (e.g., Moonshot) return usage
-				// in choice.usage instead of the standard chunk.usage
-				if (!chunk.usage && (choice as any).usage) {
-					output.usage = parseChunkUsage((choice as any).usage, model);
+				// Some providers (e.g., Moonshot) return usage in choice.usage.
+				const usage = chunk.usage ?? (choice as any)?.usage;
+				if (usage || (chunk.service_tier && chunk.service_tier !== reportedTier)) {
+					reportedTier = chunk.service_tier ?? reportedTier;
+					if (usage) output.usage = parseChunkUsage(usage);
+					recordOpenAISpeed(output.usage, model.api, params.service_tier, reportedTier);
+					calculateCost(model, output.usage);
 				}
+				if (!choice) continue;
 
 				if (choice.finish_reason) {
 					output.rawStopReason = choice.finish_reason;
@@ -1015,6 +1019,9 @@ function buildParams(
 			(params as any).providerOptions = { gateway: gatewayOptions };
 		}
 	}
+
+	const serviceTier = openAIServiceTier(compat.supportsFastMode, options);
+	if (serviceTier !== undefined) params.service_tier = serviceTier;
 
 	// Last so model and request sampling parameters override named request fields.
 	const samplingParams = resolveSamplingParams(model, options?.reasoningEffort ?? "off", options?.samplingParams);
@@ -1533,18 +1540,15 @@ function convertTools(
 	});
 }
 
-function parseChunkUsage(
-	rawUsage: {
-		prompt_tokens?: number;
-		completion_tokens?: number;
-		cached_tokens?: number;
-		prompt_cache_hit_tokens?: number;
-		prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
-		completion_tokens_details?: { reasoning_tokens?: number };
-		reasoning_tokens?: number;
-	},
-	model: Model<"openai-completions">,
-): AssistantMessage["usage"] {
+function parseChunkUsage(rawUsage: {
+	prompt_tokens?: number;
+	completion_tokens?: number;
+	cached_tokens?: number;
+	prompt_cache_hit_tokens?: number;
+	prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+	completion_tokens_details?: { reasoning_tokens?: number };
+	reasoning_tokens?: number;
+}): AssistantMessage["usage"] {
 	const promptTokens = rawUsage.prompt_tokens || 0;
 	const cacheReadTokens =
 		rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
@@ -1564,7 +1568,7 @@ function parseChunkUsage(
 	const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
 	// OpenAI completion_tokens already includes reasoning_tokens.
 	const outputTokens = rawUsage.completion_tokens || 0;
-	const usage: AssistantMessage["usage"] = {
+	return {
 		input,
 		output: outputTokens,
 		cacheRead: cacheReadTokens,
@@ -1573,8 +1577,6 @@ function parseChunkUsage(
 		totalTokens: input + outputTokens + cacheReadTokens + cacheWriteTokens,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
-	calculateCost(model, usage);
-	return usage;
 }
 
 function mapStopReason(reason: ChatCompletionChunk.Choice["finish_reason"] | string): {
@@ -1658,6 +1660,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 	const cacheControlFormat = provider === "openrouter" && model.id.startsWith("anthropic/") ? "anthropic" : undefined;
 
 	return {
+		supportsFastMode: supportsFastMode(model),
 		supportsStore: !isNonStandard,
 		supportsDeveloperRole: isOpenRouterDeveloperRoleModel || (!isNonStandard && !isOpenRouter),
 		supportsReasoningEffort:
@@ -1715,6 +1718,7 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
 	if (!model.compat) return detected;
 
 	return {
+		supportsFastMode: detected.supportsFastMode,
 		supportsStore: model.compat.supportsStore ?? detected.supportsStore,
 		supportsDeveloperRole: model.compat.supportsDeveloperRole ?? detected.supportsDeveloperRole,
 		supportsReasoningEffort: model.compat.supportsReasoningEffort ?? detected.supportsReasoningEffort,

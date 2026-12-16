@@ -44,11 +44,11 @@ export function createHostModels(deps: HostModelsDeps): HookedModels {
 			transformProviderHeaders(deps.extensionRunner(), deps.settingsManager, model, headers),
 		afterResponse: (response) => emitProviderResponse(deps.extensionRunner(), response),
 		streamEvent: (data, model) => emitProviderStreamEvent(deps.extensionRunner(), data, model),
-		requestOptions: (_model): ModelsSimpleStreamOptions => ({
+		requestOptions: (model): ModelsSimpleStreamOptions => ({
 			sessionId: deps.sessionId(),
 			// Pi's loop passed the agent's transport; the settings UI and SDK users set `agent.transport`.
 			transport: deps.transport(),
-			...providerRequestSettings(deps.settingsManager),
+			...providerRequestSettings(deps.settingsManager, model),
 			...deps.settingsManager.getThinkingBudgets(),
 		}),
 		beforeStream: (model, context, options) => {

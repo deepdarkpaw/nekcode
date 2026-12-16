@@ -332,6 +332,8 @@ export class CacheWarmer {
 			const message = await this.models
 				.streamSimple(run.model, run.context, {
 					...run.options,
+					// Background warming has no latency benefit from premium inference.
+					fastMode: false,
 					maxTokens: 1,
 					maxRetries: 0,
 					signal: run.controller.signal,

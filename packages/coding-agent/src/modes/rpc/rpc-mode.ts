@@ -485,6 +485,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				const state: RpcSessionState = {
 					model: session.model,
 					thinkingLevel: session.thinkingLevel,
+					fastMode: session.fastMode,
 					isStreaming: session.isStreaming,
 					isCompacting: session.isCompacting,
 					steeringMode: session.steeringMode,
@@ -524,6 +525,12 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			case "get_available_models": {
 				const models = session.modelRuntime.getAvailableSnapshot();
 				return success(id, "get_available_models", { models });
+			}
+
+			case "set_fast_mode": {
+				if (typeof command.enabled !== "boolean") return error(id, command.type, "enabled must be a boolean");
+				session.setFastMode(command.enabled);
+				return success(id, command.type);
 			}
 
 			// =================================================================

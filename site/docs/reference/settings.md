@@ -35,6 +35,7 @@ nek 独有功能（Plan、Todo、子代理）的配置不在这里，而在 [nek
 | `defaultModel` | string | 自动 | 启动时的模型 ID |
 | `defaultThinkingLevel` | `"off"` \| `"minimal"` \| `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | `"medium"` | 启动时的思考等级 |
 | `modelThinkingLevels` | object | 无 | 按模型设置启动思考等级，键为精确的 `服务商/模型ID` |
+| `modelFastModes` | object | 关闭 | [Fast 加速](/guide/models#fast)，例如 `{ "openai/gpt-5.5": true }`。只读取用户设置，项目设置不能开启付费加速 |
 | `thinkingBudgets` | object | 内置值 | `minimal`、`low`、`medium`、`high` 各等级的 token 预算 |
 | `enabledModels` | `string[]` | 全部可用模型 | 启动选择和 `Ctrl+P` 循环使用的模型模式，格式同 `--models` |
 | `hideThinkingBlock` | boolean | `false` | 在对话中隐藏思考内容 |

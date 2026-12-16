@@ -196,6 +196,8 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Adapter support is explicit; unsupported adapters do not invoke it.
 	 */
 	onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/** Opt in to premium inference on supported models, independently of reasoning effort. */
+	fastMode?: boolean;
 	temperature?: number;
 	/**
 	 * Arbitrary sampling parameters merged into the request body as-is, after the named request
@@ -423,6 +425,10 @@ export interface ToolCall {
 }
 
 export interface Usage {
+	/** Non-standard speed sent on the wire after request hooks, not proof of service. */
+	requestedSpeed?: "fast" | "flex";
+	/** Speed reported by the provider. Absent when unconfirmed. */
+	speed?: "standard" | "fast" | "flex";
 	input: number;
 	output: number;
 	cacheRead: number;
@@ -768,6 +774,8 @@ export type AssistantMessageEvent =
  * Use this to override URL-based auto-detection for custom providers.
  */
 export interface OpenAICompletionsCompat {
+	/** Override Fast mode detection for a gateway or aliased model. Does not enable Fast by itself. */
+	supportsFastMode?: boolean;
 	/** Whether the provider supports the `store` field. Default: auto-detected from URL. */
 	supportsStore?: boolean;
 	/** Whether the provider supports the `developer` role (vs `system`). Default: auto-detected from URL. */
@@ -850,6 +858,8 @@ export interface OpenAICompletionsCompat {
 
 /** Compatibility settings for OpenAI Responses APIs. */
 export interface OpenAIResponsesCompat {
+	/** Override Fast mode detection for a gateway or aliased model. Does not enable Fast by itself. */
+	supportsFastMode?: boolean;
 	/** Whether the provider supports the `developer` role (vs `system`). Default: true. */
 	supportsDeveloperRole?: boolean;
 	/** Whether the exact model accepts developer or system messages after the conversation has started. When false, later system messages are folded into the leading system message. Default: false; the generated model catalog enables it for verified models. */
@@ -876,6 +886,8 @@ export interface OpenAIResponsesCompat {
 
 /** Compatibility settings for Anthropic Messages-compatible APIs. */
 export interface AnthropicMessagesCompat {
+	/** Override Fast mode detection for a gateway or aliased model. Does not enable Fast by itself. */
+	supportsFastMode?: boolean;
 	/**
 	 * Whether the provider accepts per-tool `eager_input_streaming`.
 	 * When false, the Anthropic provider omits `tools[].eager_input_streaming`

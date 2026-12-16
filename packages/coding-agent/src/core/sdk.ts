@@ -323,10 +323,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		requestModel: Model<any>,
 		options: ModelsSimpleStreamOptions = {},
 	): ModelsSimpleStreamOptions => {
-		const settings = providerRequestSettings(settingsManager);
+		const settings = providerRequestSettings(settingsManager, requestModel);
 		const headerRunner = extensionRunnerRef.current;
 		return {
 			...options,
+			fastMode: options.fastMode ?? settings.fastMode,
 			timeoutMs: options.timeoutMs ?? settings.timeoutMs,
 			websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settings.websocketConnectTimeoutMs,
 			maxRetries: options.maxRetries ?? settings.maxRetries,

@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
+import { type Api, type Model, supportsFastMode } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { join } from "path";
@@ -509,6 +509,20 @@ export class SettingsManager {
 			delete this.globalSettings.modelThinkingLevels;
 		}
 		this.markModified("modelThinkingLevels");
+		this.save();
+	}
+
+	/** Only the user's own settings may opt a model into premium pricing, never a project checkout. */
+	getModelFastMode(model: Model<Api>): boolean {
+		return this.globalSettings.modelFastModes?.[`${model.provider}/${model.id}`] === true && supportsFastMode(model);
+	}
+
+	setModelFastMode(model: Model<Api>, enabled: boolean): void {
+		const key = `${model.provider}/${model.id}`;
+		if (enabled && !supportsFastMode(model)) throw new Error(`Fast mode is not supported for ${key}`);
+		this.globalSettings.modelFastModes ??= {};
+		this.globalSettings.modelFastModes[key] = enabled;
+		this.markModified("modelFastModes", key);
 		this.save();
 	}
 

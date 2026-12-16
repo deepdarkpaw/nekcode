@@ -1376,6 +1376,7 @@ describe("openai-completions tool_choice", () => {
 			}),
 			{
 				...model.compat,
+				supportsFastMode: false,
 				supportsStore: false,
 				supportsDeveloperRole: false,
 				supportsReasoningEffort: true,

@@ -87,6 +87,17 @@ Mistral 默认等待响应头 60 秒。收到响应头后，长时间推理不�
 
 输入框边框颜色表示当前思考等级。`Ctrl+T` 显示或隐藏对话里的思考内容。
 
+## Fast 加速模式 {#fast}
+
+在支持的模型上，输入 `/fast` 切换加速，或用 `/fast on`、`/fast off` 明确开关。**Fast 可能按更高价格计费，默认关闭**。它不改变模型 ID 和思考等级，也不会修改已经发出的请求。
+
+- 状态栏的 `⚡ Fast` 表示已开启请求加速。`/fast status` 分别显示当前设置、上次请求和服务端确认的速度；`unconfirmed` 表示没有可靠回报，不能据此认定已经加速。
+- 开关按精确的 `服务商/模型ID` 保存到用户的 `~/.nek/agent/settings.json`（`modelFastModes`）。切换模型时使用各自的设置。新建子代理同样按其实际模型读取，后台缓存预热不主动开启 Fast。
+- GPT 的 `openai-responses`、`openai-completions` 和 `openai-codex-responses` 使用 `service_tier: "priority"`。已有的 `samplingParams.service_tier` 和扩展仍可覆盖请求；如需仅由 `/fast` 控制，请移除手动指定的档位。
+- Claude 的 `anthropic-messages` 使用 `speed: "fast"`。Opus 5.5、Fable 5.2、Mythos 5.2 无需额外 Fast 请求头；Opus 5 预览版会追加 `fast-mode-2026-02-01`。不支持的模型不会自动换成其他模型。
+
+中转使用自定义模型别名时，可在 `models.json` 的模型 `compat` 里设置 `"supportsFastMode": true` 声明支持，或设为 `false` 禁用。这只控制开关是否可用，不会自动开启，也不会授予服务商权限。价格按模型基础费率和档位估算，服务端没有回报时按请求档位估算；实际收费以服务商为准。参见 [OpenAI Fast](https://developers.openai.com/api/docs/guides/fast-mode) 和 [Claude 快速模式](https://platform.claude.com/docs/zh-CN/build-with-claude/fast-mode)。
+
 ## 配置兼容接口 {#compatible-endpoint}
 
 接口使用的是 nek 已支持的 API 协议时，在 `~/.nek/agent/models.json` 里添加即可。大多数 Ollama、LM Studio、vLLM、SGLang 和各类中转都属于这种情况。

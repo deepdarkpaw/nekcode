@@ -265,6 +265,9 @@ export class FooterComponent implements Component {
 				thinkingLevel === "off" ? `${modelName} • thinking off` : `${modelName} • ${thinkingLevel}`;
 		}
 
+		// Show the preference, not an inferred billing tier. /fast status reports the last server response.
+		if (this.session.fastMode) rightSideWithoutProvider = `⚡ Fast • ${rightSideWithoutProvider}`;
+
 		// Prepend the provider in parentheses if there are multiple providers and there's enough room
 		let rightSide = rightSideWithoutProvider;
 		if (this.footerData.getAvailableProviderCount() > 1 && state.model) {

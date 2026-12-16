@@ -73,6 +73,7 @@
 |---|---|
 | `/model` | 切换模型 |
 | `/thinking` | 设置思考等级 |
+| `/fast` | 切换当前模型的[付费加速](/guide/models#fast)，不改变思考等级 |
 | `/login`、`/logout` | 添加或移除服务商凭据 |
 | `/settings` | 打开设置 |
 | `/plan`、`/agent` | 进入 Plan 模式、回到 Agent 模式 |

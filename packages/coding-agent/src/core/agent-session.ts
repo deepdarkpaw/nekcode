@@ -1623,6 +1623,23 @@ export class AgentSession {
 		return this.agent.state.model;
 	}
 
+	/** Whether subsequent requests for the current model will opt into Fast mode. */
+	get fastMode(): boolean {
+		return this.model !== undefined && this.settingsManager.getModelFastMode(this.model);
+	}
+
+	/** Persist a model-specific preference without changing the model, effort, or current stream. */
+	setFastMode(enabled: boolean): void {
+		if (!this.model) throw new Error("No model selected");
+		this.settingsManager.setModelFastMode(this.model, enabled);
+	}
+
+	/** Last response in this context, only if it belongs to the currently selected model. */
+	get lastModelUsage(): Usage | undefined {
+		const last = this._findLastAssistantMessage();
+		return last && last.provider === this.model?.provider && last.model === this.model.id ? last.usage : undefined;
+	}
+
 	/** Current thinking level */
 	get thinkingLevel(): ThinkingLevel {
 		return this.agent.state.thinkingLevel;

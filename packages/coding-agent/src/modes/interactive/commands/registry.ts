@@ -23,6 +23,8 @@ import {
 	sessionCommand,
 } from "../../shared/commands/info.ts";
 import {
+	fastArgumentCompletions,
+	fastCommand,
 	modelArgumentCompletions,
 	modelCommand,
 	scopedModelsCommand,
@@ -83,6 +85,7 @@ export const INTERACTIVE_COMMANDS: readonly InteractiveCommand[] = [
 	fromShared(scopedModelsCommand),
 	fromShared(modelCommand),
 	fromShared(thinkingCommand),
+	fromShared(fastCommand),
 	fromShared(exportCommand),
 	fromShared(importCommand),
 	fromShared(shareCommand),
@@ -142,11 +145,12 @@ export function runInteractiveCommand(host: InteractiveCommandHost, match: Inter
 	});
 }
 
-/** The built-in slash commands for autocomplete, with argument completions for /model, /thinking and /login. */
+/** The built-in slash commands and their argument completions. */
 export function builtinSlashCommandCompletions(session: AgentSession): SlashCommand[] {
 	const completions: Record<string, (prefix: string) => AutocompleteItem[] | null> = {
 		model: (prefix) => modelArgumentCompletions({ session }, prefix),
 		thinking: (prefix) => thinkingArgumentCompletions({ session }, prefix),
+		fast: fastArgumentCompletions,
 		login: (prefix) => loginArgumentCompletions({ session }, prefix),
 	};
 	return BUILTIN_SLASH_COMMANDS.map((command) => {

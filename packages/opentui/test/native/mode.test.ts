@@ -201,6 +201,7 @@ describe("command registry", () => {
 			"model",
 			"tree",
 			"thinking",
+			"fast",
 			"scoped-models",
 			"export",
 			"import",

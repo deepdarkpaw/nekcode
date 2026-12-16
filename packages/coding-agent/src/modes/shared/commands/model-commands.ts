@@ -1,10 +1,10 @@
 /**
- * Model and project commands with a selector: /model, /thinking, /scoped-models and /trust.
+ * Model and project commands: /model, /thinking, /fast, /scoped-models and /trust.
  * The behavior is the built-in TUI's; both frontends register these definitions.
  */
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, type Model, supportsFastMode } from "@earendil-works/pi-ai";
 import { type AutocompleteItem, fuzzyFilter } from "@earendil-works/pi-tui";
 import { APP_NAME } from "../../../config.ts";
 import { DEFAULT_THINKING_LEVEL } from "../../../core/defaults.ts";
@@ -197,6 +197,48 @@ function showThinkingSelector(ctx: CommandContext): void {
 		return { component: selector, focus: selector };
 	});
 }
+
+// --- /fast -----------------------------------------------------------------------------------------
+
+const FAST_ARGS = ["on", "off", "status"];
+
+export function fastArgumentCompletions(prefix: string): AutocompleteItem[] | null {
+	const matches = fuzzyFilter(FAST_ARGS, prefix, (arg) => arg);
+	return matches.length ? matches.map((value) => ({ value, label: value })) : null;
+}
+
+/** `/fast` toggles the model preference. Only the provider can confirm the speed of a response. */
+export const fastCommand: SharedCommand = {
+	name: "fast",
+	acceptsArgs: true,
+	clearEditor: "before",
+	run: (ctx, { args }) => {
+		const { session } = ctx;
+		const model = session.model;
+		if (!model) return ctx.showError("No model selected");
+		const action = args?.trim().toLowerCase();
+		if (action && !FAST_ARGS.includes(action)) return ctx.showError("Usage: /fast [on|off|status]");
+		if (action === "status") {
+			const state = !supportsFastMode(model) ? "unsupported" : session.fastMode ? "on" : "off";
+			const usage = session.lastModelUsage;
+			const last = usage
+				? `Last request: ${usage.requestedSpeed ?? "default"}; server: ${usage.speed ?? "unconfirmed"}.`
+				: "No response yet for this model.";
+			ctx.showStatus(`Fast mode: ${state} for ${modelId(model)}. ${last}`);
+			return;
+		}
+		try {
+			const enabled = action ? action === "on" : !session.fastMode;
+			session.setFastMode(enabled);
+			ctx.refreshChrome();
+			ctx.showStatus(
+				`Fast mode: ${enabled ? "on" : "off"} for ${modelId(model)}.${enabled ? " Premium rates may apply." : ""}`,
+			);
+		} catch (error) {
+			ctx.showError(errorText(error));
+		}
+	},
+};
 
 // --- /scoped-models --------------------------------------------------------------------------------
 

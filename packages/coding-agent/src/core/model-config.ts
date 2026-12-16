@@ -81,6 +81,7 @@ const ChatTemplateKwargVariableSchema = openObject({
 const ChatTemplateKwargSchema = union([ChatTemplateKwargScalarSchema, ChatTemplateKwargVariableSchema]);
 
 const OpenAICompletionsCompatSchema = openObject({
+	supportsFastMode: opt(bool()),
 	supportsStore: opt(bool()),
 	supportsDeveloperRole: opt(bool()),
 	supportsReasoningEffort: opt(bool()),
@@ -123,6 +124,7 @@ const OpenAICompletionsCompatSchema = openObject({
 });
 
 const OpenAIResponsesCompatSchema = openObject({
+	supportsFastMode: opt(bool()),
 	supportsDeveloperRole: opt(bool()),
 	sessionAffinityFormat: opt(
 		union([stringLiteral("openai"), stringLiteral("openai-nosession"), stringLiteral("openrouter")]),
@@ -170,6 +172,7 @@ const ModelInputLimitsSchema = openObject({
 });
 
 const AnthropicMessagesCompatSchema = openObject({
+	supportsFastMode: opt(bool()),
 	supportsEagerToolInputStreaming: opt(bool()),
 	supportsLongCacheRetention: opt(bool()),
 	sendSessionAffinityHeaders: opt(bool()),

@@ -296,6 +296,11 @@ export class RpcClient {
 		return this.getData<{ models: ModelInfo[] }>(response).models;
 	}
 
+	/** Persist the current model's premium inference preference. */
+	async setFastMode(enabled: boolean): Promise<void> {
+		await this.send({ type: "set_fast_mode", enabled });
+	}
+
 	/**
 	 * Set thinking level.
 	 */

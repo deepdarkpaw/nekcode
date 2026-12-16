@@ -6,6 +6,7 @@ import type {
 	ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
 
+import { supportsFastMode } from "../fast-mode.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
@@ -18,7 +19,6 @@ import type {
 	StreamFunction,
 	StreamOptions,
 	TranscriptContext,
-	Usage,
 } from "../types.ts";
 import { combineAbortSignals } from "../utils/abort-signals.ts";
 import {
@@ -49,6 +49,7 @@ import {
 	getResponsesToolSupport,
 	processResponsesStream,
 } from "./openai-responses-shared.ts";
+import { type OpenAIServiceTier, openAIServiceTier } from "./openai-service-tier.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 // ============================================================================
@@ -85,7 +86,7 @@ const CODEX_RESPONSE_STATUSES = new Set<CodexResponseStatus>([
 export interface OpenAICodexResponsesOptions extends StreamOptions {
 	reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	reasoningSummary?: "auto" | "concise" | "detailed" | "off" | "on" | null;
-	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
+	serviceTier?: OpenAIServiceTier;
 	textVerbosity?: "low" | "medium" | "high";
 	toolChoice?: "auto" | "none" | "required";
 }
@@ -482,7 +483,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				startEmitted = true;
 				stream.push({ type: "start", partial: output });
 			}
-			await processStream(response, output, stream, model, grammarToolInputProperties, options);
+			await processResponsesStream(
+				mapCodexEvents(parseSSE(response, options?.signal), output, model, options?.onProviderStreamEvent),
+				output,
+				stream,
+				model,
+				{ serviceTier: body.service_tier, grammarToolInputProperties },
+			);
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -585,9 +592,8 @@ function buildRequestBody(
 		body.temperature = options.temperature;
 	}
 
-	if (options?.serviceTier !== undefined) {
-		body.service_tier = options.serviceTier;
-	}
+	const serviceTier = openAIServiceTier(supportsFastMode(model), options);
+	if (serviceTier !== undefined) body.service_tier = serviceTier;
 
 	if (transcriptTools.requestTools.length > 0) {
 		body.tools = convertResponsesTools(transcriptTools.requestTools, {
@@ -617,51 +623,6 @@ function buildRequestBody(
 	return body;
 }
 
-function getServiceTierCostMultiplier(
-	model: Pick<Model<"openai-codex-responses">, "id">,
-	serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
-): number {
-	const serviceTierName = serviceTier as string;
-	switch (serviceTierName) {
-		case "flex":
-			return 0.5;
-		case "priority":
-		case "fast":
-			return model.id === "gpt-5.5" ? 2.5 : 2;
-		default:
-			return 1;
-	}
-}
-
-function applyServiceTierPricing(
-	usage: Usage,
-	serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
-	model: Pick<Model<"openai-codex-responses">, "id">,
-) {
-	const multiplier = getServiceTierCostMultiplier(model, serviceTier);
-	if (multiplier === 1) return;
-
-	usage.cost.input *= multiplier;
-	usage.cost.output *= multiplier;
-	usage.cost.cacheRead *= multiplier;
-	usage.cost.cacheWrite *= multiplier;
-	usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
-}
-
-function resolveCodexServiceTier(
-	responseServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
-	requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
-): ResponseCreateParamsStreaming["service_tier"] | undefined {
-	const requestServiceTierName = requestServiceTier as string;
-	if (
-		responseServiceTier === "default" &&
-		(requestServiceTierName === "flex" || requestServiceTierName === "priority" || requestServiceTierName === "fast")
-	) {
-		return requestServiceTier;
-	}
-	return responseServiceTier ?? requestServiceTier;
-}
-
 function resolveCodexUrl(baseUrl?: string): string {
 	const raw = baseUrl && baseUrl.trim().length > 0 ? baseUrl : DEFAULT_CODEX_BASE_URL;
 	const normalized = raw.replace(/\/+$/, "");
@@ -680,28 +641,6 @@ function resolveCodexWebSocketUrl(baseUrl?: string): string {
 // ============================================================================
 // Response Processing
 // ============================================================================
-
-async function processStream(
-	response: Response,
-	output: AssistantMessage,
-	stream: AssistantMessageEventStream,
-	model: Model<"openai-codex-responses">,
-	grammarToolInputProperties: ReadonlyMap<string, string>,
-	options?: OpenAICodexResponsesOptions,
-): Promise<void> {
-	await processResponsesStream(
-		mapCodexEvents(parseSSE(response, options?.signal), output, model, options?.onProviderStreamEvent),
-		output,
-		stream,
-		model,
-		{
-			serviceTier: options?.serviceTier,
-			grammarToolInputProperties,
-			resolveServiceTier: resolveCodexServiceTier,
-			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-		},
-	);
-}
 
 class CodexApiError extends Error {
 	readonly code?: string;
@@ -1563,12 +1502,7 @@ async function processWebSocketStream(
 			output,
 			stream,
 			model,
-			{
-				serviceTier: options?.serviceTier,
-				grammarToolInputProperties,
-				resolveServiceTier: resolveCodexServiceTier,
-				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-			},
+			{ serviceTier: requestBody.service_tier, grammarToolInputProperties },
 		);
 		if (options?.signal?.aborted) {
 			keepConnection = false;

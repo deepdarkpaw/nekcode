@@ -1,4 +1,3 @@
-import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
@@ -564,7 +563,7 @@ describe("openai-responses provider defaults", () => {
 			}),
 			{
 				apiKey: "test-key",
-				serviceTier: serviceTier as unknown as ResponseCreateParamsStreaming["service_tier"],
+				serviceTier,
 			},
 		);
 

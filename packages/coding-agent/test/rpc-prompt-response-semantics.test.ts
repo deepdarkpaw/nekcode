@@ -189,7 +189,7 @@ async function startRpcMode(options: Parameters<typeof createRuntimeHost>[0]): P
 	return { lineHandler: rpcIo.lineHandler!, runtimeHost, cleanup };
 }
 
-describe("RPC shutdown triggers", () => {
+describe("RPC host state and lifecycle", () => {
 	const signals: NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
 	let savedSignals: Array<[NodeJS.Signals, NodeJS.SignalsListener[]]> = [];
 	let savedEnds: Array<() => void> = [];
@@ -206,6 +206,30 @@ describe("RPC shutdown triggers", () => {
 		for (const listener of savedEnds) process.stdin.on("end", listener);
 		vi.restoreAllMocks();
 	});
+	it("sets Fast for the selected model and exposes the preference in get_state", async () => {
+		const { lineHandler, cleanup } = await startRpcMode({
+			model: getModel("openai", "gpt-5.5"),
+			withAuth: false,
+			responseDelayMs: 0,
+		});
+		try {
+			const send = async (command: Record<string, unknown>) => {
+				rpcIo.outputLines = [];
+				lineHandler(JSON.stringify(command));
+				return vi.waitFor(() => {
+					const response = parseOutputLines(rpcIo.outputLines).find((r) => r.command === command.type);
+					expect(response).toBeDefined();
+					return response;
+				});
+			};
+			expect(await send({ type: "set_fast_mode", enabled: "true" })).toMatchObject({ success: false });
+			expect(await send({ type: "set_fast_mode", enabled: true })).toMatchObject({ success: true });
+			expect(await send({ type: "get_state" })).toMatchObject({ data: { fastMode: true } });
+		} finally {
+			await cleanup();
+		}
+	});
+
 	it.each(["eof-first", "signal-first", "repeated-signal"])("does not cut off disposal: %s", async (order) => {
 		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
 		vi.spyOn(process.stdin, "pause").mockReturnValue(process.stdin);

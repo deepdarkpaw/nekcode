@@ -21,7 +21,7 @@ function contextWithModels(): ModeContext {
 
 describe("native command contracts", () => {
 	test("registers every built-in command without a stub", () => {
-		expect(BUILTIN_COMMANDS).toHaveLength(26);
+		expect(BUILTIN_COMMANDS).toHaveLength(27);
 		expect(
 			BUILTIN_COMMANDS.every((command) => command.run.toString().includes("reportNotImplemented") === false),
 		).toBe(true);
@@ -29,6 +29,10 @@ describe("native command contracts", () => {
 
 	test("preserves argument matching and completions", () => {
 		expect(matchBuiltinCommand("/thinking high")?.invocation.args).toBe("high");
+		expect(matchBuiltinCommand("/fast off")?.invocation.args).toBe("off");
+		expect(getBuiltinCommand("fast")?.getArgumentCompletions?.(contextWithModels(), "sta")).toEqual([
+			{ value: "status", label: "status" },
+		]);
 		expect(getBuiltinCommand("model")?.getArgumentCompletions?.(contextWithModels(), "faux")).toEqual([
 			{ value: "faux/faux-1", label: "faux-1", description: "faux" },
 		]);

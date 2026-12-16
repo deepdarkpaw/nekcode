@@ -30,6 +30,8 @@ import {
 	sessionCommand,
 } from "@earendil-works/pi-coding-agent/modes/shared/commands/info";
 import {
+	fastArgumentCompletions,
+	fastCommand,
 	modelCommand,
 	scopedModelsCommand,
 	thinkingCommand,
@@ -95,6 +97,7 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
 	fromShared(modelCommand, { getArgumentCompletions: modelArgumentCompletions }),
 	fromShared(treeCommand),
 	fromShared(thinkingCommand, { getArgumentCompletions: thinkingArgumentCompletions }),
+	fromShared(fastCommand, { getArgumentCompletions: (_ctx, prefix) => fastArgumentCompletions(prefix) }),
 	fromShared(scopedModelsCommand),
 	fromShared(exportCommand, { getArgumentCompletions: (_ctx, prefix) => existingPathCompletion(prefix) }),
 	fromShared(importCommand),
