@@ -28,7 +28,7 @@ import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
-import type { GoogleApiThinkingLevel, ResolvedGoogleThinkingLevel } from "./google-shared.ts";
+import type { GoogleApiThinkingLevel, GoogleBudgetLevel } from "./google-shared.ts";
 import {
 	convertMessages,
 	convertTools,
@@ -325,7 +325,7 @@ export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOp
 	}
 	const resolvedLevel = resolveGoogleThinkingLevel(model, clampedReasoning);
 
-	if (usesGoogleThinkingLevel(model)) {
+	if (resolvedLevel === "xhigh" || usesGoogleThinkingLevel(model)) {
 		return stream(model, context, {
 			...base,
 			thinking: {
@@ -433,7 +433,7 @@ function buildParams(
 
 function getGoogleBudget(
 	model: Model<"google-generative-ai">,
-	level: ResolvedGoogleThinkingLevel,
+	level: GoogleBudgetLevel,
 	customBudgets?: ThinkingBudgets,
 ): number {
 	if (customBudgets?.[level] !== undefined) {
@@ -441,7 +441,7 @@ function getGoogleBudget(
 	}
 
 	if (model.id.includes("2.5-pro")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<GoogleBudgetLevel, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
@@ -451,7 +451,7 @@ function getGoogleBudget(
 	}
 
 	if (model.id.includes("2.5-flash-lite")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<GoogleBudgetLevel, number> = {
 			minimal: 512,
 			low: 2048,
 			medium: 8192,
@@ -461,7 +461,7 @@ function getGoogleBudget(
 	}
 
 	if (model.id.includes("2.5-flash")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<GoogleBudgetLevel, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,

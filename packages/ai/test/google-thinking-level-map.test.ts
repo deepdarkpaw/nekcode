@@ -135,6 +135,34 @@ describe("Google thinking level maps", () => {
 		);
 	});
 
+	it.each(googleAdapters)("sends discrete Gemini 4 levels on $name, including mapped XHIGH", async ({ capture }) => {
+		for (const id of ["gemini-4-neon", "google/gemini-4-hydrogen"]) {
+			const levels = { off: null, minimal: null, xhigh: "xhigh", max: null };
+			expect((await capture(id, levels, "xhigh")).config?.thinkingConfig).toEqual({
+				includeThoughts: true,
+				thinkingLevel: "XHIGH",
+			});
+			expect((await capture(id, levels)).config?.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+		}
+		const carbon = await capture("gemini-4-carbon", { xhigh: null }, "high");
+		expect(carbon.config?.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+	});
+
+	it("serializes XHIGH through the Google SDK without a token budget", async () => {
+		let body: unknown;
+		await streamSimpleGoogle(googleModel("gemini-4-neon", { xhigh: "XHIGH" }), context, {
+			apiKey: "test",
+			reasoning: "xhigh",
+			maxRetries: 0,
+			fetch: async (_url, init) => {
+				body = JSON.parse(String(init?.body));
+				return new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } });
+			},
+		}).result();
+		expect(body).toMatchObject({ generationConfig: { thinkingConfig: { thinkingLevel: "XHIGH" } } });
+		expect(body).not.toHaveProperty("generationConfig.thinkingConfig.thinkingBudget");
+	});
+
 	// Regression test for https://github.com/earendil-works/pi/issues/9455
 	it.each(googleAdapters)("uses the lowest supported $name level when reasoning is omitted", async ({ capture }) => {
 		const payload = await capture("gemini-3.8-flash", {
