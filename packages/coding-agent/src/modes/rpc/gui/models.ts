@@ -224,7 +224,7 @@ function parseOpenAIModel(record: Record<string, unknown>): RpcRemoteModel | und
 	if (id === undefined) return undefined;
 	const reasoning = typeof record.reasoning === "boolean" ? record.reasoning : undefined;
 	const model: RpcRemoteModel = { id };
-	const name = asString(record.name) ?? asString(record.display_name);
+	const name = asString(record.display_name) ?? asString(record.name);
 	if (name !== undefined) model.name = name;
 	const contextWindow = firstNumber(record, [
 		["context_length"],
@@ -268,7 +268,7 @@ function anthropicThinkingLevels(capabilities: unknown): RpcThinkingLevel[] {
 function parseAnthropicModel(record: Record<string, unknown>): RpcRemoteModel | undefined {
 	const id = asString(record.id);
 	if (id === undefined) return undefined;
-	const model: RpcRemoteModel = { id, thinkingLevels: anthropicThinkingLevels(record.capabilities) };
+	const model: RpcRemoteModel = { id };
 	const name = asString(record.display_name);
 	if (name !== undefined) model.name = name;
 	const contextWindow = asNumber(record.max_input_tokens);
@@ -276,15 +276,14 @@ function parseAnthropicModel(record: Record<string, unknown>): RpcRemoteModel | 
 	const maxTokens = asNumber(record.max_tokens);
 	if (maxTokens !== undefined) model.maxTokens = maxTokens;
 	if (isRecord(record.capabilities)) {
-		model.reasoning = capabilitySupported(record.capabilities.thinking) === true;
+		const thinking = capabilitySupported(record.capabilities.thinking);
+		if (thinking !== undefined) {
+			model.reasoning = thinking;
+			model.thinkingLevels = anthropicThinkingLevels(record.capabilities);
+		}
 		if (capabilitySupported(record.capabilities.image_input) === true) model.input = ["text", "image"];
 	}
 	return model;
-}
-
-/** Google thinking levels: any level up to `high` when the model thinks, `off` alone otherwise. */
-function googleThinkingLevels(thinking: unknown): RpcThinkingLevel[] {
-	return thinking === true ? ["off", "low", "medium", "high"] : ["off"];
 }
 
 /** Gemini model entry; `name` carries a `models/` prefix that the id does not have. */
@@ -293,12 +292,9 @@ function parseGoogleModel(record: Record<string, unknown>): RpcRemoteModel | und
 	if (name === undefined) return undefined;
 	const methods = record.supportedGenerationMethods;
 	if (Array.isArray(methods) && !methods.includes("generateContent")) return undefined;
-	const thinking = record.thinking === true;
-	const model: RpcRemoteModel = {
-		id: name.replace(/^models\//u, ""),
-		reasoning: thinking,
-		thinkingLevels: googleThinkingLevels(thinking),
-	};
+	const model: RpcRemoteModel = { id: name.replace(/^models\//u, "") };
+	// A capability flag is not a list of levels. Let the model catalog supply the actual range.
+	if (typeof record.thinking === "boolean") model.reasoning = record.thinking;
 	const displayName = asString(record.displayName);
 	if (displayName !== undefined) model.name = displayName;
 	const contextWindow = asNumber(record.inputTokenLimit);

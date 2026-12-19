@@ -267,6 +267,10 @@ const ANTHROPIC_ALLOWED_FALLBACK_MODELS = {
 	"claude-opus-5": ["claude-opus-4-8"],
 } satisfies Record<string, string[]>;
 
+const DEEPSEEK_COMPAT: OpenAICompletionsCompat = {
+	requiresReasoningContentOnAssistantMessages: true,
+	thinkingFormat: "deepseek",
+};
 const DEEPSEEK_V4_THINKING_LEVEL_MAP = {
 	minimal: null,
 	low: null,
@@ -530,10 +534,19 @@ function supportsDirectReasoningEffort(model: Model<Api>): boolean {
 	return compat.thinkingFormat === "openai" && compat.supportsReasoningEffort;
 }
 
+/** Anthropic and DeepSeek disable thinking via a separate toggle, not an effort value. */
+function getToggleEffortMap(options: ModelsDevReasoningOption[]) {
+	const levels = getEffortThinkingLevelMap(options);
+	if (levels && options.some((option) => option.type === "toggle")) delete levels.off;
+	return levels;
+}
+
 function applyModelsDevReasoningOptionMetadata(model: Model<Api>): void {
 	const reasoningOptions = modelsDevReasoningOptions.get(getModelKey(model));
 	if (!reasoningOptions || !supportsDirectReasoningEffort(model)) return;
-	const thinkingLevelMap = getEffortThinkingLevelMap(reasoningOptions);
+	const thinkingLevelMap = model.api === "anthropic-messages"
+		? getToggleEffortMap(reasoningOptions)
+		: getEffortThinkingLevelMap(reasoningOptions);
 	if (thinkingLevelMap) mergeThinkingLevelMap(model, thinkingLevelMap);
 }
 
@@ -612,6 +625,7 @@ function isAnthropicAdaptiveThinkingModel(modelId: string): boolean {
 		modelId.includes("sonnet-4.6") ||
 		modelId.includes("sonnet-5") ||
 		modelId.includes("sonnet.5") ||
+		/haiku-5[.-]5(?:-|$)/.test(modelId) ||
 		modelId.includes("fable-5") ||
 		modelId.includes("mythos-5")
 	);
@@ -796,6 +810,8 @@ function applyOpenAICompletionsCompatMetadata(model: Model<Api>): void {
 
 function applyAnthropicMessagesCompatMetadata(model: Model<Api>): void {
 	if (model.api !== "anthropic-messages") return;
+	// Establish adaptive support before reading the model's advertised effort levels.
+	if (isAnthropicAdaptiveThinkingModel(model.id)) mergeAnthropicMessagesCompat(model, { forceAdaptiveThinking: true });
 	const compat = getAnthropicMessagesCompat(model.provider, model.id);
 	if (compat) {
 		mergeAnthropicMessagesCompat(model, compat);
@@ -1078,9 +1094,6 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 	}
 	if (model.id.includes("fable-5")) {
 		mergeThinkingLevelMap(model, { off: null, xhigh: "xhigh", max: "max" });
-	}
-	if (model.api === "anthropic-messages" && isAnthropicAdaptiveThinkingModel(model.id)) {
-		mergeAnthropicMessagesCompat(model, { forceAdaptiveThinking: true });
 	}
 	if (model.api === "anthropic-messages" && isAnthropicTemperatureUnsupportedModel(model.id)) {
 		mergeAnthropicMessagesCompat(model, { supportsTemperature: false });
@@ -1692,6 +1705,31 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 
 		const models: Model<any>[] = [];
 		const nvidiaNimModelIds = data.nvidia?.models ? await fetchNvidiaNimModelIds() : new Map<string, string>();
+
+		// DeepSeek updates the Flash alias in place. Keep native transport settings, not a stale snapshot of its limits.
+		for (const [id, m] of Object.entries(data.deepseek?.models ?? {})) {
+			if (!m.tool_call || !m.limit?.context || !m.limit.output) continue;
+			const levels = getToggleEffortMap(m.reasoning_options ?? []);
+			models.push({
+				id,
+				name: m.name || id,
+				api: "openai-completions",
+				baseUrl: "https://api.deepseek.com",
+				provider: "deepseek",
+				reasoning: m.reasoning === true,
+				...(levels && { thinkingLevelMap: levels }),
+				input: m.modalities?.input?.includes("image") ? ["text", "image"] : ["text"],
+				cost: {
+					input: m.cost?.input ?? 0,
+					output: m.cost?.output ?? 0,
+					cacheRead: m.cost?.cache_read ?? 0,
+					cacheWrite: m.cost?.cache_write ?? 0,
+				},
+				contextWindow: m.limit.context,
+				maxTokens: m.limit.output,
+				compat: DEEPSEEK_COMPAT,
+			} satisfies Model<"openai-completions">);
+		}
 
 		// Process Amazon Bedrock models
 		if (data["amazon-bedrock"]?.models) {
@@ -2309,7 +2347,7 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 			for (const [modelId, m] of Object.entries(moonshotModels[key])) {
 				if (m.tool_call !== true) continue;
 
-				const isKimiK3 = modelId === "kimi-k3";
+				const isKimiK3 = modelId === "kimi-k3" || /^kimi-k3\.1-pro(?:-highspeed)?$/.test(modelId);
 				const compat = isKimiK3 ? { ...moonshotCompat } : moonshotCompat;
 				if (isKimiK3) {
 					compat.requiresReasoningContentOnAssistantMessages = true;
@@ -2815,53 +2853,6 @@ async function generateModels() {
 		}
 	}
 
-	const deepseekCompat: OpenAICompletionsCompat = {
-		requiresReasoningContentOnAssistantMessages: true,
-		thinkingFormat: "deepseek",
-	};
-	const deepseekModels: Model<"openai-completions">[] = [
-		{
-			id: "deepseek-flash",
-			name: "DeepSeek V4.1 Flash",
-			api: "openai-completions",
-			baseUrl: "https://api.deepseek.com",
-			provider: "deepseek",
-			reasoning: true,
-			thinkingLevelMap: DEEPSEEK_V4_FLASH_THINKING_LEVEL_MAP,
-			input: ["text", "image"],
-			cost: {
-				// DeepSeek also offers time-based off-peak rates, which the cost schema cannot represent yet.
-				input: 0.3,
-				output: 1.2,
-				cacheRead: 0.006,
-				cacheWrite: 0,
-			},
-			contextWindow: 1000000,
-			maxTokens: 384000,
-			compat: deepseekCompat,
-		},
-		{
-			id: "deepseek-v4-pro",
-			name: "DeepSeek V4 Pro",
-			api: "openai-completions",
-			baseUrl: "https://api.deepseek.com",
-			provider: "deepseek",
-			reasoning: true,
-			input: ["text"],
-			cost: {
-				// DeepSeek also offers time-based off-peak rates, which the cost schema cannot represent yet.
-				input: 1.32,
-				output: 3.96,
-				cacheRead: 0.044,
-				cacheWrite: 0,
-			},
-			contextWindow: 1000000,
-			maxTokens: 384000,
-			compat: deepseekCompat,
-		},
-	];
-	allModels.push(...deepseekModels);
-
 	const antLingCompat: OpenAICompletionsCompat = {
 		supportsStore: false,
 		supportsDeveloperRole: false,
@@ -2924,9 +2915,9 @@ async function generateModels() {
 				...(preservesNativeReasoningEffort
 					? {
 							requiresReasoningContentOnAssistantMessages:
-								deepseekCompat.requiresReasoningContentOnAssistantMessages,
+								DEEPSEEK_COMPAT.requiresReasoningContentOnAssistantMessages,
 						}
-					: deepseekCompat),
+					: DEEPSEEK_COMPAT),
 			};
 		}
 	}

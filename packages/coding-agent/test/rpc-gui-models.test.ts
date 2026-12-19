@@ -76,6 +76,8 @@ describe("fetch_provider_models", () => {
 					data: [
 						{
 							id: "gpt-one",
+							name: "gpt-one",
+							display_name: "GPT One",
 							context_length: 128000,
 							max_completion_tokens: 8192,
 							architecture: { input_modalities: ["text", "image"] },
@@ -93,7 +95,7 @@ describe("fetch_provider_models", () => {
 		if (!result.ok) return;
 		expect(result.endpoint).toBe(`${server.baseUrl}/v1/models`);
 		expect(result.models).toEqual([
-			{ id: "gpt-one", contextWindow: 128000, maxTokens: 8192, input: ["text", "image"] },
+			{ id: "gpt-one", name: "GPT One", contextWindow: 128000, maxTokens: 8192, input: ["text", "image"] },
 			{ id: "gpt-two", contextWindow: 65536, maxTokens: 2048 },
 		]);
 		expect(server.requests[0].headers.authorization).toBe("Bearer sk-test");
@@ -210,9 +212,8 @@ describe("fetch_provider_models", () => {
 				contextWindow: 1048576,
 				maxTokens: 8192,
 				reasoning: true,
-				thinkingLevels: ["off", "low", "medium", "high"],
 			},
-			{ id: "gemini-two", name: "Gemini Two", reasoning: false, thinkingLevels: ["off"] },
+			{ id: "gemini-two", name: "Gemini Two" },
 		]);
 	});
 
