@@ -102,7 +102,11 @@ export function createEditToolDefinition(
 		promptSnippet: editToolSystemPromptContribution.snippet,
 		promptGuidelines: [...editToolSystemPromptContribution.guidelines],
 		parameters: editSchema,
-		constrainedSampling: { type: "json_schema", strict: "prefer" },
+		// `replace_all` is intentionally optional. Strict provider schemas rewrite optional
+		// properties as required nullable fields, but some upstream validators still reject
+		// model calls that omit the field. Keep the Claude Code-compatible edit contract
+		// optional instead of surfacing that provider-side mismatch as a tool failure.
+		constrainedSampling: false,
 		renderShell: "self",
 		prepareArguments(input) {
 			if (!input || typeof input !== "object") return input as EditToolInput;

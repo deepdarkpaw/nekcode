@@ -10,7 +10,8 @@ import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createAllToolDefinitions, createAllTools } from "../src/core/tools/index.ts";
 import { wrapToolDefinition } from "../src/core/tools/tool-definition-wrapper.ts";
 
-const strictToolNames = ["read", "bash", "powershell", "edit", "write"] as const;
+const strictToolNames = ["read", "bash", "powershell", "write"] as const;
+const nonStrictToolNames = ["edit"] as const;
 
 describe("strict built-in tools", () => {
 	afterEach(() => vi.unstubAllEnvs());
@@ -22,6 +23,10 @@ describe("strict built-in tools", () => {
 		for (const name of strictToolNames) {
 			expect(definitions[name].constrainedSampling).toEqual({ type: "json_schema", strict: "prefer" });
 			expect(tools[name].constrainedSampling).toEqual(definitions[name].constrainedSampling);
+		}
+		for (const name of nonStrictToolNames) {
+			expect(definitions[name].constrainedSampling).toBe(false);
+			expect(tools[name].constrainedSampling).toBe(false);
 		}
 		for (const name of ["grep", "find", "ls"] as const) {
 			expect(definitions[name].constrainedSampling).toBeUndefined();

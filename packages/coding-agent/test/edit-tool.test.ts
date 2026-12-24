@@ -33,6 +33,12 @@ afterEach(() => {
 });
 
 describe("M7 edit tool", () => {
+	it("keeps optional replace_all out of provider strict sampling", () => {
+		const tool = createEditToolDefinition(process.cwd());
+		expect(tool.constrainedSampling).toBe(false);
+		expect(tool.parameters.required).toEqual(["file_path", "old_string", "new_string"]);
+	});
+
 	it("edits an unread file and records the resulting content", async () => {
 		const dir = tempDir();
 		const path = join(dir, "file.txt");
