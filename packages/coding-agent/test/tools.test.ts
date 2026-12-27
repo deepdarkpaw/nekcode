@@ -672,8 +672,8 @@ describe("Coding Agent Tools", () => {
 				.map((line) => line.trim())
 				.filter(Boolean);
 
-			expect(outputLines).toContain("visible.txt");
-			expect(outputLines).toContain(".secret/hidden.txt");
+			expect(outputLines.some((line) => line.endsWith("/visible.txt"))).toBe(true);
+			expect(outputLines.some((line) => line.endsWith("/.secret/hidden.txt"))).toBe(true);
 		});
 
 		it("should respect .gitignore", async () => {
