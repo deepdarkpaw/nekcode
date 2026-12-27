@@ -209,17 +209,17 @@ describe.skipIf(getToolPath("rg") === null)("grep glob roots", () => {
 		for (const path of ["repo", "./repo", repo, link]) {
 			for (const glob of ["migrations/main/*.js", "./migrations/main/*.js", "././migrations/main/*.js"]) {
 				const result = await tool.execute("grep", { pattern: "hello", path, glob });
-				expect(textOf(result), `${path}, ${glob}`).toBe("migrations/main/a.js:1: hello");
+				expect(textOf(result), `${path}, ${glob}`).toBe("repo/migrations/main/a.js:1: hello");
 			}
 			for (const glob of ["**/migrations/main/*.js", "*.js", undefined]) {
 				const result = await tool.execute("grep", { pattern: "hello", path, glob });
 				expect(textOf(result).split("\n").sort()).toEqual([
-					"migrations/main/a.js:1: hello",
-					"nested/migrations/main/b.js:1: hello",
+					"repo/migrations/main/a.js:1: hello",
+					"repo/nested/migrations/main/b.js:1: hello",
 				]);
 			}
 			const negated = await tool.execute("grep", { pattern: "hello", path, glob: "!./migrations/**" });
-			expect(textOf(negated)).toBe("nested/migrations/main/b.js:1: hello");
+			expect(textOf(negated)).toBe("repo/nested/migrations/main/b.js:1: hello");
 		}
 	});
 
@@ -231,7 +231,7 @@ describe.skipIf(getToolPath("rg") === null)("grep glob roots", () => {
 		const tool = createGrepTool(directory);
 		for (const path of [file, "./folder with spaces/-file.txt"]) {
 			const result = await tool.execute("grep", { pattern: "hit", path, glob: "./not-a-match/*.js" });
-			expect(textOf(result)).toBe("-file.txt:\n  1: hit one\n  2: hit two");
+			expect(textOf(result)).toBe("folder with spaces/-file.txt:\n  1: hit one\n  2: hit two");
 		}
 	});
 

@@ -135,6 +135,14 @@ describe("Google thinking level maps", () => {
 		);
 	});
 
+	it.each(googleAdapters)(
+		"honors an explicit XHIGH mapping for opaque custom model IDs on $name",
+		async ({ capture }) => {
+			const payload = await capture("gemini-helium", { xhigh: "xhigh" }, "xhigh");
+			expect(payload.config?.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: "XHIGH" });
+		},
+	);
+
 	it.each(googleAdapters)("sends discrete Gemini 4 levels on $name, including mapped XHIGH", async ({ capture }) => {
 		for (const id of ["gemini-4-neon", "google/gemini-4-hydrogen"]) {
 			const levels = { off: null, minimal: null, xhigh: "xhigh", max: null };

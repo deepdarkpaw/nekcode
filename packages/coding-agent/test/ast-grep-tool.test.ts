@@ -43,7 +43,7 @@ describe.skipIf(!astGrepAvailable)("ast_grep tool", () => {
 		const tool = createAstGrepTool(testDir);
 		const result = await tool.execute("ast-grep-2", { pattern: "foo($A)", path: "src/sample.ts" });
 
-		expect(textOf(result)).toBe("sample.ts:7: foo(a);");
+		expect(textOf(result)).toBe("src/sample.ts:7: foo(a);");
 	});
 
 	it("stops at the match limit", async () => {

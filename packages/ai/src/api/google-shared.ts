@@ -52,7 +52,10 @@ export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
 ): ResolvedGoogleThinkingLevel {
 	const mapped = model.thinkingLevelMap?.[level];
 	const resolvedLevel = typeof mapped === "string" ? mapped.toLowerCase() : level;
-	if (resolvedLevel === "xhigh" && typeof mapped === "string" && usesGoogleThinkingLevel(model)) return "xhigh";
+	// An explicit xhigh mapping is an authoritative model capability declaration.
+	// Custom gateways often use opaque IDs, so do not require the model ID to match
+	// the built-in Gemini naming heuristic before accepting the mapped level.
+	if (resolvedLevel === "xhigh" && typeof mapped === "string") return "xhigh";
 	switch (resolvedLevel) {
 		case "minimal":
 		case "low":
