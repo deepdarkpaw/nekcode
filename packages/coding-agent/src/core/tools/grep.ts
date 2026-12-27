@@ -9,7 +9,7 @@ import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
-import type { SearchOutputLine } from "./search-output.ts";
+import { formatSearchResultPath, type SearchOutputLine } from "./search-output.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -45,7 +45,7 @@ const DEFAULT_LIMIT = 100;
 /** grep description: output format, regex flavor, filters, and limits of the ripgrep-backed search. */
 const GREP_DESCRIPTION = `Search file contents with ripgrep.
 
-- Paths are relative to the search directory. Repeated paths are grouped as \`path:\` followed by indented \`line: text\` rows when shorter; otherwise rows use \`path:line: text\`.
+- Paths are relative to the current working directory, or absolute outside it. Repeated paths are grouped as \`path:\` followed by indented \`line: text\` rows when shorter; otherwise rows use \`path:line: text\`.
 - Context rows use \`line- text\` (or \`path-line- text\` inline). Overlapping context is merged; \`--\` separates disjoint context windows.
 - pattern is a ripgrep (Rust) regex; set literal to match exact text that contains regex characters such as ( [ . * or ?.
 - Narrow the search with path (a directory or one file) and glob ('*.ts', or '!**/*.test.ts' to exclude files). Directory globs are relative to path; a leading './' is ignored.
@@ -227,7 +227,8 @@ export function createGrepToolDefinition(
 							return;
 						}
 
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
+						const executionCwd = ctx?.cwd || cwd;
+						const searchPath = resolveToCwd(searchDir || ".", executionCwd);
 						const ops = customOps ?? defaultGrepOperations;
 						let isDirectory: boolean;
 						try {
@@ -242,13 +243,8 @@ export function createGrepToolDefinition(
 							context && context > 0 ? Math.min(Math.floor(context), Number.MAX_SAFE_INTEGER) : 0;
 						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
 						const formatPath = (filePath: string): string => {
-							if (isDirectory) {
-								const relative = path.relative(searchPath, path.resolve(searchPath, filePath));
-								if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`)) {
-									return relative.replace(/\\/g, "/");
-								}
-							}
-							return path.basename(filePath);
+							const resultBase = isDirectory ? searchPath : path.dirname(searchPath);
+							return formatSearchResultPath(filePath, resultBase, executionCwd);
 						};
 
 						const args: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];

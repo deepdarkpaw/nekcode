@@ -30,16 +30,13 @@ export function createFileOps(): FileOperations {
 	};
 }
 
-/**
- * Extract file operations from tool calls in an assistant message.
- */
-export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOperations): void {
-	if (message.role !== "assistant") return;
-	if (!("content" in message) || !Array.isArray(message.content)) return;
+/** Record one tool call after its result has been verified as successful. */
+function recordFileOperation(message: AgentMessage, fileOps: FileOperations, toolCallId: string): void {
+	if (message.role !== "assistant" || !Array.isArray(message.content)) return;
 
 	for (const block of message.content) {
 		if (typeof block !== "object" || block === null) continue;
-		if (!("type" in block) || block.type !== "toolCall") continue;
+		if (!("type" in block) || block.type !== "toolCall" || block.id !== toolCallId) continue;
 		if (!("arguments" in block) || !("name" in block)) continue;
 
 		const args = block.arguments as Record<string, unknown> | undefined;
@@ -61,6 +58,27 @@ export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOp
 				fileOps.edited.add(path);
 				break;
 		}
+	}
+}
+
+/**
+ * Extract file operations only from successful assistant-toolResult pairs.
+ * Failed calls are not evidence that a file was read or modified.
+ */
+export function extractFileOpsFromMessages(messages: readonly AgentMessage[], fileOps: FileOperations): void {
+	const calls = new Map<string, AgentMessage>();
+	for (const message of messages) {
+		if (message.role === "assistant" && Array.isArray(message.content)) {
+			for (const block of message.content) {
+				if (block.type === "toolCall") calls.set(block.id, message);
+			}
+			continue;
+		}
+		if (message.role !== "toolResult") continue;
+		const call = calls.get(message.toolCallId);
+		calls.delete(message.toolCallId);
+		if (call === undefined || message.isError !== false) continue;
+		recordFileOperation(call, fileOps, message.toolCallId);
 	}
 }
 

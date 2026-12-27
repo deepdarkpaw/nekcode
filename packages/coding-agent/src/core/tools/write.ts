@@ -1,9 +1,10 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
 import { type Static, str } from "@earendil-works/pi-schema";
-import { mkdir as fsMkdir, stat as fsStat, writeFile as fsWriteFile } from "fs/promises";
+import { mkdir as fsMkdir, stat as fsStat } from "fs/promises";
 import { dirname } from "path";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { atomicWriteFileAsync } from "./atomic-write.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { createReadStateStore, type ReadStateStore } from "./read-state.ts";
@@ -36,7 +37,7 @@ export interface WriteOperations {
 }
 
 const defaultWriteOperations: WriteOperations = {
-	writeFile: (path, content) => fsWriteFile(path, content, "utf-8"),
+	writeFile: (path, content) => atomicWriteFileAsync(path, content, { encoding: "utf-8" }),
 	mkdir: (dir) => fsMkdir(dir, { recursive: true }).then(() => {}),
 };
 

@@ -9,7 +9,7 @@ import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { pathExists, resolveToCwd } from "./path-utils.ts";
 import { findRenderers } from "./renderers/find.ts";
-import { formatPathList } from "./search-output.ts";
+import { formatPathList, formatSearchResultPath } from "./search-output.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
@@ -78,7 +78,7 @@ export function createFindToolDefinition(
 	return {
 		name: "find",
 		label: "find",
-		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Repeated parent directories are shown once as directory/ followed by indented names when shorter; combine the heading and name to recover a path. A pattern without '/' matches file names anywhere below the path ('*.ts', '*config*'); a pattern with '/' matches the relative path ('src/**/*.test.ts'). Respects .gitignore and includes dotfiles. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
+		description: `Search for files by glob pattern. Returns matching file paths relative to the current working directory, or absolute paths outside it. Repeated parent directories are shown once as directory/ followed by indented names when shorter; combine the heading and name to recover a path. A pattern without '/' matches file names anywhere below the path ('*.ts', '*config*'); a pattern with '/' matches the relative path ('src/**/*.test.ts'). Respects .gitignore and includes dotfiles. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		promptGuidelines: [...findToolSystemPromptContribution.guidelines],
 		parameters: findSchema,
@@ -112,7 +112,8 @@ export function createFindToolDefinition(
 
 				(async () => {
 					try {
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
+						const executionCwd = ctx?.cwd || cwd;
+						const searchPath = resolveToCwd(searchDir || ".", executionCwd);
 						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
 						const ops = customOps ?? defaultFindOperations;
 
@@ -144,10 +145,10 @@ export function createFindToolDefinition(
 								return;
 							}
 
-							// Relativize paths against the search root for stable output.
+							// Normalize paths against the execution cwd so the result can be passed directly to read/edit.
 							const relativized = results
 								.slice(0, effectiveLimit)
-								.map((p) => relativizeFindResultPath(p, searchPath));
+								.map((p) => formatSearchResultPath(p, searchPath, executionCwd));
 							const resultLimitReached = results.length > effectiveLimit;
 							const rawOutput = formatPathList(relativized);
 							const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
@@ -254,13 +255,15 @@ export function createFindToolDefinition(
 							if (lines.length > effectiveLimit) return;
 							const line = rawLine.replace(/\r$/, "").trim();
 							if (!line) return;
-							const result = relativizeFindResultPath(line, searchPath);
+							const searchRelativeResult = relativizeFindResultPath(line, searchPath);
 							if (
 								windowsPathMatcher &&
-								!windowsPathMatcher.match(isRelativePathPattern ? result : line.replaceAll("\\", "/"))
+								!windowsPathMatcher.match(
+									isRelativePathPattern ? searchRelativeResult : line.replaceAll("\\", "/"),
+								)
 							)
 								return;
-							lines.push(result);
+							lines.push(formatSearchResultPath(line, searchPath, executionCwd));
 							if (windowsPathMatcher && lines.length > effectiveLimit) stopChild?.();
 						});
 
@@ -293,12 +296,7 @@ export function createFindToolDefinition(
 								return;
 							}
 
-							const relativized: string[] = [];
-							for (const rawLine of lines) {
-								const line = rawLine.replace(/\r$/, "").trim();
-								if (!line) continue;
-								relativized.push(relativizeFindResultPath(line, searchPath));
-							}
+							const relativized = lines.map((line) => line.replace(/\r$/, "").trim()).filter(Boolean);
 
 							const resultLimitReached = relativized.length > effectiveLimit;
 							const rawOutput = formatPathList(relativized.slice(0, effectiveLimit));

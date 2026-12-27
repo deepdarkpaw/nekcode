@@ -18,7 +18,7 @@ import {
 	compact,
 	createFileOps,
 	estimateContextTokens,
-	extractFileOpsFromMessage,
+	extractFileOpsFromMessages,
 	resolveCompactionModel,
 	resolveCompactionThinkingLevel,
 } from "../compaction/index.ts";
@@ -198,7 +198,7 @@ function buildPreparation(
 	const fileOps = createFileOps();
 	if (previousRecord !== undefined && previousRecord.fromHook !== true)
 		addRecordedFiles(previousRecord.details, fileOps);
-	for (const message of messagesToSummarize) extractFileOpsFromMessage(message, fileOps);
+	extractFileOpsFromMessages(messagesToSummarize, fileOps);
 	const previousSummary = previous === undefined ? undefined : compactionSummaryText(previous);
 	return {
 		firstKeptEntryId: String(compaction.firstKept),

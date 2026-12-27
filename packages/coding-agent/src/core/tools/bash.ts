@@ -282,7 +282,9 @@ export function createShellToolDefinition(
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
-		constrainedSampling: { type: "json_schema", strict: "prefer" },
+		// timeout is optional; keep it optional on the wire for upstream validators that reject
+		// strict-schema calls when omitted properties are absent rather than explicitly null.
+		constrainedSampling: false,
 		async execute(
 			_toolCallId,
 			{ command, timeout }: { command: string; timeout?: number },

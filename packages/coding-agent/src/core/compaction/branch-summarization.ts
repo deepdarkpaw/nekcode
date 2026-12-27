@@ -22,7 +22,7 @@ import { CHECKPOINT_RULES } from "./prompts.ts";
 import {
 	computeFileLists,
 	createFileOps,
-	extractFileOpsFromMessage,
+	extractFileOpsFromMessages,
 	type FileOperations,
 	formatFileOperations,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -199,6 +199,7 @@ function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): Agen
  */
 export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: number = 0): BranchPreparation {
 	const messages: AgentMessage[] = [];
+	const allMessages: AgentMessage[] = [];
 	const fileOps = createFileOps();
 	let totalTokens = 0;
 
@@ -230,9 +231,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		const entry = entries[i];
 		const message = getMessageFromEntry(entry, edits.get(entry.id));
 		if (!message) continue;
-
-		// Extract file ops from assistant messages (tool calls)
-		extractFileOpsFromMessage(message, fileOps);
+		allMessages.unshift(message);
 
 		const tokens = estimateTokens(message);
 
@@ -253,6 +252,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		totalTokens += tokens;
 	}
 
+	extractFileOpsFromMessages(allMessages, fileOps);
 	return { messages, fileOps, totalTokens };
 }
 

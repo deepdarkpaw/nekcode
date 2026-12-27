@@ -1,3 +1,6 @@
+import { isAbsolute, resolve } from "node:path";
+import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
+
 /** One search observation before repeated file paths are folded for model and terminal output. */
 export interface SearchOutputLine {
 	path: string;
@@ -6,6 +9,18 @@ export interface SearchOutputLine {
 	context?: boolean;
 	/** Separate disjoint context windows without implying that the omitted lines are adjacent. */
 	breakBefore?: boolean;
+}
+
+/**
+ * Normalize one search result against the agent cwd, not the search root.
+ * Search tools feed their output directly into read/edit, so the displayed path
+ * must retain enough information to resolve to the same filesystem entry.
+ */
+export function formatSearchResultPath(resultPath: string, searchPath: string, cwd: string): string {
+	const hadTrailingSeparator = /[\\/]$/.test(resultPath);
+	const absolutePath = isAbsolute(resultPath) ? resultPath : resolve(searchPath, resultPath);
+	const displayPath = formatPathRelativeToCwdOrAbsolute(absolutePath, cwd);
+	return hadTrailingSeparator && !displayPath.endsWith("/") ? `${displayPath}/` : displayPath;
 }
 
 /** Group repeated file paths only when the heading and indented rows use fewer bytes than inline paths. */

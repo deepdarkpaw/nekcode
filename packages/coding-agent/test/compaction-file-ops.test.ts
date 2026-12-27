@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { describe, expect, it } from "vitest";
-import { computeFileLists, createFileOps, extractFileOpsFromMessage } from "../src/core/compaction/utils.ts";
+import { computeFileLists, createFileOps, extractFileOpsFromMessages } from "../src/core/compaction/utils.ts";
 
 function assistantWithToolCalls(calls: Array<{ name: string; arguments: Record<string, unknown> }>): AgentMessage {
 	return {
@@ -9,15 +9,26 @@ function assistantWithToolCalls(calls: Array<{ name: string; arguments: Record<s
 	} as AgentMessage;
 }
 
-describe("extractFileOpsFromMessage", () => {
-	it("tracks edit calls that use the Claude Code file_path argument", () => {
+describe("extractFileOpsFromMessages", () => {
+	it("tracks successful edit calls that use the Claude Code file_path argument", () => {
 		const fileOps = createFileOps();
-		extractFileOpsFromMessage(
-			assistantWithToolCalls([
-				{ name: "read", arguments: { path: "src/a.ts" } },
-				{ name: "edit", arguments: { file_path: "src/b.ts", old_string: "x", new_string: "y" } },
-				{ name: "write", arguments: { path: "src/c.ts", content: "" } },
-			]),
+		const assistant = assistantWithToolCalls([
+			{ name: "read", arguments: { path: "src/a.ts" } },
+			{ name: "edit", arguments: { file_path: "src/b.ts", old_string: "x", new_string: "y" } },
+			{ name: "write", arguments: { path: "src/c.ts", content: "" } },
+		]);
+		extractFileOpsFromMessages(
+			[
+				assistant,
+				...(["read", "edit", "write"] as const).map((toolName, index) => ({
+					role: "toolResult" as const,
+					toolCallId: `call-${index}`,
+					toolName,
+					content: [{ type: "text" as const, text: "ok" }],
+					isError: false,
+					timestamp: index + 1,
+				})),
+			],
 			fileOps,
 		);
 

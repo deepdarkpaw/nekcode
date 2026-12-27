@@ -20,7 +20,7 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
 const readSchema = openObject({
-	path: str({ description: "The absolute path of the file to read." }),
+	path: str({ description: "Path to the file to read, relative to the current working directory or absolute." }),
 	offset: opt(
 		int({
 			description:
@@ -316,7 +316,9 @@ export function createReadToolDefinition(
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
-		constrainedSampling: { type: "json_schema", strict: "prefer" },
+		// Optional offset/limit fields must remain optional on the wire. Some upstream validators
+		// reject strict-schema calls that omit properties even when the strict rewrite made them nullable.
+		constrainedSampling: false,
 		async execute(
 			_toolCallId,
 			{ path, offset, limit }: ReadToolInput,

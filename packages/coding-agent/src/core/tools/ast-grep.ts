@@ -11,7 +11,7 @@ import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { astGrepRenderers } from "./renderers/ast-grep.ts";
-import { formatSearchOutput, type SearchOutputLine } from "./search-output.ts";
+import { formatSearchOutput, formatSearchResultPath, type SearchOutputLine } from "./search-output.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -96,13 +96,9 @@ function buildAstGrepArgs(input: AstGrepToolInput, searchPath: string): string[]
 	return args;
 }
 
-function createPathFormatter(searchPath: string, isDirectory: boolean): (filePath: string) => string {
-	return (filePath) => {
-		if (!isDirectory) return path.basename(filePath);
-		const relative = path.relative(searchPath, path.resolve(searchPath, filePath));
-		if (relative && !relative.startsWith("..")) return relative.replace(/\\/g, "/");
-		return path.basename(filePath);
-	};
+function createPathFormatter(searchPath: string, isDirectory: boolean, cwd: string): (filePath: string) => string {
+	const resultBase = isDirectory ? searchPath : path.dirname(searchPath);
+	return (filePath) => formatSearchResultPath(filePath, resultBase, cwd);
 }
 
 function isAstGrepMatch(value: unknown): value is AstGrepMatch {
@@ -242,7 +238,7 @@ export function createAstGrepToolDefinition(
 	return {
 		name: "ast_grep",
 		label: "ast_grep",
-		description: `Search code structurally by AST pattern using ast-grep. Returns path:line: first matched line, with (+N lines) for multi-line matches. Repeated paths are grouped under a path: heading with indented line: text rows when shorter. Paths are relative to the search directory. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search code structurally by AST pattern using ast-grep. Returns path:line: first matched line, with (+N lines) for multi-line matches. Repeated paths are grouped under a path: heading with indented line: text rows when shorter. Paths are relative to the current working directory, or absolute outside it. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: astGrepToolSystemPromptContribution.snippet,
 		promptGuidelines: [...astGrepToolSystemPromptContribution.guidelines],
 		parameters: astGrepSchema,
@@ -255,12 +251,13 @@ export function createAstGrepToolDefinition(
 					`ast-grep is not available and could not be downloaded. Install it manually: put the ast-grep binary on PATH or in ${getBinDir()}`,
 				);
 			}
-			const searchPath = resolveToCwd(input.path || ".", ctx?.cwd || cwd);
+			const executionCwd = ctx?.cwd || cwd;
+			const searchPath = resolveToCwd(input.path || ".", executionCwd);
 			const collector: MatchCollector = {
 				limit: Math.max(1, input.limit ?? DEFAULT_LIMIT),
 				matches: [],
 				linesTruncated: false,
-				formatPath: createPathFormatter(searchPath, await isDirectoryPath(searchPath)),
+				formatPath: createPathFormatter(searchPath, await isDirectoryPath(searchPath), executionCwd),
 			};
 			const run = await runAstGrep(binaryPath, buildAstGrepArgs(input, searchPath), collector, signal);
 			return buildAstGrepResult(collector, run);

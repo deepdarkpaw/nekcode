@@ -984,7 +984,7 @@ function getBetaFeatures(
 		features.push(INTERLEAVED_THINKING_BETA);
 	}
 	if (shouldUseServerSideFallbackBeta(model)) features.push(SERVER_SIDE_FALLBACK_BETA);
-	if (model.compat?.supportsMidConvoEffort === true) {
+	if (model.compat?.supportsMidConvoEffort === true && options?.thinkingEnabled !== false) {
 		features.push(MID_CONVERSATION_OUTPUT_CONFIG_BETA, THINKING_BINDING_CONTROLS_BETA);
 	}
 	if (nativeToolChanges) features.push(INLINE_TOOLS_BETA);
@@ -1037,6 +1037,8 @@ function buildParams(
 		nativeToolChanges ? (tools) => convertToolDefinitions(tools) : undefined,
 	);
 	const activeEffort = options?.effort ?? "high";
+	const usesMidConversationEffort =
+		model.compat?.supportsMidConvoEffort === true && options?.thinkingEnabled !== false;
 	const betaFeatures = getBetaFeatures(model, context, isOAuthToken, nativeToolChanges, options);
 	const speed = options?.speed ?? (options?.fastMode ? "fast" : undefined);
 	if (speed === "fast") {
@@ -1049,10 +1051,7 @@ function buildParams(
 	const params: MessageCreateParamsStreaming = {
 		...(speed && { speed }),
 		model: model.id,
-		messages:
-			model.compat?.supportsMidConvoEffort === true
-				? insertThinkingLevelMessages(converted, activeEffort)
-				: converted.messages,
+		messages: usesMidConversationEffort ? insertThinkingLevelMessages(converted, activeEffort) : converted.messages,
 		max_tokens: options?.maxTokens ?? model.maxTokens,
 		stream: true,
 		...(betaFeatures?.length ? { betas: betaFeatures } : {}),
@@ -1111,7 +1110,7 @@ function buildParams(
 
 	// Managed effort models always use adaptive thinking so prefix mismatches can
 	// be dropped instead of surfacing as persistent 400 responses.
-	if (model.compat?.supportsMidConvoEffort === true) {
+	if (usesMidConversationEffort) {
 		params.thinking = {
 			type: "adaptive",
 			display: options?.thinkingDisplay ?? "summarized",

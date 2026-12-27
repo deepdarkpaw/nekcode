@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stream } from "../src/api/anthropic-messages.ts";
+import { stream, streamSimple } from "../src/api/anthropic-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { AssistantMessage, Context, Model } from "../src/types.ts";
 
@@ -134,6 +134,23 @@ describe("Anthropic mid-conversation effort", () => {
 		});
 		expect(payload.thinking?.block_binding?.prefix_mismatch_behavior).toBe("drop_block");
 		expect(message.providerThinkingLevel).toBe("high");
+	});
+
+	it("does not enable thinking when streamSimple is called without reasoning", async () => {
+		let payload: CapturedPayload | undefined;
+		const result = streamSimple(managedModel(), normalizeContext({ messages: [user("one", 1)] }), {
+			apiKey: "test-key",
+			cacheRetention: "none",
+			onPayload: (value) => {
+				payload = value as CapturedPayload;
+				throw new Error("payload captured");
+			},
+		});
+		await result.result();
+
+		expect(payload?.thinking).toBeUndefined();
+		expect(payload?.output_config).toBeUndefined();
+		expect(payload?.messages).toEqual([{ role: "user", content: "one" }]);
 	});
 
 	it("does not invent markers for legacy or other-provider assistants", async () => {
