@@ -207,19 +207,20 @@ describe.skipIf(getToolPath("rg") === null)("grep glob roots", () => {
 		symlinkSync(repo, link, process.platform === "win32" ? "junction" : "dir");
 		const tool = createGrepTool(directory);
 		for (const path of ["repo", "./repo", repo, link]) {
+			const root = path === link ? "repo-link" : "repo";
 			for (const glob of ["migrations/main/*.js", "./migrations/main/*.js", "././migrations/main/*.js"]) {
 				const result = await tool.execute("grep", { pattern: "hello", path, glob });
-				expect(textOf(result), `${path}, ${glob}`).toBe("repo/migrations/main/a.js:1: hello");
+				expect(textOf(result), `${path}, ${glob}`).toBe(`${root}/migrations/main/a.js:1: hello`);
 			}
 			for (const glob of ["**/migrations/main/*.js", "*.js", undefined]) {
 				const result = await tool.execute("grep", { pattern: "hello", path, glob });
 				expect(textOf(result).split("\n").sort()).toEqual([
-					"repo/migrations/main/a.js:1: hello",
-					"repo/nested/migrations/main/b.js:1: hello",
+					`${root}/migrations/main/a.js:1: hello`,
+					`${root}/nested/migrations/main/b.js:1: hello`,
 				]);
 			}
 			const negated = await tool.execute("grep", { pattern: "hello", path, glob: "!./migrations/**" });
-			expect(textOf(negated)).toBe("repo/nested/migrations/main/b.js:1: hello");
+			expect(textOf(negated)).toBe(`${root}/nested/migrations/main/b.js:1: hello`);
 		}
 	});
 
