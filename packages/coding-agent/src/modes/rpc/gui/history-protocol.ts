@@ -14,6 +14,8 @@ export type RpcHistoryCommand =
 	| ({
 			id?: string;
 			type: "read_history_page";
+			/** Opt in to bounded history_page_chunk records followed by a digest receipt. Requires id. */
+			chunked?: 1;
 			/** Default entries loads whole turns; target loads only the owning header and requested entry. */
 			view?: "summary" | "entries" | "target";
 			beforeCursor?: string;

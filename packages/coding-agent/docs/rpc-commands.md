@@ -4,6 +4,8 @@ This reference lists commands accepted on stdin in [RPC mode](rpc.md). Each comm
 
 ## Complete-turn GUI history (`historyPages: 2`)
 
+With `capabilities.historyPageChunks: 1`, a caller may set `chunked: 1` and a unique nonempty `id` on an entries/target read. The normal page budget still selects whole turns; a single anchor may use up to 40 MB and 4096 entries. The CLI sends ordered `history_page_chunk {id, offset, data}` records (byte offset, base64 UTF-8 JSON, at most 32 KB decoded) then one successful response with `data: {kind:"history_page_end", bytes, sha256}`. Assemble by request ID, verify contiguity, byte count and digest before decoding the original `{ok:true,...}` result, then check session and cursor identity as usual. Errors remain regular responses; discard all staged data on failure, disconnect or timeout. Two active transfers per process. Unnegotiated reads retain the original budgets and shape.
+
 `nek gui-info --json` advertises `capabilities.historyPages: 2`. New GUI consumers must require it, not fall back to `read_session_snapshot` or full `get_entries`. Those older commands retain their existing semantics for other callers. The exported TypeScript contract is `src/modes/rpc/gui/history-protocol.ts` (also exported from `gui/protocol.ts` and `rpc-types.ts`).
 
 All four read-only commands work in session and `--control` modes. Pass `sessionPath` in control mode; omitting it in session mode selects only that process's active persisted session. Explicit paths never substitute the current session. No command imports/repairs legacy files, acquires a writer lock, resumes work, or calls a provider.

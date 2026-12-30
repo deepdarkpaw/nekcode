@@ -183,6 +183,13 @@ export type RpcGuiResponse = {
 
 // Success responses with data
 export type RpcResponse =
+	| {
+			type: "response";
+			id: string;
+			command: "read_history_page";
+			success: true;
+			data: { kind: "history_page_end"; bytes: number; sha256: string };
+	  }
 	// Prompting
 	| { id?: string; type: "response"; command: "prompt"; success: true; data: { disposition: PromptDisposition } }
 	| { id?: string; type: "response"; command: "steer"; success: true; data: { disposition: QueuedInputDisposition } }
