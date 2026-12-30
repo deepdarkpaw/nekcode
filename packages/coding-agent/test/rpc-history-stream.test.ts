@@ -389,6 +389,37 @@ describe("opt-in bounded live history", () => {
 			event: { type: "agent_start" },
 		});
 	});
+	it("coalesces a synchronous burst without crossing the content index or settlement", async () => {
+		const { frames, stream } = collect();
+		await stream.configure(1);
+		const message = assistant("");
+		for (let i = 0; i < 132; i++)
+			stream.publish({
+				type: "message_update",
+				message,
+				assistantMessageEvent: {
+					type: "text_delta",
+					contentIndex: Math.floor(i / 66),
+					delta: "界",
+					partial: message,
+				},
+			});
+		stream.publishExternal({ type: "agent_settled", outcome: "completed" });
+		await stream.drain();
+		const events = frames.flatMap((frame) => (frame.type === "history_event" ? [frame.event] : []));
+		expect(events.at(-1)?.type).toBe("agent_settled");
+		for (const index of [0, 1]) {
+			const updates = events.map(
+				(e) => e.assistantMessageEvent as { contentIndex: number; delta: string } | undefined,
+			);
+			expect(
+				updates
+					.filter((u) => u?.contentIndex === index)
+					.map((u) => u?.delta)
+					.join(""),
+			).toBe("界".repeat(66));
+		}
+	});
 	it("HP4 pending event overflow and encoding failures are visible, never legacy fallback/provider rerun", async () => {
 		const { owner, frames, stream } = collect();
 		await stream.configure(1);

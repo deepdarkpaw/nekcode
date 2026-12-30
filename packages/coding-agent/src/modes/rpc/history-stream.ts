@@ -40,6 +40,41 @@ type Work = { epoch: string; source: HistoryStreamSource } & (
 	| { kind: "entry"; entryId: string; parentId: string | null }
 	| { kind: "event"; value: HistoryLiveEvent }
 );
+/** Only raw appends may merge. Never mutate provider data or cross a locator/reset/replacement. */
+function mergePendingDelta(previous: Work | undefined, next: Work): boolean {
+	if (previous?.kind !== "event" || next.kind !== "event" || previous.epoch !== next.epoch) return false;
+	const a = previous.value.event;
+	const b = next.value.event;
+	if (
+		a.type !== "message_update" ||
+		b.type !== a.type ||
+		previous.value.omissions.length ||
+		next.value.omissions.length
+	)
+		return false;
+	const left = a.assistantMessageEvent as Record<string, unknown> | undefined;
+	const right = b.assistantMessageEvent as Record<string, unknown> | undefined;
+	if (
+		!left ||
+		!right ||
+		left.type !== right.type ||
+		left.contentIndex !== right.contentIndex ||
+		!Number.isSafeInteger(left.contentIndex) ||
+		(left.type !== "text_delta" && left.type !== "thinking_delta" && left.type !== "toolcall_delta") ||
+		Object.keys(left).length !== 3 ||
+		Object.keys(right).length !== 3 ||
+		typeof left.delta !== "string" ||
+		typeof right.delta !== "string" ||
+		left.delta.length + right.delta.length > 16384
+	)
+		return false;
+	previous.value = {
+		event: { ...b, assistantMessageEvent: { ...right, delta: left.delta + right.delta } },
+		omissions: [],
+	};
+	return true;
+}
+
 class StreamFailure extends Error {
 	readonly code: "STREAM_LIMIT" | "STORAGE_ERROR" | "ENCODING_ERROR";
 	constructor(code: StreamFailure["code"], message: string) {
@@ -232,6 +267,7 @@ export function createHistoryStreamEmitter(
 	}
 	function enqueue(work: Work): void {
 		if (!enabled || failed || !accepting) return;
+		if (mergePendingDelta(queue.at(-1), work)) return;
 		if (queue.length >= MAX_PENDING) {
 			void fail(
 				new StreamFailure(
