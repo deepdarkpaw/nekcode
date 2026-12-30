@@ -730,6 +730,45 @@ describe.each(["sqlite", "jsonl"] as const)("bounded GUI history %s", (format) =
 		expect(read({ ...command, maxBytes: size })).toEqual(page);
 		error({ ...command, maxBytes: size - 1 }, "RESPONSE_LIMIT");
 	});
+	it("HC4 chunk transport preserves one >12 MB SQLite turn, its boundary and digest", async () => {
+		const entries = rounds(2);
+		const answer = entries[3];
+		if (answer.type !== "message" || answer.message.role !== "assistant") throw new Error("fixture");
+		const text = "界😀".repeat(1850000);
+		answer.message.content = [{ type: "text", text }];
+		const sessionPath = sqlite("chunked", entries);
+		const request = { id: "big", type: "read_history_page", sessionPath, maxBytes: 12 * 1024 * 1024 } as const;
+		error(request, "RESPONSE_LIMIT");
+		const parts: Buffer[] = [];
+		let total = 0;
+		const command = { ...request, chunked: 1 } as const;
+		const response = await handleGuiCommand(
+			command,
+			{
+				...ctx,
+				emit(value) {
+					const part = value as { type: string; id: string; offset: number; data: string };
+					expect(part).toMatchObject({ type: "history_page_chunk", id: request.id, offset: total });
+					const bytes = Buffer.from(part.data, "base64");
+					expect(bytes.length).toBeLessThanOrEqual(32768);
+					parts.push(bytes);
+					total += bytes.length;
+				},
+			},
+			{ reload: async () => ({ deferred: false, diagnostics: [] }) },
+		);
+		const encoded = Buffer.concat(parts);
+		expect(response).toMatchObject({
+			success: true,
+			data: { kind: "history_page_end", bytes: total, sha256: createHash("sha256").update(encoded).digest("hex") },
+		});
+		const decoded = JSON.parse(encoded.toString());
+		expect(decoded.turns).toHaveLength(1);
+		expect(decoded.entries).toHaveLength(2);
+		expect(decoded.hasOlder).toBe(true);
+		expect(encoded.includes(text)).toBe(true);
+		expect(read({ ...request, beforeCursor: decoded.olderCursor }).turns[0].position).toBe(0);
+	});
 	it("HC4 oversized anchor fails with position/size/budget and never partial data", () => {
 		const entries = rounds(1);
 		const answer = entries[1];
@@ -1606,7 +1645,13 @@ it("HP11 persisted watermark/active leaf fencing and explicit foreign session se
 });
 it("HC8 capability v2, removed commands, exported command table, control allowlist and handler agree", async () => {
 	const info = buildGuiInfo({ agentDir: join(root, "agent"), cwd: root, entryPath: join(root, "cli.ts") });
-	expect(info.capabilities).toEqual({ historyPages: 2, historyStream: 1, resources: 1, modelScope: 1 });
+	expect(info.capabilities).toEqual({
+		historyPages: 2,
+		historyPageChunks: 1,
+		historyStream: 1,
+		resources: 1,
+		modelScope: 1,
+	});
 	expect(NEK_CONTROL_COMMANDS).not.toContain("set_history_stream");
 	const sessionPath = sqlite("handler", rounds(1));
 	for (const type of [

@@ -37,6 +37,9 @@ const SECRET = randomBytes(32);
 const DEFAULT_BYTES = 1024 * 1024;
 const MAX_TOOL_ANCHORS = 256;
 const MAX_PAGE_ENTRIES = 2000;
+// Ordinary pages retain their budget. Only the indivisible anchor gets a larger bounded envelope.
+const MAX_CHUNKED_ENTRIES = 4096;
+const MAX_CHUNKED_BYTES = 40 * 1024 * 1024;
 type Turn = { id: string; start: number; header: number; end: number; userEntryId: string | null };
 type Token = {
 	session: string;
@@ -540,14 +543,16 @@ function completePage(
 		entries: [],
 		seed: selection(view, view.turns[low]?.header ?? 0),
 	});
-	for (const position of order) {
+	const anchorBudget = command.chunked ? MAX_CHUNKED_BYTES : budget;
+	admission: for (const position of order) {
 		const turn = view.turns[position];
 		const count = turn.end - turn.start;
-		if (entryCount + count > MAX_PAGE_ENTRIES) {
+		const entryLimit = command.chunked && !admitted.length ? MAX_CHUNKED_ENTRIES : MAX_PAGE_ENTRIES;
+		if (entryCount + count > entryLimit) {
 			if (!admitted.length)
 				fail(
 					"RESPONSE_LIMIT",
-					`Turn at position ${position} has ${count} entries; page cap ${MAX_PAGE_ENTRIES}, byte budget ${budget}`,
+					`Turn at position ${position} has ${count} entries; page cap ${entryLimit}, byte budget ${anchorBudget}`,
 				);
 			break;
 		}
@@ -558,15 +563,20 @@ function completePage(
 			const entry = index === turn.header ? descriptor.header : displayEntry(view, index);
 			entries.push(entry);
 			bytes += Buffer.byteLength(JSON.stringify(entry));
+			if (admitted.length && bodyBytes + bytes > budget) break admission;
+			if (bytes > MAX_CHUNKED_BYTES) fail("RESPONSE_LIMIT", `Turn at position ${position} exceeds 40 MB`);
 		}
 		// Each noninitial array item adds one comma, including entries within this turn.
 		bytes += count - 1 + (admitted.length ? 2 : 0);
 		const low = Math.min(first, position);
 		const high = Math.max(last, position);
 		const required = responseSize(command, { ok: true, ...shell(low, high) }) + bodyBytes + bytes;
-		if (required > budget) {
+		if (required > (admitted.length ? budget : anchorBudget)) {
 			if (!admitted.length)
-				fail("RESPONSE_LIMIT", `Turn at position ${position} requires ${required} bytes; byte budget ${budget}`);
+				fail(
+					"RESPONSE_LIMIT",
+					`Turn at position ${position} requires ${required} bytes; byte budget ${anchorBudget}`,
+				);
 			break;
 		}
 		admitted.push({ descriptor, entries });
@@ -574,6 +584,7 @@ function completePage(
 		entryCount += count;
 		first = low;
 		last = high;
+		if (required >= budget || count > MAX_PAGE_ENTRIES) break;
 	}
 	const assemble = (): RpcHistoryPage => {
 		const sorted = [...admitted].sort((a, b) => a.descriptor.position - b.descriptor.position);
@@ -586,6 +597,8 @@ function completePage(
 		};
 	};
 	const result = assemble();
+	// The shell plus measured array items already accounts for the entire chunked response.
+	if (command.chunked) return result;
 	const size = responseSize(command, { ok: true, ...result });
 	if (size <= budget) return result;
 	if (admitted.length <= 1)
@@ -817,6 +830,12 @@ export function readHistoryCommand(
 		if (command.id !== undefined && (typeof command.id !== "string" || Buffer.byteLength(command.id) > 256))
 			fail("INVALID_REQUEST", "History request id exceeds 256 bytes");
 		const budget = integer(command.maxBytes, DEFAULT_BYTES, 65536, 32 * 1024 * 1024);
+		if (
+			command.type === "read_history_page" &&
+			command.chunked !== undefined &&
+			(command.chunked !== 1 || !command.id || command.view === "summary")
+		)
+			fail("INVALID_REQUEST", "Chunked history requires version 1, request id and entries or target view");
 		for (const field of [
 			"beforeCursor",
 			"afterCursor",
@@ -856,7 +875,8 @@ export function readHistoryCommand(
 		view.storage.verify();
 		const result = { ok: true as const, ...data };
 		const checkedCompletePage = command.type === "read_history_page" && (command.view ?? "entries") === "entries";
-		if (!checkedCompletePage && responseSize(command, result) > budget)
+		const limit = command.type === "read_history_page" && command.chunked ? MAX_CHUNKED_BYTES : budget;
+		if (!checkedCompletePage && responseSize(command, result) > limit)
 			fail("RESPONSE_LIMIT", "History response exceeds requested byte budget");
 		return result;
 	} catch (error) {

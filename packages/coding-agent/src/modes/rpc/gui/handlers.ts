@@ -6,6 +6,9 @@
  * session-only commands before they reach it.
  */
 
+import { createHash } from "node:crypto";
+import { waitForRawStdoutBackpressure } from "../../../core/output-guard.ts";
+import { historyJsonChunks } from "../history-json-stream.ts";
 import type { RpcResponse } from "../rpc-types.ts";
 import { authLogin, authLogout, authStatus } from "./auth.ts";
 import { createReloadScheduler, validateConfig } from "./config.ts";
@@ -71,6 +74,9 @@ export function createGuiDeps(getContext: () => GuiContext, isBusy: () => boolea
 	return { reload: createReloadScheduler(getContext, isBusy) };
 }
 
+// Bound simultaneous materialized pages while stdout is stalled. All GUI contexts share one process.
+let activePageStreams = 0;
+
 /** Handle one GUI command, or return `undefined` when the type belongs to another handler. */
 export async function handleGuiCommand(
 	command: { id?: string; type: string },
@@ -111,8 +117,42 @@ export async function handleGuiCommand(
 				return guiSuccess(id, "rename_session", {});
 			case "read_session_metadata":
 				return guiSuccess(historyId, cmd.type, readHistoryCommand(ctx, cmd));
-			case "read_history_page":
-				return guiSuccess(historyId, cmd.type, readHistoryCommand(ctx, cmd));
+			case "read_history_page": {
+				if (!cmd.chunked || !historyId) return guiSuccess(historyId, cmd.type, readHistoryCommand(ctx, cmd));
+				if (activePageStreams >= 2)
+					return guiError(historyId, cmd.type, "History transfer capacity exceeded; retry");
+				activePageStreams++;
+				try {
+					const page = readHistoryCommand(ctx, cmd);
+					if (!page.ok) return guiSuccess(historyId, cmd.type, page);
+					const digest = createHash("sha256");
+					let bytes = 0;
+					for (const part of historyJsonChunks(page)) {
+						// Keep even the smallest negotiated 64 KB JSONL envelope within budget.
+						for (let start = 0; start < part.length; start += 32768) {
+							const body = part.subarray(start, start + 32768);
+							ctx.emit({
+								type: "history_page_chunk",
+								id: historyId,
+								offset: bytes,
+								data: body.toString("base64"),
+							});
+							digest.update(body);
+							bytes += body.length;
+							await waitForRawStdoutBackpressure();
+						}
+					}
+					return {
+						type: "response",
+						id: historyId,
+						command: cmd.type,
+						success: true,
+						data: { kind: "history_page_end", bytes, sha256: digest.digest("hex") },
+					};
+				} finally {
+					activePageStreams--;
+				}
+			}
 			case "read_history_directory":
 				return guiSuccess(historyId, cmd.type, readHistoryCommand(ctx, cmd));
 			case "read_history_subagent":
