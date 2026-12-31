@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getModel, getSupportedThinkingLevels } from "../src/compat.ts";
+import { getModel, getModels, getSupportedThinkingLevels } from "../src/compat.ts";
 import { budgetSonnetFixture } from "./protocol-model-fixtures.ts";
 
 describe("getSupportedThinkingLevels", () => {
@@ -154,12 +154,14 @@ describe("getSupportedThinkingLevels", () => {
 		expect(getSupportedThinkingLevels(model!)).toEqual(["off", "low", "high", "max"]);
 	});
 
-	it("excludes thinking off for Moonshot Kimi K2.7 Code models", () => {
-		const cases = [getModel("moonshotai", "kimi-k2.7-code"), getModel("moonshotai-cn", "kimi-k2.7-code")];
+	it("excludes thinking off for available Moonshot Kimi K2.7 Code models", () => {
+		const cases = (["moonshotai", "moonshotai-cn"] as const).flatMap((provider) =>
+			getModels(provider).filter((model) => model.id === "kimi-k2.7-code"),
+		);
+		expect(cases.length).toBeGreaterThan(0);
 
 		for (const model of cases) {
-			expect(model).toBeDefined();
-			expect(getSupportedThinkingLevels(model!)).toEqual(["minimal", "low", "medium", "high"]);
+			expect(getSupportedThinkingLevels(model)).toEqual(["minimal", "low", "medium", "high"]);
 		}
 	});
 

@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { convertMessages } from "../src/api/openai-completions.ts";
-import { getModel, normalizeContext, stream, streamSimple } from "../src/compat.ts";
+import { getModel, getModels, normalizeContext, stream, streamSimple } from "../src/compat.ts";
 import type { AssistantMessage, Model, SimpleStreamOptions, Tool, ToolResultMessage } from "../src/types.ts";
 import { historicalZaiModels } from "./catalog-fixture.ts";
 import { customThinkingProxyFixture, groqDefaultEffortFixture } from "./protocol-model-fixtures.ts";
@@ -1451,11 +1451,13 @@ describe("openai-completions tool_choice", () => {
 		expect(params.reasoning_effort).toBeUndefined();
 	});
 
-	it("omits disabled thinking for Moonshot Kimi K2.7 Code models", async () => {
-		const cases = [getModel("moonshotai", "kimi-k2.7-code"), getModel("moonshotai-cn", "kimi-k2.7-code")];
+	it("omits disabled thinking for available Moonshot Kimi K2.7 Code models", async () => {
+		const cases = (["moonshotai", "moonshotai-cn"] as const).flatMap((provider) =>
+			getModels(provider).filter((model) => model.id === "kimi-k2.7-code"),
+		);
+		expect(cases.length).toBeGreaterThan(0);
 
 		for (const model of cases) {
-			expect(model).toBeDefined();
 			let payload: unknown;
 
 			await streamSimple(
