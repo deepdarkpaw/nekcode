@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
 import { stripBom } from "../../utils/text.ts";
 
 export interface ExternalEditorOptions {
@@ -10,6 +11,23 @@ export interface ExternalEditorOptions {
 }
 
 export type ExternalEditorResult = { status: "complete"; content: string } | { status: "failed" };
+
+/** Leave a fullscreen transcript in terminal scrollback while the external editor owns the terminal. */
+export function stopForExternalEditor(tui: TUI): void {
+	if (tui.mode === "regular") {
+		tui.stop();
+		return;
+	}
+
+	// Render the children directly with a main-screen renderer: the fullscreen layout needs a viewport height and would
+	// otherwise collapse the transcript to one row when the alternate screen is stopped.
+	tui.stop({ preserveScreen: true });
+	const transcript = new TuiMainScreen(tui.terminal, tui.getShowHardwareCursor());
+	for (const child of tui.children) transcript.addChild(child);
+	transcript.start();
+	transcript.renderNow();
+	transcript.stop();
+}
 
 export async function editInExternalEditor(options: ExternalEditorOptions): Promise<ExternalEditorResult> {
 	const directory = mkdtempSync(join(tmpdir(), "pi-editor-"));

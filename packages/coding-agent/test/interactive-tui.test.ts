@@ -5,6 +5,7 @@ import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSession } from "../src/core/agent-session.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import type { FullscreenExitOutput, TuiMode } from "../src/core/settings-manager.ts";
+import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
 import type { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import {
 	BranchSummaryStatusIndicator,
@@ -14,6 +15,7 @@ import {
 	type StatusIndicatorKind,
 	WorkingStatusIndicator,
 } from "../src/modes/interactive/components/status-indicator.ts";
+import { stopForExternalEditor } from "../src/modes/interactive/external-editor.ts";
 import {
 	createInteractiveTui,
 	createInteractiveTuiReference,
@@ -173,6 +175,52 @@ describe("createInteractiveTui", () => {
 
 		expect(stableUi.mode).toBe("fullscreen");
 		expect([terminal.startCount, terminal.stopCount]).toEqual([2, 2]);
+	});
+});
+
+describe("external editor terminal handoff", () => {
+	it("stops regular mode without dumping a duplicate transcript", async () => {
+		const terminal = new RecordingTerminal(40, 8);
+		const ui = createInteractiveTui({
+			tuiMode: "regular",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal,
+		});
+		ui.addChild(new Text("regular transcript", 0, 0));
+		ui.start();
+		await terminal.waitForRender();
+		stopForExternalEditor(ui);
+		expect(terminal.stopCount).toBe(1);
+	});
+
+	it("prints the fullscreen transcript to scrollback before handing over the terminal", async () => {
+		const terminal = new RecordingTerminal(40, 8);
+		const ui = createInteractiveTui({
+			tuiMode: "fullscreen",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal,
+		});
+		const messages = Array.from({ length: 24 }, (_, index) => `transcript ${index}`);
+		const parts = {
+			document: new Text(messages.join("\n"), 0, 0),
+			pendingMessages: new Container(),
+			status: new Container(),
+			editor: new Text("editor", 0, 0),
+			footer: new Text("footer", 0, 0),
+		};
+		for (const part of Object.values(parts)) ui.addChild(part);
+		ui.setLayoutRoot(createChatViewport(parts).root);
+		ui.start();
+		try {
+			await terminal.waitForRender();
+			stopForExternalEditor(ui);
+			expect(terminal.writes.some((write) => write.includes("transcript 0"))).toBe(true);
+			expect(terminal.writes.some((write) => write.includes("transcript 23"))).toBe(true);
+		} finally {
+			ui.stop({ preserveScreen: true });
+		}
 	});
 });
 

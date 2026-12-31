@@ -18,7 +18,7 @@ import { debugCommand, newCommand } from "../shared/commands/session-commands.ts
 import type { EditorKeys } from "../shared/editor-keys.ts";
 import { suspendToBackground } from "../shared/lifecycle.ts";
 import type { CustomEditor } from "./components/custom-editor.ts";
-import { editInExternalEditor } from "./external-editor.ts";
+import { editInExternalEditor, stopForExternalEditor } from "./external-editor.ts";
 
 /** What the key bindings use from the mode. */
 export interface InteractiveKeyHost {
@@ -104,8 +104,8 @@ export function suspendTui(host: {
 async function openExternalEditor(host: InteractiveKeyHost): Promise<void> {
 	const editor = host.editor();
 	const content = editor.getExpandedText?.() ?? editor.getText();
-	host.ui.stop();
 	try {
+		stopForExternalEditor(host.ui);
 		const result = await editInExternalEditor({
 			command: host.settingsManager().getExternalEditorCommand(),
 			content,
