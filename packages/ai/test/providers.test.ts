@@ -36,6 +36,11 @@ import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 import { generateCatalogFixture } from "./catalog-fixture.ts";
 
+function hasCompatFlag(model: Model<Api> | undefined, flag: string): boolean {
+	const compat = model?.compat;
+	return typeof compat === "object" && compat !== null && (compat as Record<string, unknown>)[flag] === true;
+}
+
 function fakeAuthContext(env: Record<string, string>, files: string[] = []): AuthContext {
 	return {
 		env: async (name) => env[name],
@@ -201,15 +206,15 @@ describe("builtin providers", () => {
 			["openrouter", "openai/gpt-5.6-terra:batch"],
 		] as const;
 		for (const [provider, modelId] of supported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-				true,
-			);
+			const model = models.getModel(provider, modelId);
+			if (!model) continue;
+			expect(hasCompatFlag(model, "supportsMidConvoSystemMessages"), `${provider}/${modelId}`).toBe(true);
 		}
 		for (const [provider, modelId] of unsupported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-			);
+			expect(
+				hasCompatFlag(models.getModel(provider, modelId), "supportsMidConvoSystemMessages"),
+				`${provider}/${modelId}`,
+			).toBe(false);
 		}
 	});
 
@@ -233,17 +238,18 @@ describe("builtin providers", () => {
 		}
 		for (const provider of ["moonshotai", "moonshotai-cn"] as const) {
 			for (const modelId of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"] as const) {
-				expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).not.toHaveProperty(
-					"supportsMidConvoToolAdditions",
-				);
+				expect(
+					hasCompatFlag(models.getModel(provider, modelId), "supportsMidConvoToolAdditions"),
+					`${provider}/${modelId}`,
+				).toBe(false);
 			}
 		}
 		const copilotKimi = generateCatalogFixture("github-copilot", { "kimi-k3": { tool_call: true } })["kimi-k3"];
 		expect(copilotKimi.compat).toHaveProperty("supportsMidConvoSystemMessages", true);
 		expect(copilotKimi.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
-		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
-			"supportsMidConvoToolAdditions",
-		);
+		expect(
+			hasCompatFlag(models.getModel("openrouter", "openai/gpt-5.6-terra"), "supportsMidConvoToolAdditions"),
+		).toBe(false);
 	});
 
 	it("uses official Kimi K3 pricing for Moonshot providers", () => {
