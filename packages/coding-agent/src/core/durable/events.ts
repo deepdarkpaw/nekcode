@@ -630,7 +630,7 @@ function appendAtPath(call: ToolCall, path: readonly (string | number)[], delta:
 	container[key] = (typeof current === "string" ? current : "") + delta;
 }
 
-function inputText(content: UserMessage["content"]): string {
+export function inputText(content: UserMessage["content"]): string {
 	if (typeof content === "string") return content;
 	return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }

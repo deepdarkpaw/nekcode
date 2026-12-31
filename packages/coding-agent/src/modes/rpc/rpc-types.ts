@@ -75,7 +75,9 @@ export type RpcCommand =
 	| { id?: string; type: "steer"; message: string; images?: ImageContent[] }
 	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
 	| { id?: string; type: "abort" }
+	| { id?: string; type: "abort_tool_call"; toolCallId: string }
 	| { id?: string; type: "clear_queue" }
+	| { id?: string; type: "remove_queued_input"; behavior: "steer" | "followUp"; index: number; text: string }
 	| { id?: string; type: "new_session"; parentSession?: string }
 
 	// State
@@ -201,6 +203,8 @@ export type RpcResponse =
 			data: { disposition: QueuedInputDisposition };
 	  }
 	| { id?: string; type: "response"; command: "abort"; success: true }
+	| { id?: string; type: "response"; command: "abort_tool_call"; success: true; data: { aborted: boolean } }
+	| { id?: string; type: "response"; command: "remove_queued_input"; success: true; data: { removed: boolean } }
 	| {
 			id?: string;
 			type: "response";

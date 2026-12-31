@@ -176,6 +176,36 @@ Response:
 
 To implement interactive Esc behavior, send `clear_queue` before `abort`, then restore the returned text in the client editor. `abort` continues queued messages when they remain in the session.
 
+### remove_queued_input
+
+Withdraw one queued message and leave the others in place. `behavior` is `steer` or `followUp`; `index` and `text` are the message's position and text in that list of the latest `queue_update` event.
+
+```json
+{"type": "remove_queued_input", "behavior": "steer", "index": 0, "text": "Change direction"}
+```
+
+Response:
+```json
+{"type": "response", "command": "remove_queued_input", "success": true, "data": {"removed": true}}
+```
+
+`removed` is `false` when that position holds another message or the message already joined the run. A `queue_update` event reports the remaining messages. `nek gui-info --json` advertises this command as `removeQueuedInput: 1`.
+
+### abort_tool_call
+
+Stop one running tool call without aborting the run. The call ends with an error result: a text block with the output produced so far, when there is any, then a text block that tells the model the user stopped it. Its `details` are `{"stopped": true}`. The model then continues with that result.
+
+```json
+{"type": "abort_tool_call", "toolCallId": "call_abc123"}
+```
+
+Response:
+```json
+{"type": "response", "command": "abort_tool_call", "success": true, "data": {"aborted": true}}
+```
+
+`aborted` is `false` when the call has not started or already ended. `nek gui-info --json` advertises this command as `abortToolCall: 1`.
+
 ### new_session
 
 Start a fresh session. Can be canceled by a `session_before_switch` extension event handler.

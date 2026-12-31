@@ -1651,6 +1651,8 @@ it("HC8 capability v2, removed commands, exported command table, control allowli
 		historyStream: 1,
 		resources: 1,
 		modelScope: 1,
+		abortToolCall: 1,
+		removeQueuedInput: 1,
 	});
 	expect(NEK_CONTROL_COMMANDS).not.toContain("set_history_stream");
 	const sessionPath = sqlite("handler", rounds(1));

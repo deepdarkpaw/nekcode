@@ -111,6 +111,8 @@ export type PendingResults = {
 	readonly terminated: Set<string>;
 	/** Memos of the calls running now, by call ID; see `ExtensionContext.getToolCallMemo`. */
 	readonly calls: Map<string, ToolCallMemo>;
+	/** Stops one running call without aborting its run, by call ID; see `AgentSession.abortToolCall`. */
+	readonly stops: Map<string, AbortController>;
 };
 
 /** The parts of a pi tool result that only events carry. */
@@ -126,7 +128,7 @@ export type HookBridge = CompactionBridge & {
 };
 
 export function createPendingResults(): PendingResults {
-	return { byTask: new Map(), extras: new Map(), terminated: new Set(), calls: new Map() };
+	return { byTask: new Map(), extras: new Map(), terminated: new Set(), calls: new Map(), stops: new Map() };
 }
 
 function setExtras(pending: PendingResults, callId: string, extras: ResultExtras): void {
@@ -143,6 +145,7 @@ function setExtras(pending: PendingResults, callId: string, extras: ResultExtras
  * - The result keeps pi's content, details, `isError`, usage, and `terminate`.
  * - A throw becomes pi's error result (the message as text), not durable's `<harness>` diagnostic.
  * - A `tool_call` block recorded by the hook bridge returns pi's block result.
+ * - A call the user stopped on its own returns an error result with details `{ stopped: true }`; the run goes on.
  *
  * Replay: an interrupted call reruns after a crash when the tool declares `replay: "safe"`, or, without a
  * declaration, when it is one of {@link REPLAY_SAFE_TOOL_NAMES}.
@@ -171,15 +174,20 @@ export function toDurableTool(tool: AgentTool, pending: PendingResults): ToolReg
 				setExtras(pending, api.callId, { terminate: blocked.terminate });
 				return blockedResult(blocked);
 			}
-			const signal = context.abortSignal;
+			const runSignal = context.abortSignal;
+			const stop = new AbortController();
+			const signal = runSignal === undefined ? stop.signal : AbortSignal.any([runSignal, stop.signal]);
 			let result: AgentToolResult<unknown>;
 			pending.calls.set(api.callId, toolCallMemo(api, context));
+			pending.stops.set(api.callId, stop);
 			try {
 				result = await tool.execute(api.callId, args, signal, (partial) => publishPartial(api, partial, context));
 			} catch (error) {
-				return errorResult(error instanceof Error ? error.message : String(error));
+				const message = error instanceof Error ? error.message : String(error);
+				return stop.signal.aborted && runSignal?.aborted !== true ? stoppedResult(message) : errorResult(message);
 			} finally {
 				pending.calls.delete(api.callId);
+				pending.stops.delete(api.callId);
 			}
 			if (result.structuredContent !== undefined) {
 				pending.byTask.set(api.taskId, { structuredContent: result.structuredContent });
@@ -223,6 +231,19 @@ function publishPartial(api: ToolExecutionApi, partial: AgentToolResult<unknown>
 /** Pi's result for a thrown tool error (`createErrorToolResult`). */
 function errorResult(message: string): ToolExecutionResult {
 	return { content: [{ type: "text", text: message }], details: {}, isError: true };
+}
+
+/** Tells the model why the call ended, so it does not start the same call again. */
+const STOPPED_BY_USER = "The user stopped this tool call. Continue without running it again unless the user asks.";
+
+/** The result of a call the user stopped on its own: what the tool reported, then the reason as its own block. */
+function stoppedResult(message: string): ToolExecutionResult {
+	const reported = message === "" ? [] : [{ type: "text" as const, text: message }];
+	return {
+		content: [...reported, { type: "text", text: STOPPED_BY_USER }],
+		details: { stopped: true },
+		isError: true,
+	};
 }
 
 /** Pi's result for a call a `tool_call` handler blocked. */

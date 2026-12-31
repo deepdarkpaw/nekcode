@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AgentMessage, AgentTool, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import type { Api, Model, Models, UserMessage } from "@earendil-works/pi-ai";
 import { retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import {
 	type AgentEventStream,
@@ -35,7 +35,7 @@ import {
 	CompactionRequestDoc,
 	SettlementDoc,
 } from "./entries.ts";
-import { DurableEventAdapter, type DurableSessionEvent } from "./events.ts";
+import { DurableEventAdapter, type DurableSessionEvent, inputText } from "./events.ts";
 import type { DurableHostHooks } from "./hooks.ts";
 import { acquireSessionLock, type SessionLock, sessionLockPath } from "./lock.ts";
 import { planSystemEntries } from "./prompt.ts";
@@ -425,6 +425,14 @@ export class DurableEngine {
 		return this.#pending.calls.get(toolCallId);
 	}
 
+	/** Stop one running tool call; the run continues with its error result. False when the call is not running. */
+	abortToolCall(toolCallId: string): boolean {
+		const stop = this.#pending.stops.get(toolCallId);
+		if (stop === undefined || stop.signal.aborted) return false;
+		stop.abort();
+		return true;
+	}
+
 	/** Whether a finished call's result asked to end the run (`terminate`); taken once, by the round's `afterTools`. */
 	takeResultTerminate(toolCallId: string): boolean {
 		return this.#pending.terminated.delete(toolCallId);
@@ -445,6 +453,20 @@ export class DurableEngine {
 		}
 		await this.#drain();
 	}
+
+	/**
+	 * Withdraw one queued input, named by its position among the queued inputs of its mode. False when that position no
+	 * longer holds `text`, or when the input was placed in the run first. The `queue_update` event follows; waiting for
+	 * it here would wait for the whole run.
+	 */
+	async removeQueuedInput(mode: "steer" | "followUp", index: number, text: string): Promise<boolean> {
+		const inbox = await this.harness.snapshot(InboxDoc, this.#conversation.id, BACKGROUND_CONTEXT);
+		const item = inbox?.items.filter((candidate) => candidate.mode === mode)[index];
+		if (item === undefined || item.mode === "write") return false;
+		if (inputText(item.content as UserMessage["content"]) !== text) return false;
+		return (await this.harness.abortSubmission(item.id, BACKGROUND_CONTEXT, this.#conversation.id)) === "aborted";
+	}
+
 	/** Abort the run and withdraw queued inputs. */
 	async abort(): Promise<void> {
 		await this.#conversation.abort(BACKGROUND_CONTEXT);

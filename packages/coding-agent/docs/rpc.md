@@ -168,6 +168,8 @@ The detailed references formerly on this page now have dedicated pages. These an
 <a id="follow_up"></a>
 <a id="abort"></a>
 <a id="clear_queue"></a>
+<a id="remove_queued_input"></a>
+<a id="abort_tool_call"></a>
 <a id="new_session"></a>
 <a id="get_state"></a>
 <a id="get_messages"></a>

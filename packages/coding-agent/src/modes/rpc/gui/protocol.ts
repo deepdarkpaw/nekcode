@@ -37,7 +37,17 @@ export type RpcEndpointApi = (typeof NEK_ENDPOINT_APIS)[number];
 /** Output of `nek gui-info --json`. */
 export interface RpcGuiInfo {
 	protocolVersion: number;
-	capabilities: { historyPages: 2; historyPageChunks: 1; historyStream: 1; resources: 1; modelScope: 1 };
+	capabilities: {
+		historyPages: 2;
+		historyPageChunks: 1;
+		historyStream: 1;
+		resources: 1;
+		modelScope: 1;
+		/** `abort_tool_call`. */
+		abortToolCall: 1;
+		/** `remove_queued_input`. */
+		removeQueuedInput: 1;
+	};
 	/** nek version from package.json `nekConfig.version`, e.g. "0.4.0". */
 	nekVersion: string;
 	/** Base pi version, e.g. "1.0.2". */

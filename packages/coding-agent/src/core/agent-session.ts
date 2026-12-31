@@ -2710,6 +2710,26 @@ export class AgentSession {
 		return { steering, followUp };
 	}
 
+	/**
+	 * Withdraw one queued message and keep the others. `index` is its position in the visible queue of `behavior`, and
+	 * `text` its visible text: false when the message at that position changed or already joined the run.
+	 */
+	async removeQueuedInput(behavior: "steer" | "followUp", index: number, text: string): Promise<boolean> {
+		const visible = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
+		if (visible[index] !== text) return false;
+		// Inputs held here follow the ones durable already queued.
+		const held = this._heldInputs.filter((input) => input.behavior === behavior);
+		const input = held[index - (visible.length - held.length)];
+		if (input === undefined) {
+			if (!this._engineOpened()) return false;
+			return await (await this._engineOrThrow()).removeQueuedInput(behavior, index, text);
+		}
+		this._heldInputs.splice(this._heldInputs.indexOf(input), 1);
+		visible.splice(index, 1);
+		this._emitQueueUpdate();
+		return true;
+	}
+
 	/** Number of pending user messages, including submissions deferred until settlement. */
 	get pendingMessageCount(): number {
 		return (
@@ -2731,6 +2751,14 @@ export class AgentSession {
 
 	get resourceLoader(): ResourceLoader {
 		return this._resourceLoader;
+	}
+
+	/**
+	 * Stop one running tool call and let the run continue with its error result. Returns false when the call is not
+	 * running (it has not started yet, or it already ended).
+	 */
+	abortToolCall(toolCallId: string): boolean {
+		return this._engine?.abortToolCall(toolCallId) ?? false;
 	}
 
 	/**
@@ -4131,8 +4159,12 @@ export class AgentSession {
 
 		const oldLeafId = this.sessionManager.getLeafId();
 
-		// No-op if already at target
-		if (targetId === oldLeafId) {
+		const targetEntry = this.sessionManager.getEntry(targetId);
+		// No-op if already at target; a user or custom message still moves the leaf to its parent, to be sent again.
+		const movesToParent =
+			targetEntry?.type === "custom_message" ||
+			(targetEntry?.type === "message" && targetEntry.message.role === "user");
+		if (targetId === oldLeafId && !movesToParent) {
 			return { cancelled: false };
 		}
 
@@ -4141,7 +4173,6 @@ export class AgentSession {
 			throw new Error("No model available for summarization");
 		}
 
-		const targetEntry = this.sessionManager.getEntry(targetId);
 		if (!targetEntry) {
 			throw new Error(`Entry ${targetId} not found`);
 		}

@@ -16,6 +16,7 @@
 ### Added
 
 - Added GPT-6.2 Sol and GPT-6.2 Astra to the OpenAI, Azure OpenAI Responses, and OpenAI Codex catalogs with an 800K context window.
+- Added the RPC commands `abort_tool_call`, which stops one running tool call and lets the run continue, and `remove_queued_input`, which withdraws one queued message; also `AgentSession.abortToolCall()`/`removeQueuedInput()` and the matching `RpcClient` methods.
 - Added GUI RPC commands `list_resources` and `set_resource_enabled` for skills and prompt templates, and `get_model_scope` for the effective `enabledModels` filter. `nek gui-info --json` advertises them as `resources: 1` and `modelScope: 1`.
 - Added the built-in `ast_grep` tool for structural code search (nekcode).
 - Added the built-in `nek` extension with `todo_write`, the todo widget, and `/todos` (nekcode).

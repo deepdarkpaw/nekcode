@@ -243,6 +243,24 @@ export class RpcClient {
 	}
 
 	/**
+	 * Stop one running tool call; the run continues with its error result.
+	 * @returns false when the call is not running
+	 */
+	async abortToolCall(toolCallId: string): Promise<boolean> {
+		const response = await this.send({ type: "abort_tool_call", toolCallId });
+		return this.getData<{ aborted: boolean }>(response).aborted;
+	}
+
+	/**
+	 * Withdraw one queued message, named by its position and text in the latest `queue_update`.
+	 * @returns false when the queue changed or the message already joined the run
+	 */
+	async removeQueuedInput(behavior: "steer" | "followUp", index: number, text: string): Promise<boolean> {
+		const response = await this.send({ type: "remove_queued_input", behavior, index, text });
+		return this.getData<{ removed: boolean }>(response).removed;
+	}
+
+	/**
 	 * Clear queued steering and follow-up messages, returning their text.
 	 */
 	async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {

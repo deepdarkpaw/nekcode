@@ -61,7 +61,7 @@ export type {
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
 /** Commands that stop work in progress; they never wait for a request slot. */
-const RPC_CONTROL_COMMANDS: ReadonlySet<string> = new Set(["abort", "abort_bash", "abort_retry"]);
+const RPC_CONTROL_COMMANDS: ReadonlySet<string> = new Set(["abort", "abort_bash", "abort_retry", "abort_tool_call"]);
 
 export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<never> {
 	takeOverStdout();
@@ -462,6 +462,20 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				ui.cancelAll();
 				await session.abort();
 				return success(id, "abort");
+			}
+
+			case "abort_tool_call": {
+				if (typeof command.toolCallId !== "string") return error(id, command.type, "toolCallId must be a string");
+				return success(id, command.type, { aborted: session.abortToolCall(command.toolCallId) });
+			}
+
+			case "remove_queued_input": {
+				const { behavior, index, text } = command;
+				if (behavior !== "steer" && behavior !== "followUp")
+					return error(id, command.type, "behavior must be steer or followUp");
+				if (!Number.isSafeInteger(index) || index < 0 || typeof text !== "string")
+					return error(id, command.type, "index must be a position in the queue and text its message");
+				return success(id, command.type, { removed: await session.removeQueuedInput(behavior, index, text) });
 			}
 
 			case "clear_queue": {
