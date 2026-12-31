@@ -58,6 +58,20 @@ describe("fuzzyMatch", () => {
 		const result = fuzzyMatch("codex52", "gpt-5.2-codex");
 		assert.strictEqual(result.matches, true);
 	});
+
+	it("anchors a model word followed by its version", () => {
+		const opus = "anthropic anthropic/claude-opus-5-5 anthropic claude-opus-5-5 Claude Opus 5.5";
+		const sonnet = "anthropic anthropic/claude-sonnet-5-5 anthropic claude-sonnet-5-5 Claude Sonnet 5.5";
+		for (const query of ["opus55", "opus5"]) {
+			assert.ok(fuzzyMatch(query, opus).score < fuzzyMatch(query, sonnet).score, query);
+		}
+	});
+
+	it("uses a better swapped alpha numeric alignment even when the original matches", () => {
+		const opus = "anthropic anthropic/claude-opus-5-5 anthropic claude-opus-5-5 Claude Opus 5.5";
+		const sonnet = "anthropic anthropic/claude-sonnet-5-5 anthropic claude-sonnet-5-5 Claude Sonnet 5.5";
+		assert.ok(fuzzyMatch("55opus", opus).score < fuzzyMatch("55opus", sonnet).score);
+	});
 });
 
 describe("fuzzyFilter", () => {

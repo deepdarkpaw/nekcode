@@ -13,84 +13,61 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch {
 	const queryLower = query.toLowerCase();
 	const textLower = text.toLowerCase();
 
-	const matchQuery = (normalizedQuery: string): FuzzyMatch => {
-		if (normalizedQuery.length === 0) {
-			return { matches: true, score: 0 };
-		}
-
-		if (normalizedQuery.length > textLower.length) {
-			return { matches: false, score: 0 };
-		}
+	const scoreFrom = (normalizedQuery: string, start: number): FuzzyMatch => {
+		if (normalizedQuery.length === 0) return { matches: true, score: 0 };
+		if (normalizedQuery.length > textLower.length) return { matches: false, score: 0 };
 
 		let queryIndex = 0;
 		let score = 0;
-		let lastMatchIndex = -1;
+		let lastMatchIndex = start - 1;
 		let consecutiveMatches = 0;
 
 		while (queryIndex < normalizedQuery.length) {
 			const i = textLower.indexOf(normalizedQuery[queryIndex]!, lastMatchIndex + 1);
-			if (i === -1) break;
+			if (i === -1) return { matches: false, score: 0 };
 
 			const isWordBoundary = i === 0 || /[\s\-_./:]/.test(textLower[i - 1]!);
-
-			// Reward consecutive matches
 			if (lastMatchIndex === i - 1) {
 				consecutiveMatches++;
 				score -= consecutiveMatches * 5;
 			} else {
 				consecutiveMatches = 0;
-				// Penalize gaps
-				if (lastMatchIndex >= 0) {
-					score += (i - lastMatchIndex - 1) * 2;
-				}
+				if (lastMatchIndex >= start) score += (i - lastMatchIndex - 1) * 2;
 			}
-
-			// Reward word boundary matches
-			if (isWordBoundary) {
-				score -= 10;
-			}
-
-			// Slight penalty for later matches
+			if (isWordBoundary) score -= 10;
 			score += i * 0.1;
-
 			lastMatchIndex = i;
 			queryIndex++;
 		}
 
-		if (queryIndex < normalizedQuery.length) {
-			return { matches: false, score: 0 };
-		}
-
-		if (normalizedQuery === textLower) {
-			score -= 100;
-		}
-
+		if (normalizedQuery === textLower) score -= 100;
 		return { matches: true, score };
 	};
 
+	const matchQuery = (normalizedQuery: string): FuzzyMatch => {
+		const primary = scoreFrom(normalizedQuery, 0);
+		if (!primary.matches || normalizedQuery.length < 2) return primary;
+
+		// Greedy matching can take a model word's letters from unrelated earlier words. Re-score from every occurrence of
+		// the leading word/version run so queries like opus55 anchor at claude-opus-5-5.
+		const anchor = normalizedQuery.match(/^(?:[a-z]{2,}|[0-9]{2,})/)?.[0] ?? normalizedQuery;
+		let best = primary;
+		for (let start = textLower.indexOf(anchor); start !== -1; start = textLower.indexOf(anchor, start + 1)) {
+			const candidate = scoreFrom(normalizedQuery, start);
+			if (candidate.matches && candidate.score < best.score) best = candidate;
+		}
+		return best;
+	};
+
 	const primaryMatch = matchQuery(queryLower);
-	if (primaryMatch.matches) {
-		return primaryMatch;
-	}
+	const parts = queryLower.match(/^([a-z]+)([0-9]+)$/) ?? queryLower.match(/^([0-9]+)([a-z]+)$/);
+	if (!parts) return primaryMatch;
 
-	const alphaNumericMatch = queryLower.match(/^(?<letters>[a-z]+)(?<digits>[0-9]+)$/);
-	const numericAlphaMatch = queryLower.match(/^(?<digits>[0-9]+)(?<letters>[a-z]+)$/);
-	const swappedQuery = alphaNumericMatch
-		? `${alphaNumericMatch.groups?.digits ?? ""}${alphaNumericMatch.groups?.letters ?? ""}`
-		: numericAlphaMatch
-			? `${numericAlphaMatch.groups?.letters ?? ""}${numericAlphaMatch.groups?.digits ?? ""}`
-			: "";
-
-	if (!swappedQuery) {
-		return primaryMatch;
-	}
-
-	const swappedMatch = matchQuery(swappedQuery);
-	if (!swappedMatch.matches) {
-		return primaryMatch;
-	}
-
-	return { matches: true, score: swappedMatch.score + 5 };
+	const swappedMatch = matchQuery(`${parts[2]}${parts[1]}`);
+	if (!swappedMatch.matches) return primaryMatch;
+	const swappedScore = swappedMatch.score + 5;
+	if (primaryMatch.matches && primaryMatch.score <= swappedScore) return primaryMatch;
+	return { matches: true, score: swappedScore };
 }
 
 /**

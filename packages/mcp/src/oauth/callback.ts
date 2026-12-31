@@ -1,4 +1,9 @@
-import { createServer, type Server, type ServerResponse } from "node:http";
+import type * as Http from "node:http";
+import type { Server, ServerResponse } from "node:http";
+import { createRequire } from "node:module";
+
+// Keep node:http out of the module graph until OAuth callback support is actually used; its ESM facade loads undici.
+const { createServer } = createRequire(import.meta.url)("node:http") as typeof Http;
 
 /** https://fetch.spec.whatwg.org/#bad-port: these ports cannot be reached by Fetch or browsers. */
 const FETCH_BLOCKED_PORTS = new Set([

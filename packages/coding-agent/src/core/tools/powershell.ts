@@ -1,5 +1,5 @@
 import { win32 } from "node:path";
-import { getPowerShellConfig } from "../../utils/shell.ts";
+import { getPowerShellConfig, getShellEnv } from "../../utils/shell.ts";
 import {
 	type BashOperations,
 	type BashSpawnContext,
@@ -46,10 +46,12 @@ export function createLocalPowerShellOperations(): PowerShellOperations {
 				win32.basename(config.shell).toLowerCase() === "powershell.exe" && !command.endsWith("`")
 					? WINDOWS_POWERSHELL_EXIT_SUFFIX
 					: "";
+			// PowerShell 7 spends startup time on telemetry; preserve an explicit user or hook value.
+			const env = options.env ?? getShellEnv();
 			return createLocalShellOperations("PowerShell", () => config).exec(
 				`${UTF8_OUTPUT_PREFIX}${command}${suffix}`,
 				cwd,
-				options,
+				{ ...options, env: { ...env, POWERSHELL_TELEMETRY_OPTOUT: env.POWERSHELL_TELEMETRY_OPTOUT ?? "1" } },
 			);
 		},
 	};
