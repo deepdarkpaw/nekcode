@@ -7,6 +7,7 @@ export const TODO_WRITE = `Use this tool to create and manage a structured task 
 - Use it only for complex tasks that need progress tracking.
 - Skip simple work, quick fixes, questions, and explanations, even when they involve several routine steps.
 - merge=true updates items by id and keeps the others; merge=false replaces the whole list.
+- Pass one or more todo items; each item must include its id, content, and status.
 - Keep at most one item in_progress. Mark an item completed as soon as it is done, and cancelled when it is no longer needed.
 - Write items as specific actions (for example "Add retry to fetchUser"), not vague goals.`;
 

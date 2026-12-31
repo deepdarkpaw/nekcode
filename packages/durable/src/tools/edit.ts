@@ -30,6 +30,7 @@ const editSchema = openObject({
 	edits: arr(replaceEditSchema, {
 		description:
 			"One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+		minItems: 1,
 	}),
 });
 

@@ -11,7 +11,7 @@ import { todoWriteRenderers } from "../ui/renderers.ts";
 const todoWriteSchema = openObject({
 	merge: bool({
 		description:
-			"Whether to merge the todos with the existing todos. If true, the todos will be merged into the existing todos based on the id field. You can leave unchanged properties undefined. If false, the new todos will replace the existing todos.",
+			"Whether to merge the todos with the existing todos. If true, the todos will be merged into the existing todos based on the id field. Each todo item must include id, content, and status. If false, the new todos will replace the existing todos.",
 	}),
 	todos: arr(
 		openObject({
@@ -19,7 +19,10 @@ const todoWriteSchema = openObject({
 			content: str({ description: "The description/content of the TODO item" }),
 			status: StringEnum(TODO_STATUSES, { description: "The current status of the TODO item" }),
 		}),
-		{ minItems: 2, description: "Array of TODO items to update or create" },
+		{
+			minItems: 1,
+			description: "Array of one or more TODO items to update or create",
+		},
 	),
 });
 
@@ -36,8 +39,10 @@ export interface TodoWriteToolOptions {
 }
 
 /**
- * Cursor TodoWrite as `todo_write` (description and schema from reference/cursor/cursor-tools-2026.json).
- * The result text is a short summary; the full list is in `details.todos`, which replayBranch() reads back.
+ * Cursor TodoWrite semantics exposed as `todo_write`, based on reference/cursor/cursor-tools-2026.json. The local schema
+ * permits a single item because `merge=true` supports incremental updates; the reference's `minItems: 2` would reject a
+ * valid one-item merge. The result text is a short summary; the full list is in `details.todos`, which replayBranch()
+ * reads back.
  */
 export function createTodoWriteToolDefinition(
 	options: TodoWriteToolOptions,

@@ -106,6 +106,30 @@ describe("nek todo_write", () => {
 		return harness;
 	}
 
+	it("accepts a single todo for an incremental merge update", async () => {
+		const record: UiRecord = { widget: undefined, status: undefined };
+		const harness = await createNekHarness(record);
+		const initial: Todo[] = [
+			{ id: "a", content: "First", status: "completed" },
+			{ id: "b", content: "Second", status: "cancelled" },
+		];
+		const update: Todo[] = [{ id: "a", content: "First revised", status: "completed" }];
+
+		harness.setResponses([todoWriteCall(false, initial), fauxAssistantMessage("initial")]);
+		await harness.session.prompt("initial");
+		harness.setResponses([todoWriteCall(true, update), fauxAssistantMessage("updated")]);
+		await harness.session.prompt("update one");
+
+		const results = harness.session.messages.flatMap((message) =>
+			message.role === "toolResult" && message.toolName === "todo_write" ? [message] : [],
+		);
+		expect(results).toHaveLength(2);
+		expect(results[1].isError).toBe(false);
+		expect(results[1].details).toEqual({
+			todos: [update[0], initial[1]],
+		});
+	});
+
 	it("stores the list in details and in memory, and restores earlier todos after tree navigation", async () => {
 		const record: UiRecord = { widget: undefined, status: undefined };
 		const harness = await createNekHarness(record);

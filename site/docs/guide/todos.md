@@ -38,7 +38,7 @@ Plan 模式的计划被批准后，计划里的 todos 会作为普通 todos 写�
 `todo_write` 有两种写法：
 
 - `merge: false`：用新列表**整体替换**旧列表；
-- `merge: true`：按 `id` 更新已有项（只需传要改的字段），保持原有顺序，新的 `id` 追加到末尾。
+- `merge: true`：按 `id` 更新已有项，保持原有顺序，新的 `id` 追加到末尾；可以只提交一个需要更新的项，但每项仍需包含 `id`、`content` 和 `status`。
 
 工具结果只返回一行摘要给模型，例如 `Todos updated: 2/5 completed. In progress: add-schema`。
 
