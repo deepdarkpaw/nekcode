@@ -72,11 +72,11 @@ import {
 	clampReasoning,
 } from "./simple-options.ts";
 import {
-	hasExceededStrictToolLimits,
-	isStrictToolLimitError,
-	markStrictToolLimitsExceeded,
+	haveStrictToolsBeenRejected,
+	markStrictToolsRejected,
 	prefersStrictTools,
-} from "./strict-tool-limits.ts";
+	strictToolRejectionReason,
+} from "./strict-tool-rejections.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
@@ -270,7 +270,8 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			const initialSystemMessage = getInitialSystemMessage(normalizedContext.messages);
 			const initialSystemPrompt = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : undefined;
 			const tools = getCurrentTools(normalizedContext.messages);
-			let disablePreferredStrictTools = hasExceededStrictToolLimits(options.sessionId);
+			let disablePreferredStrictTools = haveStrictToolsBeenRejected(options.sessionId);
+			let hasPreferredStrictTools = false;
 			let response: ConverseStreamCommandOutput;
 			for (;;) {
 				options.signal?.throwIfAborted();
@@ -295,6 +296,10 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				if (nextCommandInput !== undefined) {
 					commandInput = nextCommandInput as typeof commandInput;
 				}
+				hasPreferredStrictTools =
+					commandInput.toolConfig?.tools?.some(
+						(definition, index) => definition.toolSpec?.strict === true && prefersStrictTools(tools[index]),
+					) ?? false;
 				options.signal?.throwIfAborted();
 				const command = new ConverseStreamCommand(commandInput);
 
@@ -302,24 +307,23 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 					response = await client.send(command, { abortSignal: options.signal });
 					break;
 				} catch (error) {
-					const hasPreferred = commandInput.toolConfig?.tools?.some(
-						(definition, index) => definition.toolSpec?.strict === true && prefersStrictTools(tools[index]),
-					);
 					if (
 						options.signal?.aborted ||
 						disablePreferredStrictTools ||
-						!hasPreferred ||
+						!hasPreferredStrictTools ||
 						!(error instanceof Error) ||
-						error.name !== "ValidationException" ||
-						!isStrictToolLimitError(error.message)
+						error.name !== "ValidationException"
 					)
 						throw error;
+					const reason = strictToolRejectionReason(error.message);
+					if (reason === undefined) throw error;
 					disablePreferredStrictTools = true;
-					markStrictToolLimitsExceeded(options.sessionId);
+					markStrictToolsRejected(options.sessionId);
 					appendAssistantMessageDiagnostic(output, {
 						type: "bedrock_strict_tools_fallback",
 						timestamp: Date.now(),
-						details: { reason: "strict_tool_limits_exceeded" },
+						error: { message: error.message },
+						details: { reason },
 					});
 				}
 			}
@@ -373,6 +377,14 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 
 			if (output.stopReason === "pending") {
 				throw new Error("Bedrock stream ended without a stop reason");
+			}
+			if (output.rawStopReason === "schema_enforcement_failed" && hasPreferredStrictTools) {
+				markStrictToolsRejected(options.sessionId);
+				appendAssistantMessageDiagnostic(output, {
+					type: "bedrock_strict_tools_fallback",
+					timestamp: Date.now(),
+					details: { reason: "schema_enforcement_failed" },
+				});
 			}
 			if (output.stopReason === "error" || output.stopReason === "aborted") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
@@ -1191,6 +1203,13 @@ function convertToolConfig(
 }
 
 function mapStopReason(reason: string | undefined): { stopReason: StopReason; errorMessage?: string } {
+	if (reason === "schema_enforcement_failed") {
+		return {
+			stopReason: "error",
+			errorMessage:
+				"Claude's output did not match a strict schema (schema_enforcement_failed); the request can be sent again",
+		};
+	}
 	switch (reason) {
 		case BedrockStopReason.END_TURN:
 		case BedrockStopReason.STOP_SEQUENCE:

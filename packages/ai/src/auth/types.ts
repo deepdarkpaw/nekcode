@@ -141,6 +141,8 @@ export type AuthEvent =
 			type: "device_code";
 			userCode: string;
 			verificationUri: string;
+			/** `verificationUri` with the device code filled in, when the provider supplies one. */
+			verificationUriComplete?: string;
 			intervalSeconds?: number;
 			expiresInSeconds?: number;
 	  }

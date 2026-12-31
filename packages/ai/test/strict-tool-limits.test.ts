@@ -5,6 +5,7 @@ import { stream as anthropic } from "../src/api/anthropic-messages.ts";
 import { stream as bedrock } from "../src/api/bedrock-converse-stream.ts";
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Model, Tool } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const aws = vi.hoisted(() => ({ send: vi.fn() }));
@@ -43,13 +44,13 @@ const context = normalizeContext({
 	messages: [{ role: "user", content: "hello", timestamp: 1 }],
 });
 const limitMessage = "Too many strict tools (21)";
-function success(): Response {
+function success(stopReason = "end_turn"): Response {
 	const events = [
 		{
 			type: "message_start",
 			message: { id: "fixture", model: model.id, usage: { input_tokens: 1, output_tokens: 0 } },
 		},
-		{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+		{ type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 1 } },
 		{ type: "message_stop" },
 	];
 	return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
@@ -89,6 +90,29 @@ describe("preferred strict tool negotiation", () => {
 		await anthropic(model, context, options).result();
 		expect(flags.at(-1)).toEqual([true, true]);
 		expect(JSON.stringify(context)).toBe(before);
+	});
+
+	it("falls back when Claude rejects a non-JSON-Schema keyword", async () => {
+		const flags: Array<Array<boolean | undefined>> = [];
+		const message =
+			"tools.lookup.input_schema: property 'x-order' is not supported, because it is not a JSON Schema keyword";
+		const fetch: typeof globalThis.fetch = async (_url, init) => {
+			const body = JSON.parse(init!.body as string);
+			flags.push(body.tools.map((definition: { strict?: boolean }) => definition.strict));
+			return flags.length === 1
+				? Response.json({ type: "error", error: { type: "invalid_request_error", message } }, { status: 400 })
+				: success();
+		};
+		const result = await anthropic(model, context, { apiKey: "fixture", fetch, maxRetries: 0 }).result();
+		expect(result.stopReason).toBe("stop");
+		expect(flags).toEqual([
+			[true, true],
+			[undefined, true],
+		]);
+		expect(result.diagnostics?.[0]).toMatchObject({
+			type: "anthropic_strict_tools_fallback",
+			details: { reason: "strict_tool_schema_unsupported" },
+		});
 	});
 
 	it.each(["invalid schema", limitMessage])("does not retry required-only tools: %s", async (message) => {
@@ -146,6 +170,53 @@ describe("preferred strict tool negotiation", () => {
 		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 
+	it("marks schema_enforcement_failed retryable and downgrades preferred tools on the next request", async () => {
+		const flags: Array<Array<boolean | undefined>> = [];
+		let attempt = 0;
+		const fetch: typeof globalThis.fetch = async (_url, init) => {
+			const body = JSON.parse(init!.body as string);
+			flags.push(body.tools.map((definition: { strict?: boolean }) => definition.strict));
+			attempt++;
+			return success(attempt === 1 ? "schema_enforcement_failed" : "end_turn");
+		};
+		const options = { apiKey: "fixture", fetch, maxRetries: 0, sessionId: "schema-fixture" };
+		const first = await anthropic(model, context, options).result();
+		expect(first.stopReason).toBe("error");
+		expect(first.rawStopReason).toBe("schema_enforcement_failed");
+		expect(isRetryableAssistantError(first)).toBe(true);
+		expect(first.diagnostics?.[0]).toMatchObject({
+			type: "anthropic_strict_tools_fallback",
+			details: { reason: "schema_enforcement_failed" },
+		});
+		const second = await anthropic(model, context, options).result();
+		expect(second.stopReason).toBe("stop");
+		expect(flags).toEqual([
+			[true, true],
+			[undefined, true],
+		]);
+	});
+
+	it("never downgrades required tools after schema_enforcement_failed", async () => {
+		const flags: Array<Array<boolean | undefined>> = [];
+		let attempt = 0;
+		const fetch: typeof globalThis.fetch = async (_url, init) => {
+			const body = JSON.parse(init!.body as string);
+			flags.push(body.tools.map((definition: { strict?: boolean }) => definition.strict));
+			attempt++;
+			return success(attempt === 1 ? "schema_enforcement_failed" : "end_turn");
+		};
+		const input = normalizeContext({
+			tools: [required],
+			messages: [{ role: "user", content: "hello", timestamp: 1 }],
+		});
+		const options = { apiKey: "fixture", fetch, maxRetries: 0, sessionId: "required-schema-fixture" };
+		const first = await anthropic(model, input, options).result();
+		expect(first.stopReason).toBe("error");
+		expect(first.diagnostics).toBeUndefined();
+		await anthropic(model, input, options).result();
+		expect(flags).toEqual([[true], [true]]);
+	});
+
 	it("renegotiates Bedrock preferred tools without weakening require", async () => {
 		const flags: Array<Array<boolean | undefined>> = [];
 		aws.send.mockImplementation(async ({ input }: { input: ConverseStreamCommandInput }) => {
@@ -172,5 +243,40 @@ describe("preferred strict tool negotiation", () => {
 			[undefined, true],
 			[undefined, true],
 		]);
+	});
+
+	it("falls back on Bedrock for a non-JSON-Schema keyword", async () => {
+		const flags: Array<Array<boolean | undefined>> = [];
+		const message = "property 'x-order' is not supported, because it is not a JSON Schema keyword";
+		aws.send.mockImplementation(async ({ input }: { input: ConverseStreamCommandInput }) => {
+			flags.push(input.toolConfig!.tools!.map((definition) => definition.toolSpec?.strict));
+			if (flags.length === 1) throw Object.assign(new Error(message), { name: "ValidationException" });
+			return {
+				$metadata: {},
+				stream: (async function* () {
+					yield { messageStart: { role: "assistant" } };
+					yield { messageStop: { stopReason: "end_turn" } };
+				})(),
+			};
+		});
+		const target: Model<"bedrock-converse-stream"> = {
+			...model,
+			api: "bedrock-converse-stream",
+			compat: { supportsStrictMode: true },
+		};
+		const result = await bedrock(target, context, {
+			region: "us-east-1",
+			cacheRetention: "none",
+			sessionId: "bedrock-schema-fixture",
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		expect(flags).toEqual([
+			[true, true],
+			[undefined, true],
+		]);
+		expect(result.diagnostics?.[0]).toMatchObject({
+			type: "bedrock_strict_tools_fallback",
+			details: { reason: "strict_tool_schema_unsupported" },
+		});
 	});
 });

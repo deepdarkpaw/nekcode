@@ -57,11 +57,11 @@ import {
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.ts";
 import {
-	hasExceededStrictToolLimits,
-	isStrictToolLimitError,
-	markStrictToolLimitsExceeded,
+	haveStrictToolsBeenRejected,
+	markStrictToolsRejected,
 	prefersStrictTools,
-} from "./strict-tool-limits.ts";
+	strictToolRejectionReason,
+} from "./strict-tool-rejections.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 /**
@@ -196,6 +196,8 @@ const SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const MID_CONVERSATION_OUTPUT_CONFIG_BETA = "mid-conversation-output-config-2026-07-01";
 const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 const INLINE_TOOLS_BETA = "inline-tools-2026-09-15";
+/** Claude 5.6 stop reason when a response cannot satisfy a strict output/tool schema. */
+const SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed";
 
 /**
  * Stable deferred tool declared whenever native tool changes are in use. Anthropic adds
@@ -473,7 +475,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				client = created.client;
 				isOAuth = created.isOAuthToken;
 			}
-			const policy = { disabled: hasExceededStrictToolLimits(options?.sessionId), hasPreferred: false };
+			const policy = { disabled: haveStrictToolsBeenRejected(options?.sessionId), hasPreferred: false };
+			let hasPreferredStrictTools = false;
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -484,6 +487,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				options?.signal?.throwIfAborted();
 				policy.hasPreferred = false;
 				let params = buildParams(model, normalizedContext, isOAuth, options, policy);
+				hasPreferredStrictTools = policy.hasPreferred;
 				const nextParams = await options?.onPayload?.(params, model);
 				if (nextParams !== undefined) params = { ...(nextParams as MessageCreateParamsStreaming), stream: true };
 				options?.signal?.throwIfAborted();
@@ -505,16 +509,18 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						!policy.hasPreferred ||
 						!(error instanceof Anthropic.APIError) ||
 						error.status !== 400 ||
-						error.type !== "invalid_request_error" ||
-						!isStrictToolLimitError(error.message)
+						error.type !== "invalid_request_error"
 					)
 						throw error;
+					const reason = strictToolRejectionReason(error.message);
+					if (reason === undefined) throw error;
 					policy.disabled = true;
-					markStrictToolLimitsExceeded(options?.sessionId);
+					markStrictToolsRejected(options?.sessionId);
 					appendAssistantMessageDiagnostic(output, {
 						type: "anthropic_strict_tools_fallback",
 						timestamp: Date.now(),
-						details: { reason: "strict_tool_limits_exceeded" },
+						error: { message: error.message },
+						details: { reason },
 					});
 				}
 			}
@@ -753,6 +759,15 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 
 			if (output.stopReason === "pending") {
 				throw new Error("Anthropic stream ended without a stop reason");
+			}
+			if (output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && hasPreferredStrictTools) {
+				// Claude's reply is unusable; the next request sends preferred strict tools non-strict.
+				markStrictToolsRejected(options?.sessionId);
+				appendAssistantMessageDiagnostic(output, {
+					type: "anthropic_strict_tools_fallback",
+					timestamp: Date.now(),
+					details: { reason: "schema_enforcement_failed" },
+				});
 			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
@@ -1526,6 +1541,11 @@ function mapStopReason(
 			return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen
 		case "sensitive": // Content flagged by safety filters (not yet in SDK types)
 			return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
+		case SCHEMA_ENFORCEMENT_FAILED:
+			return {
+				stopReason: "error",
+				errorMessage: `Claude's output did not match a strict schema (${SCHEMA_ENFORCEMENT_FAILED}); the request can be sent again`,
+			};
 		default:
 			// Handle unknown stop reasons gracefully (API may add new values)
 			throw new Error(`Unhandled stop reason: ${reason}`);
