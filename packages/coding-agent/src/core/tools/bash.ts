@@ -92,6 +92,17 @@ export interface BashOperations {
 	) => Promise<{ exitCode: number | null }>;
 }
 
+/** Internal timeout error used only by the local backend; remote operations keep the existing error contract. */
+class ShellTimeoutError extends Error {
+	readonly shellExit?: { exitCode: number; afterSeconds: number };
+
+	constructor(timeout: number | undefined, shellExit?: { exitCode: number; afterSeconds: number }) {
+		super(`timeout:${timeout}`);
+		this.name = "ShellTimeoutError";
+		this.shellExit = shellExit;
+	}
+}
+
 /** Shared process execution used by the built-in shell tools. */
 export function createLocalShellOperations(shellName: string, resolveShellConfig: () => ShellConfig): BashOperations {
 	return {
@@ -115,12 +126,19 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 				windowsHide: true,
 			});
+			// The shell runs once spawn() returns: measure the run time and timeout from here, not from later setup.
+			const startedAt = performance.now();
+			let shellExitedAfterMs: number | undefined;
+			child.once("exit", () => {
+				shellExitedAfterMs = performance.now() - startedAt;
+			});
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
 				child.stdin?.end(command);
 			}
 			if (child.pid) trackDetachedChildPid(child.pid);
 			let timedOut = false;
+			let exitedBeforeDeadlineAfterMs: number | undefined;
 			let timeoutHandle: NodeJS.Timeout | undefined;
 			// stdout and stderr pause together while the consumer's flow control asks for it; the process then
 			// blocks on its full pipes. A killed command is no longer held back, so it cannot hang on a slow disk.
@@ -152,11 +170,15 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			try {
 				// Set timeout if provided.
 				if (timeoutMs !== undefined) {
-					timeoutHandle = setTimeout(() => {
-						timedOut = true;
-						stopHolding();
-						if (child.pid) killProcessTree(child.pid);
-					}, timeoutMs);
+					timeoutHandle = setTimeout(
+						() => {
+							timedOut = true;
+							exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+							stopHolding();
+							if (child.pid) killProcessTree(child.pid);
+						},
+						timeoutMs - (performance.now() - startedAt),
+					);
 				}
 				// Stream stdout and stderr.
 				child.stdout?.on("data", deliver);
@@ -172,13 +194,22 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				if (signal?.aborted) {
 					throw new Error("aborted");
 				}
-				if (timedOut) {
-					throw new Error(`timeout:${timeout}`);
-				}
-				// A signal-killed shell has no exit code. Use the standard shell convention so
-				// callers do not mistake the termination for a successful command.
+				// A signal-killed shell has no exit code. Use the standard shell convention so callers do not mistake the
+				// termination for a successful command.
 				const signalCode = child.signalCode;
-				return { exitCode: exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1) };
+				const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
+				if (timedOut) {
+					throw new ShellTimeoutError(
+						timeout,
+						exitedBeforeDeadlineAfterMs === undefined
+							? undefined
+							: {
+									exitCode: resolvedExitCode,
+									afterSeconds: Math.round(exitedBeforeDeadlineAfterMs / 100) / 10,
+								},
+					);
+				}
+				return { exitCode: resolvedExitCode };
 			} finally {
 				if (child.pid) untrackDetachedChildPid(child.pid);
 				if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -406,7 +437,11 @@ export function createShellToolDefinition(
 					}
 					if (err instanceof Error && err.message.startsWith("timeout:")) {
 						const timeoutSecs = err.message.split(":")[1];
-						throw new Error(appendStatus(text, `Command timed out after ${timeoutSecs} seconds`));
+						let status = `Command timed out after ${timeoutSecs} seconds`;
+						if (err instanceof ShellTimeoutError && err.shellExit) {
+							status += `. The shell exited with code ${err.shellExit.exitCode} after ${err.shellExit.afterSeconds} seconds, but background processes it started kept writing output until the timeout.`;
+						}
+						throw new Error(appendStatus(text, status));
 					}
 					throw err;
 				}

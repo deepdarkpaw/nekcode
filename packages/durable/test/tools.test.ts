@@ -191,6 +191,18 @@ class TimeoutOutputExecutionEnv extends NodeExecutionEnv {
 	}
 }
 
+class ExitedTimeoutExecutionEnv extends NodeExecutionEnv {
+	override async exec(
+		_command: string | readonly string[],
+		_options: ShellExecOptions | undefined,
+		_context: Context,
+	): Promise<Result<ShellExecResult, ExecutionError>> {
+		const error = new ExecutionError("timeout", "timeout:1");
+		error.exited = { exitCode: 3, afterMs: 234 };
+		return err(error);
+	}
+}
+
 describe("durable tools", () => {
 	it("fail with an ordinary error when no environment is configured", async () => {
 		await expect(run(createReadTool(), { path: "x" }, undefined)).rejects.toThrow("No execution environment");
@@ -547,9 +559,10 @@ describe("durable tools", () => {
 	});
 
 	describe("powershell", () => {
-		/** An environment where only the listed programs exist; it records each command and prints `output`. */
+		/** An environment where only the listed programs exist; it records each command, env and prints `output`. */
 		function programsEnv(installed: readonly string[], output: string, exitCode = 0) {
 			const commands: (string | readonly string[])[] = [];
+			const envs: (Record<string, string> | undefined)[] = [];
 			class ProgramsEnv extends NodeExecutionEnv {
 				override async exec(
 					command: string | readonly string[],
@@ -557,6 +570,7 @@ describe("durable tools", () => {
 					context: Context,
 				): Promise<Result<ShellExecResult, ExecutionError>> {
 					commands.push(command);
+					envs.push(options?.env);
 					if (typeof command === "string" || !installed.includes(command[0]!)) {
 						return err(new ExecutionError("spawn_error", `spawn ${command[0]} ENOENT`));
 					}
@@ -564,11 +578,11 @@ describe("durable tools", () => {
 					return { ok: true, value: { exitCode } };
 				}
 			}
-			return { env: new ProgramsEnv({ cwd: createTempDir() }), commands };
+			return { env: new ProgramsEnv({ cwd: createTempDir() }), commands, envs };
 		}
 
-		it("runs the command with pwsh as one argument, forcing UTF-8 output", async () => {
-			const { env, commands } = programsEnv(["pwsh"], "héllo\n");
+		it("runs the command with pwsh as one argument, forcing UTF-8 output and telemetry off", async () => {
+			const { env, commands, envs } = programsEnv(["pwsh"], "héllo\n");
 			const result = await run(createPowerShellTool(), { command: "Write-Output 'héllo'" }, env);
 			expect(result.output.join("")).toBe("héllo\n");
 			expect(commands).toEqual([
@@ -582,6 +596,21 @@ describe("durable tools", () => {
 					"try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nWrite-Output 'héllo'",
 				],
 			]);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "1" }]);
+		});
+
+		it("keeps the telemetry setting prepare chose", async () => {
+			const { env, envs } = programsEnv(["pwsh"], "");
+			await run(
+				createPowerShellTool({
+					prepare: (execution) => {
+						execution.env = { POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x" };
+					},
+				}),
+				{ command: "1" },
+				env,
+			);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x" }]);
 		});
 
 		it("falls back to Windows PowerShell and reports the last start failure", async () => {
@@ -659,6 +688,15 @@ describe("durable tools", () => {
 			expect(failed.output.join("")).toBe("failed");
 			const slow = await runFailing(tool, { command: "sleep 2", timeout: 0.01 }, env);
 			expect(slow.error.message).toBe("Command timed out after 0.01 seconds");
+
+			const exited = await runFailing(
+				tool,
+				{ command: "background-output", timeout: 1 },
+				new ExitedTimeoutExecutionEnv({ cwd: createTempDir() }),
+			);
+			expect(exited.error.message).toContain(
+				"The shell exited with code 3 after 0.2 seconds, but background processes it started kept writing output until the timeout.",
+			);
 		});
 
 		it("reports the spill of a command that times out", async () => {

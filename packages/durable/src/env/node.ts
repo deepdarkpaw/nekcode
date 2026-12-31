@@ -691,6 +691,9 @@ export class NodeExecutionEnv implements ExecutionEnv {
 		return await new Promise((resolvePromise) => {
 			let settled = false;
 			let timedOut = false;
+			// How long after spawn() returned the shell exited, and whether that was observed before the deadline.
+			let exitedAfterMs: number | undefined;
+			let exitedBeforeDeadlineAfterMs: number | undefined;
 			let callbackError: ExecutionError | undefined;
 			let spillError: ExecutionError | undefined;
 			let child: ReturnType<typeof spawn> | undefined;
@@ -796,6 +799,7 @@ export class NodeExecutionEnv implements ExecutionEnv {
 				});
 			};
 
+			let startedAt: number;
 			try {
 				child = spawn(program, args, {
 					cwd,
@@ -803,6 +807,11 @@ export class NodeExecutionEnv implements ExecutionEnv {
 					env: getShellEnv(this.shellEnv, options?.env, options?.inheritEnv),
 					stdio: [stdinCommand === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 					windowsHide: true,
+				});
+				// The process runs once spawn() returns: measure both the run time and timeout from this point.
+				startedAt = performance.now();
+				child.once("exit", () => {
+					exitedAfterMs = performance.now() - startedAt;
 				});
 				if (child.pid) this.activeChildPids.add(child.pid);
 				if (stdinCommand !== undefined) {
@@ -818,10 +827,14 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			timeoutId =
 				timeoutMs === undefined
 					? undefined
-					: setTimeout(() => {
-							timedOut = true;
-							onAbort();
-						}, timeoutMs);
+					: setTimeout(
+							() => {
+								timedOut = true;
+								exitedBeforeDeadlineAfterMs = exitedAfterMs;
+								onAbort();
+							},
+							timeoutMs - (performance.now() - startedAt),
+						);
 
 			if (signal) {
 				if (signal.aborted) onAbort();
@@ -865,6 +878,8 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						settle(err(callbackError));
 						return;
 					}
+					// A process killed by a signal (e.g. OOM killer) has no exit code; map it to 128 + signal number.
+					const exitCode = code ?? (exitSignal ? 128 + (osConstants.signals[exitSignal] ?? 0) : 1);
 					const interrupted = timedOut
 						? new ExecutionError("timeout", `timeout:${options?.timeout}`)
 						: signal?.aborted
@@ -872,6 +887,9 @@ export class NodeExecutionEnv implements ExecutionEnv {
 							: undefined;
 					if (interrupted !== undefined) {
 						if (spillPath !== undefined) interrupted.spillPath = spillPath;
+						if (timedOut && exitedBeforeDeadlineAfterMs !== undefined) {
+							interrupted.exited = { exitCode, afterMs: exitedBeforeDeadlineAfterMs };
+						}
 						settle(err(interrupted));
 						return;
 					}
@@ -879,10 +897,6 @@ export class NodeExecutionEnv implements ExecutionEnv {
 						settle(err(spillError));
 						return;
 					}
-					// A process killed by a signal (e.g. OOM killer) has no exit code; map it
-					// to the conventional 128 + signal number so callers do not mistake it
-					// for a successful exit.
-					const exitCode = code ?? (exitSignal ? 128 + (osConstants.signals[exitSignal] ?? 0) : 1);
 					settle(ok({ exitCode, ...(spillPath === undefined ? {} : { spillPath }) }));
 				},
 				(error: Error) => settle(err(new ExecutionError("spawn_error", error.message, error))),
@@ -1008,7 +1022,8 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			await mkdir(resolve(resolved, ".."), { recursive: true });
 			const afterMkdirAbort = abortResult<void>(signal, resolved);
 			if (afterMkdirAbort) return afterMkdirAbort;
-			await writeFile(resolved, content, { signal });
+			// Do not pass the signal: opening the target empties it, so an abort during the write could leave it empty or partial.
+			await writeFile(resolved, content);
 			return ok(undefined);
 		} catch (error) {
 			return err(toFileError(error, resolved));

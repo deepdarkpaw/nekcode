@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord";
 import { openObject } from "@earendil-works/pi-ai/utils/schema-builders";
 import { num, opt, type Static, str } from "@earendil-works/pi-schema";
+import type { ExecutionError } from "../env/index.ts";
 import { defineTool } from "../harness/define.ts";
 import type { ToolExecutionApi, ToolRegistration } from "../harness/types.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../truncate.ts";
@@ -109,11 +110,19 @@ async function runCommand(
 	}
 	if (!result.ok) {
 		if (result.error.code === "aborted" && context.abortSignal?.aborted) throw result.error;
-		if (result.error.code === "timeout") throw new Error(`Command timed out after ${timeout} seconds`);
+		if (result.error.code === "timeout") throw new Error(timeoutMessage(timeout, result.error.exited));
 		if (result.error.code === "aborted") throw new Error("Command aborted");
 		throw result.error;
 	}
 	if (result.value.exitCode !== 0) throw new Error(`Command exited with code ${result.value.exitCode}`);
+}
+
+/** Explain a timeout whose shell had already exited while a descendant kept the output pipe open. */
+function timeoutMessage(timeout: number | undefined, exited: ExecutionError["exited"]): string {
+	const timedOut = `Command timed out after ${timeout} seconds`;
+	if (exited === undefined) return timedOut;
+	const afterSeconds = Math.round(exited.afterMs / 100) / 10;
+	return `${timedOut}. The shell exited with code ${exited.exitCode} after ${afterSeconds} seconds, but background processes it started kept writing output until the timeout.`;
 }
 
 /**
@@ -158,7 +167,9 @@ export function createPowerShellTool(options?: PowerShellToolOptions): ToolRegis
 			const execution = await prepareExecution(args.command, options, api, context);
 			const script = `${UTF8_OUTPUT}\n${execution.command}`;
 			const commands = programs.map((program) => [program, ...POWERSHELL_ARGS, script]);
-			await runCommand(commands, execution, args.timeout, api, context);
+			// PowerShell 7 spends startup time on telemetry; prepare can explicitly choose another value.
+			const env = { POWERSHELL_TELEMETRY_OPTOUT: "1", ...execution.env };
+			await runCommand(commands, { ...execution, env }, args.timeout, api, context);
 			return {};
 		},
 	});

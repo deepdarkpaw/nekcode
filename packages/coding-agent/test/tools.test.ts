@@ -325,6 +325,19 @@ describe("Coding Agent Tools", () => {
 			await expect(bashTool.execute("test-call-10", { command, timeout: 0.05 })).rejects.toThrow(/timed out/i);
 		});
 
+		it.skipIf(process.platform === "win32")(
+			"reports the shell exit code when background output keeps a timeout open",
+			async () => {
+				const ticker = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("setInterval(() => console.log('tick'), 20) ")}`;
+				await expect(
+					bashTool.execute("test-call-shell-exit-timeout", {
+						command: `${ticker} & sleep 0.2; exit 3`,
+						timeout: 1,
+					}),
+				).rejects.toThrow(/shell exited with code 3 after [0-9.]+ seconds/);
+			},
+		);
+
 		it("should include full output path for truncated timeout and abort errors", async () => {
 			for (const testCase of [
 				{ error: "timeout:5", expected: "Command timed out after 5 seconds" },
