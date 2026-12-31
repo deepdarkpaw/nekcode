@@ -64,7 +64,6 @@
 		"semver": "7.8.6",
 		"shx": "0.4.0",
 		"typescript": "7.0.2",
-		"vite": "8.3.7",
 		"@earendil-works/pi-telemetry": "1.0.2"
 	},
 	"engines": {
