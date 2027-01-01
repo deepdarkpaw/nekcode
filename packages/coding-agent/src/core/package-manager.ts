@@ -51,6 +51,7 @@ import {
 	type IgnoreMatcher,
 	toPosixPath,
 } from "./resource-discovery/ignore.ts";
+import { collectSkillEntries, projectSkillRoots } from "./resource-discovery/skill-files.ts";
 import type { PackageSource, SettingsManager } from "./settings-manager.ts";
 
 const NETWORK_TIMEOUT_MS = 10000;
@@ -315,67 +316,6 @@ function collectFiles(
 	}
 
 	return files;
-}
-
-function collectSkillEntries(dir: string, ignoreMatcher?: IgnoreMatcher, rootDir?: string): string[] {
-	const entries: string[] = [];
-	if (!existsSync(dir)) return entries;
-
-	const root = rootDir ?? dir;
-	const ig = ignoreMatcher ?? ignore();
-	addIgnoreRules(ig, dir, root);
-
-	try {
-		const dirEntries = readdirSync(dir, { withFileTypes: true });
-
-		for (const entry of dirEntries) {
-			if (entry.name !== "SKILL.md") {
-				continue;
-			}
-
-			const fullPath = join(dir, entry.name);
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
-				try {
-					isFile = statSync(fullPath).isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(root, fullPath));
-			if (isFile && !ig.ignores(relPath)) {
-				entries.push(fullPath);
-				return entries;
-			}
-		}
-
-		for (const entry of dirEntries) {
-			if (entry.name.startsWith(".")) continue;
-			if (entry.name === "node_modules") continue;
-
-			const fullPath = join(dir, entry.name);
-			const kind = classifyDirent(dir, entry);
-			if (!kind) continue;
-			const { isDir, isFile } = kind;
-
-			const relPath = toPosixPath(relative(root, fullPath));
-			const shouldIncludeMarkdownFile = dir === root && isFile && entry.name.endsWith(".md") && !ig.ignores(relPath);
-			if (shouldIncludeMarkdownFile) {
-				entries.push(fullPath);
-				continue;
-			}
-
-			if (!isDir) continue;
-			if (ig.ignores(`${relPath}/`)) continue;
-
-			entries.push(...collectSkillEntries(fullPath, ig, root));
-		}
-	} catch {
-		// Ignore errors
-	}
-
-	return entries;
 }
 
 function collectAutoExtensionEntries(dir: string): string[] {
@@ -2250,7 +2190,6 @@ export class DefaultPackageManager implements PackageManager {
 		};
 		const projectDirs = {
 			extensions: join(projectBaseDir, "extensions"),
-			skills: join(projectBaseDir, "skills"),
 			prompts: join(projectBaseDir, "prompts"),
 			themes: join(projectBaseDir, "themes"),
 		};
@@ -2277,13 +2216,12 @@ export class DefaultPackageManager implements PackageManager {
 		};
 		for (const type of accumulator.types) {
 			if (this.settingsManager.isProjectTrusted()) {
-				addResources(
-					type,
-					collect[type](projectDirs[type]),
-					projectMetadata,
-					projectOverrides[type],
-					projectBaseDir,
-				);
+				const paths =
+					type === "skills"
+						? projectSkillRoots(this.cwd).flatMap(({ dir, format }) => collectSkillEntries(dir, format))
+						: collect[type](projectDirs[type]);
+				// Project overrides remain relative to .nek/settings.json, even for other agents' skills.
+				addResources(type, paths, projectMetadata, projectOverrides[type], projectBaseDir);
 			}
 			addResources(type, collect[type](userDirs[type]), userMetadata, userOverrides[type], globalBaseDir);
 		}

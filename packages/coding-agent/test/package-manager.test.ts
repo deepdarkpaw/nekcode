@@ -213,16 +213,16 @@ Content`,
 				writeFileSync(join(sharedPromptsDir, "shared.md"), "Shared prompt");
 				writeFileSync(join(sharedThemesDir, "shared.json"), JSON.stringify({ name: "shared-theme" }));
 
-				mkdirSync(join(agentDir), { recursive: true });
-				mkdirSync(join(tempDir, CONFIG_DIR_NAME), { recursive: true });
-				symlinkSync(sharedExtensionsDir, join(agentDir, "extensions"), "dir");
-				symlinkSync(sharedSkillsDir, join(agentDir, "skills"), "dir");
-				symlinkSync(sharedPromptsDir, join(agentDir, "prompts"), "dir");
-				symlinkSync(sharedThemesDir, join(agentDir, "themes"), "dir");
-				symlinkSync(sharedExtensionsDir, join(tempDir, CONFIG_DIR_NAME, "extensions"), "dir");
-				symlinkSync(sharedSkillsDir, join(tempDir, CONFIG_DIR_NAME, "skills"), "dir");
-				symlinkSync(sharedPromptsDir, join(tempDir, CONFIG_DIR_NAME, "prompts"), "dir");
-				symlinkSync(sharedThemesDir, join(tempDir, CONFIG_DIR_NAME, "themes"), "dir");
+				const linkType = process.platform === "win32" ? "junction" : "dir";
+				for (const base of [agentDir, join(tempDir, CONFIG_DIR_NAME)]) {
+					mkdirSync(base, { recursive: true });
+					symlinkSync(sharedExtensionsDir, join(base, "extensions"), linkType);
+					symlinkSync(sharedSkillsDir, join(base, "skills"), linkType);
+					symlinkSync(sharedPromptsDir, join(base, "prompts"), linkType);
+					symlinkSync(sharedThemesDir, join(base, "themes"), linkType);
+				}
+				mkdirSync(join(tempDir, ".agents"));
+				symlinkSync(sharedSkillsDir, join(tempDir, ".agents", "skills"), linkType);
 
 				const result = await packageManager.resolve();
 
@@ -242,6 +242,7 @@ Content`,
 				// so the surviving entry should be scoped to project.
 				expect(result.extensions[0].metadata.scope).toBe("project");
 				expect(result.skills[0].metadata.scope).toBe("project");
+				expect(result.skills[0].path).toBe(join(tempDir, CONFIG_DIR_NAME, "skills", "shared-skill", "SKILL.md"));
 				expect(result.prompts[0].metadata.scope).toBe("project");
 				expect(result.themes[0].metadata.scope).toBe("project");
 			} finally {
@@ -329,8 +330,9 @@ Content`,
 		});
 	});
 
-	it("discovers skills only in the agent dir and the trusted working directory", async () => {
+	it("discovers other agents' skills only in the trusted working directory", async () => {
 		vi.stubEnv("HOME", tempDir);
+		vi.stubEnv("USERPROFILE", tempDir);
 		try {
 			const repo = join(tempDir, "repo");
 			const cwd = join(repo, "feature");
@@ -344,12 +346,26 @@ Content`,
 			const userSkill = skill(agentDir, "user");
 			const projectSkill = skill(join(cwd, CONFIG_DIR_NAME), "project");
 			const homeSkill = skill(join(tempDir, ".agents"), "home");
+			skill(join(tempDir, ".claude"), "home-claude");
+			skill(join(tempDir, ".codex"), "home-codex");
 			skill(join(repo, ".agents"), "ancestor");
 			skill(join(repo, CONFIG_DIR_NAME), "ancestor-nek");
-			skill(join(cwd, ".agents"), "cwd-agents");
+			const compatible = [".claude", ".codex", ".agents"].map((dir) => {
+				const path = skill(join(cwd, dir), `cwd-${dir.slice(1)}`);
+				writeFileSync(join(cwd, dir, "skills", "README.md"), "---\ndescription: Not a skill\n---\n");
+				return path;
+			});
 
 			const pm = new DefaultPackageManager({ cwd, agentDir, settingsManager });
-			expect((await pm.resolve()).skills.map((r) => r.path)).toEqual([projectSkill, userSkill]);
+			const { skills } = await pm.resolve();
+			expect(skills.map((r) => r.path)).toEqual([projectSkill, ...compatible, userSkill]);
+			for (const resource of skills.filter((r) => compatible.includes(r.path))) {
+				expect(resource.metadata).toMatchObject({
+					source: "auto",
+					scope: "project",
+					baseDir: join(cwd, CONFIG_DIR_NAME),
+				});
+			}
 			settingsManager.setProjectTrusted(false);
 			expect((await pm.resolve()).skills.map((r) => r.path)).toEqual([userSkill]);
 
@@ -358,6 +374,21 @@ Content`,
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	it("keeps one project entry for linked skill roots and skips directory cycles", async () => {
+		const claude = join(tempDir, ".claude", "skills");
+		const skillDir = join(claude, "group", "review");
+		mkdirSync(skillDir, { recursive: true });
+		const path = join(skillDir, "SKILL.md");
+		writeFileSync(path, "---\ndescription: Review\n---\n");
+		const linkType = process.platform === "win32" ? "junction" : "dir";
+		mkdirSync(join(tempDir, ".agents"));
+		symlinkSync(claude, join(tempDir, ".agents", "skills"), linkType);
+		symlinkSync(claude, join(claude, "group", "loop"), linkType);
+
+		const { skills } = await packageManager.resolve();
+		expect(skills.map((r) => r.path)).toEqual([path]);
 	});
 
 	describe("ignore files", () => {

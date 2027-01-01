@@ -43,13 +43,15 @@ describe("ProjectTrustStore", () => {
 		expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
 	});
 
-	it("requires trust only for skills under the working directory's .nek", () => {
-		mkdirSync(join(tempDir, ".agents", "skills"), { recursive: true });
-		mkdirSync(join(tempDir, CONFIG_DIR_NAME, "skills"), { recursive: true });
-		mkdirSync(join(cwd, ".agents", "skills"), { recursive: true });
-		expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
+	it.each([CONFIG_DIR_NAME, ".claude", ".codex", ".agents"])(
+		"requires trust for %s/skills in the working directory, not its ancestors or the config folder alone",
+		(dir) => {
+			mkdirSync(join(tempDir, dir, "skills"), { recursive: true });
+			mkdirSync(join(cwd, dir), { recursive: true });
+			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
 
-		mkdirSync(join(cwd, CONFIG_DIR_NAME, "skills"), { recursive: true });
-		expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
-	});
+			mkdirSync(join(cwd, dir, "skills"));
+			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
+		},
+	);
 });

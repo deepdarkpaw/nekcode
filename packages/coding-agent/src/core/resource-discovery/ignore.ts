@@ -1,7 +1,6 @@
 /**
  * Ignore rules and directory-entry helpers shared by package resource discovery
- * (`package-manager.ts`) and skill discovery (`skills.ts`). Each caller keeps its own recursion
- * strategy; only the rule parsing, dirent classification, and the one-level file scan live here.
+ * (`package-manager.ts`) and skill discovery (`skill-files.ts`).
  */
 
 import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "node:fs";

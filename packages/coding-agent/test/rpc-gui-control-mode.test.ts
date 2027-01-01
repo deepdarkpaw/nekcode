@@ -103,22 +103,22 @@ describe("control RPC mode", () => {
 		expect(response.data.models).toEqual([]);
 	});
 
-	it("reports only working-directory .nek skills as trust-requiring resources", async () => {
+	it("reports all working-directory skill roots, but not ancestor skills or other agents' settings", async () => {
 		const cwd = join(agentDir, "project");
 		mkdirSync(join(agentDir, ".agents", "skills"), { recursive: true });
-		mkdirSync(join(cwd, ".agents", "skills"), { recursive: true });
+		mkdirSync(join(cwd, ".claude", "commands"), { recursive: true });
 		const command = { type: "get_project_trust", cwd };
 		expect(await handleControlCommand(command, ctx, deps)).toMatchObject({
 			success: true,
 			data: { resources: [] },
 		});
 
-		const skills = join(cwd, ".nek", "skills");
-		mkdirSync(skills, { recursive: true });
-		expect(await handleControlCommand(command, ctx, deps)).toMatchObject({
-			success: true,
-			data: { resources: [{ kind: "skills", path: canonicalizePath(skills) }] },
+		const resources = [".nek", ".claude", ".codex", ".agents"].map((dir) => {
+			const path = join(cwd, dir, "skills");
+			mkdirSync(path, { recursive: true });
+			return { kind: "skills", path: canonicalizePath(path) };
 		});
+		expect(await handleControlCommand(command, ctx, deps)).toMatchObject({ success: true, data: { resources } });
 	});
 
 	it("answers get_changelog and validate_config", async () => {

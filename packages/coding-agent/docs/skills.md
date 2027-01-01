@@ -56,14 +56,19 @@ Set `disable-model-invocation: true` in frontmatter when a skill should be avail
 
 ## Add it to nekcode
 
-nekcode automatically discovers skills in exactly two locations:
+If a checkout already contains `.claude/skills/review/SKILL.md`, start `nek` from the project root and [trust the project](security.md#understand-project-trust). You can use `/skill:review` without copying or registering the skill.
 
-- User: `<agentDir>/skills/` (default `~/.nek/agent/skills/`).
-- Project: `<cwd>/.nek/skills/`, only when the working directory is trusted.
+Automatic discovery searches these directories in order:
 
-Directories containing `SKILL.md` are discovered recursively within these locations. nekcode also accepts some standalone Markdown skills, but a directory containing `SKILL.md` is the portable form and should be preferred.
+1. Trusted working directory: `.nek/skills/`, `.claude/skills/` (Claude Code), `.codex/skills/`, then `.agents/skills/` (Codex and other Agent Skills tools).
+2. User: `<agentDir>/skills/` (default `~/.nek/agent/skills/`).
 
-Other locations, including `~/.agents/skills/` or a project's `.agents/skills/`, are not searched automatically. To keep skills there, explicitly add the paths in [settings](settings.md#resources), use a [package](packages.md), or pass `--skill <path>` for the current run. Extensions can also provide skills.
+Discovery stops descending when it finds `SKILL.md`. Only native nek directories also accept standalone Markdown files at the top level. Other agents' settings, commands, hooks, and permissions are not imported.
+
+- Under `.claude/skills/`, a missing `name` defaults to the directory name and an omitted `description` uses the first paragraph of the body.
+- Under `.codex/skills/` and `.agents/skills/`, `policy.allow_implicit_invocation: false` in a skill's `agents/openai.yaml` makes it explicit-only, like `disable-model-invocation: true`.
+
+nekcode does not search ancestors or other agents' user directories. For other locations, add paths in [settings](settings.md#resources), use a [package](packages.md), or pass `--skill <path>` for the current run. `--no-skills` skips configured and automatically discovered skills but still honors `--skill`. Extensions can also provide skills.
 
 Project skills can instruct the model to run scripts or modify files. Review unfamiliar skills and their supporting files before granting project trust.
 
@@ -85,7 +90,7 @@ Names use lowercase letters, numbers, and hyphens, with no leading, trailing, or
 
 nekcode neither requires nor warns when the declared name differs from the parent directory. Other Agent Skills implementations may enforce that requirement, so matching names remain the portable choice.
 
-Malformed `SKILL.md` files and declared skills without descriptions are not loaded. Name collisions keep the first discovered skill and produce a warning.
+Skills with invalid YAML or no usable description are not loaded. Name collisions keep the first discovered skill and produce a warning. Symlinks to the same file are deduplicated.
 
 ## Validate and share a skill
 

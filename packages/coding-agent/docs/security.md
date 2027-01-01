@@ -38,6 +38,7 @@ nekcode requires a project-trust decision when it finds any of these resources f
 
 - `.nek/settings.json`
 - `.nek/extensions`, `.nek/skills`, `.nek/prompts`, or `.nek/themes`
+- `.claude/skills`, `.codex/skills`, or `.agents/skills`
 - `.nek/SYSTEM.md` or `.nek/APPEND_SYSTEM.md`
 
 A bare `.nek` directory does not require project trust.
@@ -46,6 +47,7 @@ Granting project trust allows nekcode to load:
 
 - project settings
 - extensions, skills, prompt templates, themes, and system-prompt files under `.nek`
+- [project skills](skills.md#choose-where-it-loads) from the other supported skill directories, not those tools' settings or hooks
 - missing packages configured through project settings
 - project-local and project-package extensions
 

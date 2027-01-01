@@ -8,6 +8,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR_NAME } from "../../../config.ts";
+import { projectSkillRoots } from "../../../core/resource-discovery/skill-files.ts";
 import { ProjectTrustStore } from "../../../core/trust-manager.ts";
 import { canonicalizePath, resolvePath } from "../../../utils/paths.ts";
 import type { GuiContext } from "./context.ts";
@@ -18,7 +19,6 @@ const TRUST_RESOURCES: ReadonlyArray<{ name: string; kind: RpcProjectTrustResour
 	{ name: "settings.json", kind: "settings" },
 	{ name: "mcp.json", kind: "mcp" },
 	{ name: "extensions", kind: "extensions", directory: true },
-	{ name: "skills", kind: "skills", directory: true },
 	{ name: "prompts", kind: "prompts", directory: true },
 	{ name: "themes", kind: "themes", directory: true },
 	{ name: "agents", kind: "agents", directory: true },
@@ -26,13 +26,17 @@ const TRUST_RESOURCES: ReadonlyArray<{ name: string; kind: RpcProjectTrustResour
 	{ name: "APPEND_SYSTEM.md", kind: "system_prompt" },
 ];
 
-/** Project resources that exist under the working directory's `.nek` directory. */
+/** Report protected paths without opening any project files. */
 export function listTrustResources(cwd: string): RpcProjectTrustResource[] {
 	const resources: RpcProjectTrustResource[] = [];
-	const configDir = join(canonicalizePath(resolvePath(cwd)), CONFIG_DIR_NAME);
+	const root = canonicalizePath(resolvePath(cwd));
+	const configDir = join(root, CONFIG_DIR_NAME);
 	for (const entry of TRUST_RESOURCES) {
 		const path = join(configDir, entry.name);
 		if (existsSync(path)) resources.push({ kind: entry.kind, path });
+	}
+	for (const { dir } of projectSkillRoots(root)) {
+		if (existsSync(dir)) resources.push({ kind: "skills", path: dir });
 	}
 	return resources;
 }

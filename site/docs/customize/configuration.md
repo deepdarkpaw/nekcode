@@ -45,7 +45,7 @@ nek 的配置分为**用户级**和**项目级**两层：
 | `.nek/SYSTEM.md` | 替换本项目的系统提示词 |
 | `.nek/APPEND_SYSTEM.md` | 追加本项目的系统提示词 |
 | `.nek/extensions/` | 项目扩展 |
-| `.nek/skills/` | 项目 Skills |
+| `.nek/skills/` | 项目 [Skills](/customize/skills#locations)，也自动识别同级 `.claude/skills/`、`.codex/skills/`、`.agents/skills/` |
 | `.nek/prompts/` | 项目提示词模板 |
 | `.nek/themes/` | 项目主题 |
 | `.nek/plans/` | Plan 模式写出的计划文件 |

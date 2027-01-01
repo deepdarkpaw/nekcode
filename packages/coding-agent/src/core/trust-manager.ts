@@ -4,6 +4,7 @@ import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME } from "../config.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
+import { projectSkillRoots } from "./resource-discovery/skill-files.ts";
 
 export type ProjectTrustDecision = boolean | null;
 
@@ -30,7 +31,6 @@ const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES = [
 	"settings.json",
 	"mcp.json",
 	"extensions",
-	"skills",
 	"prompts",
 	"themes",
 	"SYSTEM.md",
@@ -175,10 +175,14 @@ function withTrustFileLock<T>(path: string, fn: () => T): T {
 	}
 }
 
-/** Whether the working directory contains `.nek` resources gated by project trust. */
+/** Check only for the presence of protected resources, without scanning untrusted skills. */
 export function hasTrustRequiringProjectResources(cwd: string): boolean {
-	const configDir = join(normalizeCwd(cwd), CONFIG_DIR_NAME);
-	return TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry)));
+	const root = normalizeCwd(cwd);
+	const configDir = join(root, CONFIG_DIR_NAME);
+	return (
+		TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry))) ||
+		projectSkillRoots(root).some(({ dir }) => existsSync(dir))
+	);
 }
 
 export class ProjectTrustStore {

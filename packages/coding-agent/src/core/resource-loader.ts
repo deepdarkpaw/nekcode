@@ -34,6 +34,7 @@ import {
 } from "./package-manager.ts";
 import type { PromptTemplate } from "./prompt-templates.ts";
 import { loadPromptTemplates } from "./prompt-templates.ts";
+import { projectSkillRoots } from "./resource-discovery/skill-files.ts";
 import { dedupeNamedResources } from "./resource-name-resolution.ts";
 import { SettingsManager } from "./settings-manager.ts";
 import type { Skill } from "./skills.ts";
@@ -504,10 +505,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
-		const resolvedPaths = await this.packageManager.resolve(
-			undefined,
-			this.noExtensions ? ["skills", "prompts", "themes"] : undefined,
-		);
+		const configuredTypes: (keyof ResolvedPaths)[] = [];
+		if (!this.noExtensions) configuredTypes.push("extensions");
+		if (!this.noSkills) configuredTypes.push("skills");
+		configuredTypes.push("prompts", "themes");
+		const resolvedPaths = await this.packageManager.resolve(undefined, configuredTypes);
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
 			resolvedPackages,
@@ -941,7 +943,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			join(this.agentDir, "extensions"),
 		];
 		const projectRoots = [
-			join(this.cwd, CONFIG_DIR_NAME, "skills"),
+			...projectSkillRoots(this.cwd).map(({ dir }) => dir),
 			join(this.cwd, CONFIG_DIR_NAME, "prompts"),
 			join(this.cwd, CONFIG_DIR_NAME, "themes"),
 			join(this.cwd, CONFIG_DIR_NAME, "extensions"),

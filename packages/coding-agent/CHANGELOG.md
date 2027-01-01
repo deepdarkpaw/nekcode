@@ -11,9 +11,11 @@
 - Removed the `install`, `remove`, `update`, `list`, and `config` commands, extension discovery from settings and resource directories, and the startup version and package update checks. Extensions passed with `-e` still load (nekcode).
 - Replaced the `edit` tool input with the Claude Code schema: `file_path`, `old_string`, `new_string`, and `replace_all`. The `path`/`edits[]` input, fuzzy matching, and multi-edit calls were removed. `edit` requires a prior `read` of the file, and `write` requires one before overwriting an existing file.
 - Changed `read` output to prefix each line with a six-column line number and `|`, and to return files over 10,000 characters as symbol-aligned chunks.
-- Removed automatic skill discovery from `~/.agents/skills` and `.agents/skills` in the working directory and its ancestors. Only `~/.nek/agent/skills` (or `<agentDir>/skills`) and trusted `<cwd>/.nek/skills` are scanned by default. Move skills into one of those locations or opt in with a `skills` settings entry or `--skill`.
+- Removed automatic skill discovery from `~/.agents/skills` and ancestor directories. Use `<agentDir>/skills` (default `~/.nek/agent/skills`), a `skills` settings entry, or `--skill` for skills outside the working directory.
 
 ### Added
+
+- Automatically discover project `SKILL.md` files in `.claude/skills`, `.codex/skills`, and `.agents/skills` after project trust. Native `.nek/skills` take precedence on name collisions.
 
 - Added GPT-6.2 Sol and GPT-6.2 Astra to the OpenAI, Azure OpenAI Responses, and OpenAI Codex catalogs with an 800K context window.
 - Added the RPC commands `abort_tool_call`, which stops one running tool call and lets the run continue, and `remove_queued_input`, which withdraws one queued message; also `AgentSession.abortToolCall()`/`removeQueuedInput()` and the matching `RpcClient` methods.

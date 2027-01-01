@@ -30,7 +30,7 @@ Set the user data directory with `NEK_CODING_AGENT_DIR` or the SDK's [`agentDir`
 | `.nek/SYSTEM.md` | Replaces the system prompt for the project; the one-sentence nekcode identity line stays in front |
 | `.nek/APPEND_SYSTEM.md` | Adds project-specific instructions to the system prompt |
 | `.nek/extensions/` | Project extensions |
-| `.nek/skills/` | Project skills and supporting files |
+| `.nek/skills/` | [Project skills](skills.md#choose-where-it-loads) and supporting files; `.claude/skills/`, `.codex/skills/`, and `.agents/skills/` are also recognized |
 | `.nek/prompts/` | Project prompt templates exposed as slash commands |
 | `.nek/themes/` | Project theme files |
 | `.nek/plans/` | Plan files created by the built-in `nek` extension |

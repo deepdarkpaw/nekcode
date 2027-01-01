@@ -30,11 +30,12 @@
 
 - `.nek/settings.json`
 - `.nek/extensions`、`.nek/skills`、`.nek/prompts`、`.nek/themes`
+- `.claude/skills`、`.codex/skills`、`.agents/skills`（仅 [Skill](/customize/skills#locations)，不导入其他工具的配置）
 - `.nek/SYSTEM.md`、`.nek/APPEND_SYSTEM.md`
 
 只有一个空的 `.nek` 目录（或只有 `.nek/plans/`）不需要信任。
 
-信任后，nek 会加载：项目设置；`.nek` 下的扩展、Skills、提示词模板、主题和系统提示词文件；项目的 `mcp.json`、`nek.yaml`、`agents/`（自定义子代理）。拒绝信任则跳过这些资源。
+信任后，nek 会加载：项目设置、上述目录里的 Skill；`.nek` 下的扩展、提示词模板、主题和系统提示词文件；项目的 `mcp.json`、`nek.yaml`、`agents/`（自定义子代理）。拒绝信任则跳过这些资源。
 
 ### 信任不覆盖的东西
 

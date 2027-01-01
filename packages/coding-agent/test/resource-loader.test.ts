@@ -10,7 +10,7 @@ import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import { DefaultResourceLoader, loadProjectContextFiles } from "../src/core/resource-loader.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
-import type { Skill } from "../src/core/skills.ts";
+import { formatSkillsForPrompt, loadSkills, type Skill } from "../src/core/skills.ts";
 import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
 
 import { createModelRegistry } from "./model-runtime-test-utils.ts";
@@ -36,10 +36,11 @@ describe("DefaultResourceLoader", () => {
 		it("does not scan unrelated resources before trust or auto extension directories with noExtensions", async () => {
 			const auto = join(agentDir, "extensions");
 			const skills = join(agentDir, "skills");
+			const compatible = join(cwd, ".claude", "skills");
 			const cliPackage = join(tempDir, "cli-package");
 			const cliSkills = join(cliPackage, "skills");
 			const projectAuto = join(cwd, CONFIG_DIR_NAME, "extensions");
-			for (const dir of [auto, projectAuto, skills, cliSkills, join(cliPackage, "extensions")])
+			for (const dir of [auto, projectAuto, skills, compatible, cliSkills, join(cliPackage, "extensions")])
 				mkdirSync(dir, { recursive: true });
 			writeFileSync(join(cliPackage, "extensions", "cli.ts"), "export default function () {};");
 			const loader = new DefaultResourceLoader({
@@ -56,14 +57,21 @@ describe("DefaultResourceLoader", () => {
 					resolveProjectTrust: async ({ extensionsResult }) => {
 						expect(extensionsResult.extensions).toHaveLength(1);
 						expect(dirs()).not.toContain(skills);
+						expect(dirs()).not.toContain(compatible);
 						expect(dirs()).not.toContain(cliSkills);
 						return true;
 					},
 				});
 				expect(dirs()).toContain(skills);
+				expect(dirs()).toContain(compatible);
 				expect(dirs()).toContain(cliSkills);
 				expect(dirs()).not.toContain(auto);
 				expect(dirs()).not.toContain(projectAuto);
+
+				reads.mockClear();
+				await new DefaultResourceLoader({ cwd, agentDir, noSkills: true }).reload();
+				expect(dirs()).not.toContain(skills);
+				expect(dirs()).not.toContain(compatible);
 			} finally {
 				reads.mockRestore();
 				syncBuiltinESMExports();
@@ -156,6 +164,65 @@ Skill content here.`,
 
 			const { skills } = loader.getSkills();
 			expect(skills.some((s) => s.name === "test-skill")).toBe(true);
+		});
+
+		it("loads compatible SKILL.md files in place and respects explicit-only policies across reloads", async () => {
+			const claude = join(cwd, ".claude", "skills", "group", "review");
+			const codex = join(cwd, ".codex", "skills", "publish");
+			const shared = join(cwd, ".agents", "skills", "audit");
+			for (const dir of [join(claude, "examples"), join(codex, "agents"), shared])
+				mkdirSync(dir, { recursive: true });
+			writeFileSync(join(claude, "SKILL.md"), "Review a change.\n\nRead references/rules.md.");
+			writeFileSync(join(claude, "examples", "SKILL.md"), "Not a separate skill.");
+			writeFileSync(join(codex, "SKILL.md"), "---\nname: publish\ndescription: Publish a release.\n---\n");
+			const policy = join(codex, "agents", "openai.yaml");
+			writeFileSync(policy, "policy:\n  allow_implicit_invocation: false\n");
+			writeFileSync(join(shared, "SKILL.md"), "---\ndescription: Audit.\ndisable-model-invocation: true\n---\n");
+
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+			const { skills, diagnostics } = loader.getSkills();
+			expect(diagnostics).toEqual([]);
+			expect(skills).toMatchObject([
+				{ name: "review", description: "Review a change.", baseDir: claude, sourceInfo: { scope: "project" } },
+				{ name: "publish", baseDir: codex, disableModelInvocation: true },
+				{ name: "audit", baseDir: shared, disableModelInvocation: true },
+			]);
+			const prompt = formatSkillsForPrompt(skills);
+			expect(prompt).toContain("<name>review</name>");
+			expect(prompt).not.toContain("Read references/rules.md.");
+			expect(prompt).not.toContain("<name>publish</name>");
+			expect(prompt).not.toContain("<name>audit</name>");
+			writeFileSync(policy, "policy: [broken");
+			await loader.reload();
+			expect(loader.getSkills().diagnostics).toMatchObject([{ type: "warning", path: policy }]);
+			expect(loader.getSkills().skills[1].disableModelInvocation).toBe(true);
+			writeFileSync(policy, "policy:\n  allow_implicit_invocation: true\n");
+			await loader.reload();
+			expect(formatSkillsForPrompt(loader.getSkills().skills)).toContain("<name>publish</name>");
+		});
+
+		it("uses the same project-first skill precedence in sessions and the direct loader", async () => {
+			const roots = [CONFIG_DIR_NAME, ".claude", ".codex", ".agents"].map((dir) => join(cwd, dir));
+			const paths = [...roots, agentDir].map((root) => {
+				const dir = join(root, "skills", "shared");
+				mkdirSync(dir, { recursive: true });
+				const path = join(dir, "SKILL.md");
+				writeFileSync(path, "---\ndescription: Same name.\n---\n");
+				return path;
+			});
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+			const options = { cwd, agentDir, skillPaths: [], includeDefaults: true };
+			for (const { skills, diagnostics } of [loader.getSkills(), loadSkills(options)]) {
+				expect(skills.map((s) => s.filePath)).toEqual([paths[0]]);
+				expect(diagnostics.map((d) => d.collision?.loserPath)).toEqual(paths.slice(1));
+			}
+			expect(loadSkills({ ...options, projectTrusted: false }).skills).toMatchObject([{ filePath: paths[4] }]);
+			expect(loadSkills({ ...options, includeDefaults: false }).skills).toEqual([]);
+			rmSync(paths[0]);
+			await loader.reload();
+			expect(loader.getSkills().skills).toMatchObject([{ filePath: paths[1] }]);
 		});
 
 		it("should ignore extra markdown files in auto-discovered skill dirs", async () => {
@@ -279,7 +346,7 @@ Project skill`,
 			expect(theme?.sourcePath).toBe(projectThemePath);
 		});
 
-		it("should load symlinked user and project extensions once", async () => {
+		it("loads symlinked user and project extensions and compatible skills once", async () => {
 			const sharedExtDir = join(tempDir, "shared-extensions");
 			mkdirSync(sharedExtDir, { recursive: true });
 			writeFileSync(
@@ -292,13 +359,26 @@ Project skill`,
 }`,
 			);
 
-			mkdirSync(agentDir, { recursive: true });
+			const linkType = process.platform === "win32" ? "junction" : "dir";
 			mkdirSync(join(cwd, CONFIG_DIR_NAME), { recursive: true });
-			symlinkSync(sharedExtDir, join(agentDir, "extensions"), "dir");
-			symlinkSync(sharedExtDir, join(cwd, CONFIG_DIR_NAME, "extensions"), "dir");
+			symlinkSync(sharedExtDir, join(agentDir, "extensions"), linkType);
+			symlinkSync(sharedExtDir, join(cwd, CONFIG_DIR_NAME, "extensions"), linkType);
+			const userSkills = join(agentDir, "skills");
+			mkdirSync(join(userSkills, "review"), { recursive: true });
+			writeFileSync(join(userSkills, "review", "SKILL.md"), "---\ndescription: Review changes.\n---\n");
+			for (const dir of [".claude", ".codex"]) {
+				mkdirSync(join(cwd, dir));
+				symlinkSync(userSkills, join(cwd, dir, "skills"), linkType);
+			}
 
 			const loader = new DefaultResourceLoader({ cwd, agentDir });
 			await loader.reload();
+			expect(loader.getSkills()).toMatchObject({
+				skills: [
+					{ filePath: join(cwd, ".claude", "skills", "review", "SKILL.md"), sourceInfo: { scope: "project" } },
+				],
+				diagnostics: [],
+			});
 
 			const extensionsResult = loader.getExtensions();
 			expect(extensionsResult.extensions).toHaveLength(1);

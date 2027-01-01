@@ -11,13 +11,13 @@ nekcode GUI 是 nek 的图形界面。它和终端里的 `nek` 是**同一个 ne
 | 服务商与模型 | `~/.nek/agent/models.json` | 设置 → 服务商 |
 | 默认模型、思考等级、循环范围 | `~/.nek/agent/settings.json`（项目里是 `.nek/settings.json`） | 设置 → 默认模型 |
 | 认证信息 | `~/.nek/agent/auth.json` | 设置 → 服务商 |
-| Skill | `~/.nek/agent/skills/`、项目里的 `.nek/skills/` | 设置 → 技能 / 命令；输入框里的 `/` |
+| Skill | `~/.nek/agent/skills/`、项目里的 [Skill 目录](/customize/skills#locations)（含 Claude Code、Codex） | 设置 → 技能 / 命令；输入框里的 `/` |
 | 提示词模板 | `~/.nek/agent/prompts/`、项目里的 `.nek/prompts/` | 设置 → 技能 / 命令；输入框里的 `/` |
 | MCP 服务器 | `~/.nek/agent/mcp.json`、项目里的 `.nek/mcp.json` | 设置 → MCP |
 | 项目信任 | `~/.nek/agent/trust.json` | 首次打开项目时的确认 |
 | 会话 | nek 的会话目录（默认 `~/.nek/agent/sessions/`） | 侧栏的对话列表 |
 
-各文件的含义见 [配置总览](/customize/configuration)。GUI 不会扫描 `~/.agents/skills` 等其他目录，Skill 的位置规则和 CLI 完全一样，见 [Skills](/customize/skills#locations)。
+各文件的含义见 [配置总览](/customize/configuration)。GUI 和 CLI 使用相同的 Skill 发现规则。开关项目 Skill 时，GUI 把选择写入 `.nek/settings.json`，不修改原 Skill。
 
 GUI 自己只保存界面数据（窗口布局、标签页、外观设置、日志等），放在 `~/.nek/gui/v2/`。在「设置 → 数据存储路径」里可以把这部分搬到别的磁盘，`.nek/gui/v2` 这段后缀不变；nek 的配置不受影响。
 

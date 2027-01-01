@@ -5,7 +5,7 @@
  */
 
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { CONFIG_DIR_NAME } from "../../config.ts";
+import { APP_NAME } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { SettingsManager } from "../../core/settings-manager.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -54,7 +54,7 @@ export function projectTrustWarning(settingsManager: SettingsManager, cwd: strin
 	if (settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) return undefined;
 	return theme.fg(
 		"warning",
-		`This project is not trusted. Project ${CONFIG_DIR_NAME} resources and packages are ignored. Use /trust to save a trust decision, then restart pi.`,
+		`This project is not trusted. Project skills, packages and other protected resources are ignored. Use /trust to save a trust decision, then restart ${APP_NAME}.`,
 	);
 }
 

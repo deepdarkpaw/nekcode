@@ -190,7 +190,7 @@ describe("workspace configuration RPC", () => {
 		const packaged = skill(join(packageDir, "skills", "packaged", "SKILL.md"), "packaged");
 		const packageDisabled = skill(join(packageDir, "skills", "package-off", "SKILL.md"), "package-off");
 		const packageSource = "../package";
-		skill(join(cwd, ".agents", "skills", "legacy", "SKILL.md"), "legacy");
+		const sharedFormat = skill(join(cwd, ".agents", "skills", "audit", "SKILL.md"), "audit");
 		saveSettings(agentDir, {
 			skills: ["!skills/ignored", "../extra"],
 			packages: [{ source: packageSource, skills: ["packaged"] }],
@@ -201,9 +201,10 @@ describe("workspace configuration RPC", () => {
 
 		const listed = await request(ctx, { type: "list_resources", resourceType: "skills", cwd });
 		expect(listed.projectTrusted).toBe(true);
-		expect(listed.resources).toHaveLength(6);
+		expect(listed.resources).toHaveLength(7);
 		expect(listed.resources).toEqual(
 			expect.arrayContaining([
+				expect.objectContaining({ path: sharedFormat, scope: "project", enabled: true, toggleable: true }),
 				{
 					resourceType: "skills",
 					path: project,
@@ -258,12 +259,36 @@ describe("workspace configuration RPC", () => {
 		expect(controlTargets).toEqual(liveTargets);
 		expect(controlTargets.filter(({ kind }) => kind === "skill").map(({ location }) => location)).toEqual([
 			project,
+			sharedFormat,
 			external,
 			packaged,
 		]);
 		const command = { type: "set_resource_enabled", resourceType: "skills", cwd, path: packaged, enabled: false };
 		const forbidden = await handleControlCommand(command, ctx, controlDeps);
 		expect(forbidden).toMatchObject({ success: false, error: expect.stringContaining("not toggleable") });
+	});
+
+	it("gates a Claude-only project on trust and toggles its skill via .nek/settings.json", async () => {
+		const path = write(join(cwd, ".claude", "skills", "review", "SKILL.md"), "Review changes.\n\nSteps.");
+		const ctx = control();
+		const list = () => request(ctx, { type: "list_resources", resourceType: "skills", cwd });
+		const targets = async () =>
+			(await request(ctx, { type: "get_mention_targets", cwd })).targets.filter(({ kind }) => kind === "skill");
+		expect(await list()).toEqual({ resources: [], diagnostics: [], projectTrusted: false });
+		expect(await targets()).toEqual([]);
+
+		await request(ctx, { type: "set_project_trust", cwd, trusted: true });
+		expect((await list()).resources).toMatchObject([{ path, scope: "project", toggleable: true }]);
+		expect(await targets()).toMatchObject([{ name: "review", description: "Review changes.", location: path }]);
+		const toggle = (enabled: boolean) =>
+			request(ctx, { type: "set_resource_enabled", cwd, resourceType: "skills", path, enabled });
+		expect(await toggle(false)).toEqual({ settingsScope: "project", enabled: false });
+		expect(JSON.parse(readFileSync(join(projectDir, "settings.json"), "utf8"))).toEqual({
+			skills: ["-../.claude/skills/review/SKILL.md"],
+		});
+		expect(await targets()).toEqual([]);
+		expect(await toggle(true)).toEqual({ settingsScope: "project", enabled: true });
+		expect(await targets()).toMatchObject([{ location: path }]);
 	});
 
 	it("round-trips an exact user skill override without growing the rules", async () => {
