@@ -470,6 +470,8 @@ export class AgentSession {
 	private readonly _deferredSettledActions: Array<{ action: () => Promise<void>; messageRole: "user" | "custom" }> =
 		[];
 	private _deferredDrain?: Promise<void>;
+	/** Commands can wait for idle themselves before submitting input, so only background reloads wait for them. */
+	private readonly _activeCommands = new Set<Promise<void>>();
 	/** One opted-in command may leave the drain to perform session-level work. */
 	private _postSettlementCommandPending = false;
 	/**
@@ -2153,7 +2155,7 @@ export class AgentSession {
 				this._postSettlementCommandPending = true;
 				this._deferUntilAgentSettled(async () => {
 					// Only hand off here: teardown waits for this drain, so the drain cannot await the command.
-					void this._runCommandAfterSettlement(runner, command, args);
+					void this._executeExtensionCommand(runner, command, args, "afterSettlement");
 				}, "user");
 				preflightResult?.("queued");
 			} else {
@@ -2402,32 +2404,26 @@ export class AgentSession {
 		}
 	}
 
-	/** A session-control command can await the source session only from outside its delivery and settle queues. */
-	private async _runCommandAfterSettlement(
-		runner: ExtensionRunner,
-		command: ResolvedCommand,
-		args: string,
-	): Promise<void> {
-		try {
-			await this.waitForIdle();
-			if (this._disposed || this._extensionRunner !== runner || this._reloadReservation !== undefined) return;
-			await this._executeExtensionCommand(runner, command, args);
-		} catch (error) {
-			this._reportExtensionCommandError(runner, command, error);
-		} finally {
-			this._postSettlementCommandPending = false;
-		}
-	}
-
 	private async _executeExtensionCommand(
 		runner: ExtensionRunner,
 		command: ResolvedCommand,
 		args: string,
+		timing: "immediate" | "afterSettlement" = "immediate",
 	): Promise<void> {
+		const done = Promise.withResolvers<void>();
+		this._activeCommands.add(done.promise);
 		try {
+			if (timing === "afterSettlement") {
+				await this.waitForIdle();
+				if (this._disposed || this._extensionRunner !== runner || this._reloadReservation !== undefined) return;
+			}
 			await command.handler(args, runner.createCommandContext());
 		} catch (error) {
 			this._reportExtensionCommandError(runner, command, error);
+		} finally {
+			if (timing === "afterSettlement") this._postSettlementCommandPending = false;
+			this._activeCommands.delete(done.promise);
+			done.resolve();
 		}
 	}
 
@@ -2780,6 +2776,11 @@ export class AgentSession {
 		await this._waitForIdle(waitForResumedCompaction);
 	}
 
+	/** Unlike isIdle, this includes agent_settled handlers and the input they defer. */
+	private _hasPendingRun(): boolean {
+		return this.isStreaming || this._promptPreflights.size > 0 || this._settling || this._deferredDrain !== undefined;
+	}
+
 	/** Resolve when no run, tracked delivery, or deferred submission remains, with all events delivered. */
 	async waitForIdle(): Promise<void> {
 		await this._waitForIdle(true);
@@ -2792,14 +2793,14 @@ export class AgentSession {
 			if (this._deferredDrain !== undefined) await this._deferredDrain;
 			if (this._engineOpened()) await (await this._engineOrThrow()).waitForIdle();
 			if (waitForResumedCompaction && this._resumedCompaction !== undefined) await this._resumedCompaction;
+			// If a drain started during event delivery it already took the settlement waiters. A handled
+			// command may never start another run, so wait for the drain instead of registering a late waiter.
+			if (this._deferredDrain !== undefined) continue;
 			await this._whenRunSettled();
 			if (
-				!this._isAgentRunActive &&
-				this._promptPreflights.size === 0 &&
-				!this._settling &&
+				!this._hasPendingRun() &&
 				(!waitForResumedCompaction || this._resumedCompaction === undefined) &&
 				this._pendingDeliveries.size === 0 &&
-				this._deferredDrain === undefined &&
 				this._deferredSettledActions.length === 0
 			) {
 				return;
@@ -3897,8 +3898,14 @@ export class AgentSession {
 		});
 	}
 
+	/** Recheck after each wait: a command can submit a prompt, and agent_settled can start a command. */
+	pendingWorkBeforeReload(): Promise<unknown> | undefined {
+		if (this._activeCommands.size > 0) return Promise.all(this._activeCommands);
+		return this._hasPendingRun() ? this.waitForIdle() : undefined;
+	}
+
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
-		if (this.isStreaming || this._promptPreflights.size > 0) {
+		if (this._hasPendingRun()) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}
 		if (this.isCompacting) throw new Error("Wait for compaction to finish before reloading.");

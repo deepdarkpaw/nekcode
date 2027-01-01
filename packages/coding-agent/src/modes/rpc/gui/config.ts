@@ -8,6 +8,7 @@
 
 import { join } from "node:path";
 import { CONFIG_DIR_NAME } from "../../../config.ts";
+import type { AgentSession } from "../../../core/agent-session.ts";
 import { ModelConfig } from "../../../core/model-config.ts";
 import { SettingsManager } from "../../../core/settings-manager.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../../core/trust-manager.ts";
@@ -166,39 +167,63 @@ export async function reloadRuntime(ctx: GuiContext): Promise<RpcConfigDiagnosti
 	return runtimeDiagnostics(ctx);
 }
 
+/** The host can also be busy outside a run, e.g. during manual compaction. */
+function waitForSessionBoundary(session: AgentSession): Promise<void> {
+	return new Promise((resolve) => {
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type !== "agent_settled" && event.type !== "compaction_end") return;
+			unsubscribe();
+			resolve();
+		});
+	});
+}
+
 /**
- * Run a reload now, or queue it for `agent_settled` when a turn is in flight. A queued request is answered
- * immediately with a validation pass; the reload itself runs once the run settles.
+ * Reload now, or coalesce requests until the current session finishes its run and deferred input.
+ * A queued request is answered immediately with a validation pass.
  */
 export function createReloadScheduler(
 	getContext: () => GuiContext,
 	isBusy: () => boolean,
 ): () => Promise<RpcReloadResult> {
 	let running: Promise<RpcConfigDiagnostic[]> | undefined;
-	let queued = false;
-	const run = async (): Promise<RpcConfigDiagnostic[]> => {
-		// Another command may have written settings after the current reload read them.
-		while (running) await running.catch(() => {});
-		running = reloadRuntime(getContext());
+	const queued = new WeakSet<AgentSession>();
+	const run = async (ctx: GuiContext): Promise<RpcReloadResult> => {
+		running = reloadRuntime(ctx);
 		try {
-			return await running;
+			return { deferred: false, diagnostics: await running };
 		} finally {
 			running = undefined;
 		}
 	};
 
+	const runWhenIdle = async (session: AgentSession, pending: Promise<unknown> | undefined): Promise<void> => {
+		try {
+			// agent_settled precedes the drain of pi.sendUserMessage calls made by its handlers.
+			while (pending) {
+				await pending;
+				if (getContext().session !== session) return;
+				pending = session.pendingWorkBeforeReload();
+			}
+		} finally {
+			queued.delete(session);
+		}
+		await run(getContext());
+	};
+
 	return async () => {
+		// Another command may have written settings after the current reload read them.
+		while (running) await running.catch(() => {});
 		const ctx = getContext();
 		const session = ctx.session;
-		if (!session || !isBusy()) return { deferred: false, diagnostics: await run() };
-		if (!queued) {
-			queued = true;
-			const unsubscribe = session.subscribe((event) => {
-				if (event.type !== "agent_settled") return;
-				unsubscribe();
-				queued = false;
-				void run().catch((error: unknown) => console.error(`Deferred RPC reload failed: ${errorMessage(error)}`));
-			});
+		if (!session) return run(ctx);
+		if (!queued.has(session)) {
+			const pending = session.pendingWorkBeforeReload() ?? (isBusy() ? waitForSessionBoundary(session) : undefined);
+			if (!pending) return run(ctx);
+			queued.add(session);
+			void runWhenIdle(session, pending).catch((error: unknown) =>
+				console.error(`Deferred RPC reload failed: ${errorMessage(error)}`),
+			);
 		}
 		return { deferred: true, diagnostics: await validateConfig(ctx, undefined) };
 	};
