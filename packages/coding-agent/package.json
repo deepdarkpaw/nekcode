@@ -6,7 +6,7 @@
 	"nekConfig": {
 		"name": "nek",
 		"configDir": ".nek",
-		"version": "0.6.3-beta.11"
+		"version": "0.6.3-beta.12"
 	},
 	"bin": {
 		"nek": "dist/bundle/cli.js"
